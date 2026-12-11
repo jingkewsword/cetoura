@@ -1,0 +1,41 @@
+# ---- 运行产物 ----
+dist/
+build/
+*.spec
+*.exe
+_internal/
+
+# ---- 依赖 / 缓存 ----
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.uv-cache/
+
+# ---- 本机数据（便携程序的运行时数据，不进仓库）----
+config.json
+dict.txt.orig
+logs/
+debug-sessions/
+*.log
+
+# ---- 测试临时 ----
+.tmp-run/
+_tmp_selftest/
+*.tmp
+*.part
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---- 本地密钥（.env.example 才是提交的模板）----
+.env
+.env.local
+
+# ---- 本地私有物：个人词库、截图、录音，整个目录不进仓库 ----
+.local/
+

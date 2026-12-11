@@ -1,0 +1,56 @@
+# -*- coding: utf-8 -*-
+"""系统托盘图标与菜单。"""
+
+from __future__ import annotations
+
+import threading
+
+from . import icon as icon_mod
+
+
+def build(controller) -> object:
+    import pystray
+
+    # 某些受限环境（沙箱 / 低完整性进程）里 ChangeWindowMessageFilterEx 会抛
+    # WinError 5，导致托盘创建失败；它只影响 explorer 重启后重新登记托盘，
+    # 屏蔽掉不影响正常显示。
+    try:
+        from pystray._util import win32 as _w32
+
+        _w32.ChangeWindowMessageFilterEx = lambda *a, **k: True
+    except Exception:
+        pass
+
+    image = icon_mod.make_image(64)
+    menu = pystray.Menu(
+        pystray.MenuItem("开始 / 停止听写", lambda: controller.post("toggle", "tray"), default=True),
+        pystray.MenuItem("设置…", lambda: controller.post("settings")),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("词典管理", lambda: controller.post("open_dict")),
+        pystray.MenuItem("打开日志", lambda: controller.post("open_log")),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("生成诊断报告", lambda: controller.post("diag")),
+        pystray.MenuItem("以管理员身份重启", lambda: controller.post("elevate")),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("重新加载模型", lambda: controller.post("reload_model")),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("关于 cetoura", lambda: controller.post("about")),
+        pystray.MenuItem("退出", lambda: controller.post("quit")),
+    )
+    tray = pystray.Icon("cetoura", image, "cetoura · 待命", menu)
+    controller.tray = tray
+    return tray
+
+
+def start(tray: object) -> None:
+    threading.Thread(target=tray.run, daemon=True).start()
+
+
+def set_state(tray, recording: bool, text: str | None = None) -> None:
+    try:
+        tray.icon = icon_mod.make_image(64, recording=recording)
+        tray.title = "cetoura · " + ("录音中" if recording else "待命")
+        if text:
+            tray.title = f"cetoura · {text[:40]}"
+    except Exception:
+        pass

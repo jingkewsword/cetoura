@@ -1,0 +1,96 @@
+# -*- coding: utf-8 -*-
+"""本地密钥与环境变量：读写仓库根目录的 ``.env``（不进版本控制）。
+
+**存储原则**：密钥只落本地文件或系统环境变量，绝不写进 ``config.json``，
+也绝不进 git。``.env.example`` 是提交用的模板，``.env`` 被 .gitignore 排除。
+
+**解析优先级**（高 → 低）：
+
+1. 进程环境变量
+2. ``.env`` 文件
+3. DSH 的 ``~/.dsh/.credentials.yaml``（装了 DSH 就能直接复用）
+
+格式只支持最常见的一种，够用且不引依赖::
+
+    KEY=value
+    export KEY=value      # 前缀 export 也认
+    # 注释
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+_ENV_NAME = ".env"
+
+
+def env_path() -> Path:
+    """``.env`` 位置：与 config.json 同目录（开发态=工程根，打包后=exe 同目录）。"""
+    from . import paths
+
+    return paths.base_dir() / _ENV_NAME
+
+
+def parse(text: str) -> dict[str, str]:
+    """解析 ``.env`` 文本。看不懂的行直接跳过，不报错。"""
+    out: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and value:
+            out[key] = value
+    return out
+
+
+def read(path: Path | None = None) -> dict[str, str]:
+    """读 ``.env``；文件不存在返回空 dict。"""
+    target = Path(path) if path is not None else env_path()
+    try:
+        return parse(target.read_text(encoding="utf-8"))
+    except OSError:
+        return {}
+
+
+def upsert(updates: dict[str, str], path: Path | None = None) -> Path:
+    """写入或更新若干键，**保留原有注释和其他键**。
+
+    只改传入的键；其余行原样保留。写完后同步进 ``os.environ``，
+    这样同进程内立刻可见，不用重启。
+    """
+    target = Path(path) if path is not None else env_path()
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = ["# cetoura 本地配置（不提交到 git）", ""]
+
+    written: set[str] = set()
+    out: list[str] = []
+    for raw in lines:
+        stripped = raw.strip()
+        if stripped and not stripped.startswith("#") and not stripped.startswith("export "):
+            key = stripped.split("=", 1)[0].strip()
+            if key in updates:
+                out.append(f"{key}={updates[key]}")
+                written.add(key)
+                continue
+        out.append(raw)
+
+    for key, value in updates.items():
+        if key not in written:
+            out.append(f"{key}={value}")
+
+    target.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
+    for key, value in updates.items():
+        os.environ[key] = value
+    return target

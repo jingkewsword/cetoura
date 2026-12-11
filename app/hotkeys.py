@@ -1,0 +1,198 @@
+# -*- coding: utf-8 -*-
+"""全局热键：直接轮询物理按键状态（GetAsyncKeyState），不依赖键盘钩子。
+
+为什么不用 keyboard 库的钩子：低级键盘钩子会被**后安装的钩子**截断
+（输入法、游戏工具常这么做），表现为"注册成功但永远收不到按键"。
+GetAsyncKeyState 读的是按键物理状态，不经过钩子链，因此更可靠，
+而且能拿到按下/抬起 → 支持"按住说话"。
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import ctypes
+
+user32 = ctypes.windll.user32
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+
+DOWN = 0x8000
+
+VK_NAMES: dict[int, str] = {
+    0x08: "backspace", 0x09: "tab", 0x0D: "enter", 0x13: "pause",
+    0x14: "caps lock", 0x1B: "esc", 0x20: "space",
+    0x21: "page up", 0x22: "page down", 0x23: "end", 0x24: "home",
+    0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down",
+    0x2C: "print screen", 0x2D: "insert", 0x2E: "delete",
+    0x5B: "left windows", 0x5C: "right windows", 0x5D: "menu",
+    0xA0: "left shift", 0xA1: "right shift",
+    0xA2: "left ctrl", 0xA3: "right ctrl",
+    0xA4: "left alt", 0xA5: "right alt",
+    0xBA: "semicolon", 0xBB: "equals", 0xBC: "comma", 0xBD: "minus",
+    0xBE: "period", 0xBF: "slash", 0xC0: "grave", 0xDB: "left bracket",
+    0xDC: "backslash", 0xDD: "right bracket", 0xDE: "apostrophe",
+}
+for _i in range(1, 25):
+    VK_NAMES[0x6F + _i] = f"f{_i}"
+for _c in range(ord("A"), ord("Z") + 1):
+    VK_NAMES[_c] = chr(_c).lower()
+for _d in range(ord("0"), ord("9") + 1):
+    VK_NAMES[_d] = chr(_d)
+
+SINGLE_VK: dict[str, list[int]] = {}
+for _vk, _name in VK_NAMES.items():
+    SINGLE_VK.setdefault(_name, []).append(_vk)
+_ALIASES = {
+    "ctrl": [0xA2, 0xA3], "control": [0xA2, 0xA3],
+    "alt": [0xA4, 0xA5], "shift": [0xA0, 0xA1],
+    "win": [0x5B, 0x5C], "windows": [0x5B, 0x5C],
+    "esc": [0x1B], "escape": [0x1B],
+    "space": [0x20], "spacebar": [0x20],
+    "enter": [0x0D], "return": [0x0D],
+    "del": [0x2E], "ins": [0x2D],
+}
+
+
+def parse_combo(spec: str) -> list[list[int]]:
+    """把 "right ctrl" / "ctrl+alt+space" / "f9" 解析成"每个位置的可接受 VK 列表"。"""
+    spec = (spec or "").strip().lower()
+    if not spec:
+        return []
+    if spec in SINGLE_VK:
+        return [SINGLE_VK[spec]]
+    if spec in _ALIASES:
+        return [_ALIASES[spec]]
+    parts = [p.strip() for p in spec.split("+") if p.strip()]
+    if not parts:
+        return []
+    combo: list[list[int]] = []
+    for part in parts:
+        if part in _ALIASES:
+            combo.append(_ALIASES[part])
+        elif part in SINGLE_VK:
+            combo.append(SINGLE_VK[part])
+        else:
+            return []
+    return combo
+
+
+def name_for_vk(vk: int) -> str:
+    return VK_NAMES.get(vk, f"vk{vk}")
+
+
+def introspect(duration: float = 3.0) -> list[str]:
+    """自检：3 秒内按下的键（按先后顺序去重）。"""
+    seen: list[str] = []
+    end = time.time() + duration
+    while time.time() < end:
+        for vk, name in VK_NAMES.items():
+            if vk in (0x01, 0x02):  # 鼠标左右键不算
+                continue
+            if user32.GetAsyncKeyState(vk) & DOWN and name not in seen:
+                seen.append(name)
+        time.sleep(0.02)
+    return seen
+
+
+def capture(duration: float = 4.0) -> str:
+    """录制热键：等待第一个按键，等 0.6 秒看是否还有组合键，然后返回规范名。"""
+    pressed: list[int] = []
+    first_at = None
+    end = time.time() + duration
+    while time.time() < end:
+        for vk in VK_NAMES:
+            if user32.GetAsyncKeyState(vk) & DOWN and vk not in pressed:
+                pressed.append(vk)
+                if first_at is None:
+                    first_at = time.time()
+        if first_at is not None and time.time() - first_at > 0.6:
+            break
+        time.sleep(0.02)
+    if not pressed:
+        return ""
+    return "+".join(name_for_vk(vk) for vk in pressed[:4])
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort),
+                ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong),
+                ("dwExtraInfo", ctypes.c_void_p)]
+
+
+class _INPUTunion(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_ulong), ("u", _INPUTunion)]
+
+
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+
+
+def send_paste() -> None:
+    """直接发 Ctrl+V（SendInput），不依赖 keyboard 库。"""
+    seq = [(0x11, False), (0x56, False), (0x56, True), (0x11, True)]
+    arr = (INPUT * len(seq))()
+    for idx, (vk, up) in enumerate(seq):
+        arr[idx].type = INPUT_KEYBOARD
+        arr[idx].u.ki.wVk = vk
+        arr[idx].u.ki.dwFlags = KEYEVENTF_KEYUP if up else 0
+    user32.SendInput(len(seq), arr, ctypes.sizeof(INPUT))
+
+
+class HotkeyPoller:
+    """轮询式全局热键，支持按住/抬起。"""
+
+    def __init__(self, spec: str, on_press, on_release, interval: float = 0.015):
+        self.combo = parse_combo(spec)
+        self.spec = spec
+        self.on_press = on_press
+        self.on_release = on_release
+        self.interval = interval
+        self._down = False
+        self._running = False
+        self._thread: threading.Thread | None = None
+
+    @property
+    def valid(self) -> bool:
+        return bool(self.combo)
+
+    def _is_down(self) -> bool:
+        for options in self.combo:
+            if not any(user32.GetAsyncKeyState(vk) & DOWN for vk in options):
+                return False
+        return True
+
+    def start(self) -> None:
+        if not self.combo or self._running:
+            return
+        self._running = True
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        if self._thread is not None:
+            self._thread.join(0.5)
+            self._thread = None
+
+    def _loop(self) -> None:
+        while self._running:
+            down = self._is_down()
+            if down and not self._down:
+                self._down = True
+                try:
+                    self.on_press()
+                except Exception:
+                    pass
+            elif not down and self._down:
+                self._down = False
+                try:
+                    self.on_release()
+                except Exception:
+                    pass
+            time.sleep(self.interval)

@@ -1,0 +1,98 @@
+# -*- coding: utf-8 -*-
+"""Windows 权限相关：判断当前进程/前台窗口是否提权，以及以管理员身份重启。
+
+背景（UIPI）：Windows 的 User Interface Privilege Isolation 规定，低完整性
+（普通权限）进程不能向高完整性（管理员）窗口发送输入、也收不到发往这些窗口的
+键盘事件。因此：
+  - 普通权限下，热键/粘贴对"管理员权限的前台窗口"无效；
+  - 同权限运行即可正常。
+
+本模块只做三件事：检测、提示、重启。
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+from ctypes import wintypes
+
+kernel32 = ctypes.windll.kernel32
+user32 = ctypes.windll.user32
+shell32 = ctypes.windll.shell32
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x0008
+TokenElevation = 20
+SW_SHOWNORMAL = 1
+
+
+class TOKEN_ELEVATION(ctypes.Structure):
+    _fields_ = [("TokenIsElevated", wintypes.DWORD)]
+
+
+def _process_elevated(pid: int) -> bool | None:
+    """True/False=明确；None=查询被拒（通常对方是管理员进程）。"""
+    hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not hproc:
+        return None
+    try:
+        token = wintypes.HANDLE()
+        if not ctypes.windll.advapi32.OpenProcessToken(hproc, TOKEN_QUERY, ctypes.byref(token)):
+            return None
+        try:
+            info = TOKEN_ELEVATION()
+            size = wintypes.DWORD(ctypes.sizeof(info))
+            ok = ctypes.windll.advapi32.GetTokenInformation(
+                token, TokenElevation, ctypes.byref(info), size, ctypes.byref(size))
+            if not ok:
+                return None
+            return bool(info.TokenIsElevated)
+        finally:
+            kernel32.CloseHandle(token)
+    finally:
+        kernel32.CloseHandle(hproc)
+
+
+def self_elevated() -> bool:
+    return _process_elevated(os.getpid()) is True
+
+
+def foreground_elevated() -> bool | None:
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return None
+    result = _process_elevated(pid.value)
+    if result is None:
+        # 打不开句柄通常意味着对方权限更高
+        return True
+    return result
+
+
+def needs_admin_for_foreground() -> bool:
+    """当前是普通权限、且前台窗口是管理员权限 → 热键/粘贴会失效。"""
+    return (not self_elevated()) and (foreground_elevated() is True)
+
+
+def relaunch_as_admin(args: list[str] | None = None) -> bool:
+    """以管理员身份重新启动自身；用户同意返回 True。"""
+    if getattr(sys, "frozen", False):
+        exe = sys.executable
+        params = args or []
+    else:
+        exe = sys.executable
+        params = ["-m", "app.main"] + (args or [])
+    cmdline = " ".join(f'"{p}"' if " " in p else p for p in params)
+    rc = shell32.ShellExecuteW(None, "runas", exe, cmdline, os.getcwd(), SW_SHOWNORMAL)
+    return int(rc) > 32
+
+
+def describe() -> str:
+    me = "管理员" if self_elevated() else "普通用户"
+    fg = foreground_elevated()
+    fg_text = {True: "管理员", False: "普通权限", None: "未知"}[fg]
+    return f"本程序：{me}；当前前台窗口：{fg_text}"

@@ -1,0 +1,40 @@
+# 第三方组件
+
+本项目自身代码以 **MIT** 许可发布（见 [LICENSE](LICENSE)）。运行与打包时会用到下列开源组件，各自的许可证与归属见下。
+
+## 运行时依赖
+
+| 组件 | 版本 | 许可证 | 用途 |
+| --- | --- | --- | --- |
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | 2.0.1 | Apache-2.0 | 本地语音识别推理 |
+| [sounddevice](https://github.com/spatialaudio/python-sounddevice) | 0.5.6 | MIT | 麦克风采集（PortAudio） |
+| [NumPy](https://numpy.org) | 2.x | BSD-3-Clause | 音频数据 |
+| [pystray](https://github.com/moses-palmer/pystray) | 0.19.5 | **LGPLv3** | 系统托盘 |
+| [Pillow](https://python-pillow.org) | 13.x | MIT-CMU (HPND) | 浮窗渲染与图标生成 |
+| [pyperclip](https://github.com/asweigart/pyperclip) | 1.11.0 | BSD-3-Clause | 剪贴板读写 |
+| [pypinyin](https://github.com/mozillazg/python-pinyin) | 0.55.0 | MIT | 词库同音匹配 |
+
+## 打包工具
+
+| 组件 | 版本 | 许可证 | 说明 |
+| --- | --- | --- | --- |
+| [PyInstaller](https://pyinstaller.org) | 6.22.3 | GPLv2+ 附 bootloader 例外 | 打包成 exe |
+
+> PyInstaller 的 GPL 带有 bootloader 例外，允许用它打包的程序按自己的许可证分发。
+
+## 模型
+
+| 模型 | 来源 | 说明 |
+| --- | --- | --- |
+| SenseVoiceSmall（INT8） | [FunAudioLLM/SenseVoice](https://github.com/FunAudioLLM/SenseVoice) | 本仓库**不包含**模型文件，首次运行由用户自行下载；许可证以模型仓库为准 |
+| Silero VAD | [snakers4/silero-vad](https://github.com/snakers4/silero-vad) | 同上，不随仓库分发 |
+
+## 需要注意的两项
+
+**pystray 是 LGPLv3。** 以二进制形式分发（本项目的 exe 属于此列）时，需要随附其许可证，并让接收方能获取该库源码。它在本项目中是未经修改的独立 Python 包，指向上面的源码仓库即可满足这一点。
+
+**模型许可证与代码许可证无关。** 代码是 MIT，模型是另一套授权；下游若把模型一起打包分发，需自行确认模型许可条件。
+
+## 本仓库不含第三方源码副本
+
+`app/`、`tests/` 下的代码为本项目编写，未内嵌、未复制第三方源码。图标 `assets/icon.ico` 由 `app/icon.py` 生成。所有第三方代码均通过 pip 依赖引入。
