@@ -133,7 +133,7 @@ INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 
 
-def send_paste() -> None:
+def send_paste() -> bool:
     """直接发 Ctrl+V（SendInput），不依赖 keyboard 库。"""
     seq = [(0x11, False), (0x56, False), (0x56, True), (0x11, True)]
     arr = (INPUT * len(seq))()
@@ -141,7 +141,7 @@ def send_paste() -> None:
         arr[idx].type = INPUT_KEYBOARD
         arr[idx].u.ki.wVk = vk
         arr[idx].u.ki.dwFlags = KEYEVENTF_KEYUP if up else 0
-    user32.SendInput(len(seq), arr, ctypes.sizeof(INPUT))
+    return user32.SendInput(len(seq), arr, ctypes.sizeof(INPUT)) == len(seq)
 
 
 class HotkeyPoller:
