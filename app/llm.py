@@ -212,10 +212,6 @@ _LEADING_FILLER_RE = re.compile(
 )
 
 
-class _TlsRetry(Exception):
-    """内部信号：TLS 证书校验失败，值得换“不校验”方式再试一次。"""
-
-
 def _clean_output(raw: str) -> str:
     """去掉模型常见的“多余表演”：代码块、前后标签、整体引号。"""
     text = (raw or "").strip()
@@ -325,8 +321,6 @@ class PostEditor:
         self._key: str = ""
         self._key_checked = False
         self._opener: urllib.request.OpenerDirector | None = None
-        self._insecure: urllib.request.OpenerDirector | None = None
-        self._ssl_insecure = False
         # OpenCode 要求客户端带一个稳定的会话 ID（x-opencode-session），
         # 用于路由与 prompt cache；每次进程启动生成一个即可。
         self.session_id = "vt-" + uuid.uuid4().hex
@@ -426,23 +420,6 @@ class PostEditor:
             self._opener = urllib.request.build_opener(*handlers)
         return self._opener
 
-    def _insecure_opener(self) -> urllib.request.OpenerDirector:
-        """证书链异常时的兜底：不校验 TLS（仅本地个人工具，不传敏感数据）。"""
-        if self._insecure is None:
-            context = ssl._create_unverified_context()  # noqa: SLF001 - 明确的兜底用途
-            self._insecure = urllib.request.build_opener(
-                urllib.request.ProxyHandler({}),
-                urllib.request.HTTPSHandler(context=context),
-            )
-        return self._insecure
-
-    @staticmethod
-    def _tls_error(exc: BaseException) -> bool:
-        if isinstance(exc, ssl.SSLError):
-            return True
-        reason = getattr(exc, "reason", None)
-        return isinstance(reason, ssl.SSLError)
-
     def _headers(self, key: str) -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
@@ -466,29 +443,17 @@ class PostEditor:
             with opener.open(request, timeout=self.timeout) as response:
                 raw = response.read()
         except urllib.error.HTTPError as exc:
-            try:
-                detail = exc.read().decode("utf-8", "replace").strip().replace("\n", " ")
-            except Exception:  # noqa: BLE001
-                detail = ""
-            # 服务端报错偶尔会回显请求头片段，落日志前先把自己的 key 遮掉。
-            if key:
-                detail = detail.replace(key, mask_secret(key))
-            raise RuntimeError(f"HTTP {exc.code}: {detail[:200]}") from None
-        except urllib.error.URLError as exc:
-            if self._tls_error(exc):
-                raise _TlsRetry() from None
-            raise RuntimeError(f"网络错误: {exc.reason}") from None
+            # 响应体可能回显请求内容，不写入日志。
+            raise RuntimeError(f"HTTP {exc.code}") from None
+        except (urllib.error.URLError, ssl.SSLError) as exc:
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, ssl.SSLError):
+                raise RuntimeError("TLS 握手或证书校验失败；未关闭校验") from None
+            raise RuntimeError(f"网络错误（{type(reason).__name__}）") from None
         return raw.decode("utf-8", "replace")
 
     def _request(self, body: bytes, key: str) -> str:
-        if self._ssl_insecure:  # 已经确认本机证书链有问题，后续直接走不校验通道
-            return self._post(body, key, self._insecure_opener())
-        try:
-            return self._post(body, key, self._get_opener())
-        except _TlsRetry:
-            log.warning("LLM 接口 TLS 校验失败，改用不校验证书重试一次")
-            self._ssl_insecure = True
-            return self._post(body, key, self._insecure_opener())
+        return self._post(body, key, self._get_opener())
 
     # -- core --------------------------------------------------------
     def _complete(self, text: str) -> str | None:
