@@ -125,6 +125,8 @@ class Controller:
         self.state = "idle"
         self.tray = None
         self._partial_busy = False
+        self._capture_id = 0
+        self._target = None
         self._mutex_hooks: list = []
         self.pending_text = ""
         self._last_partial = ""
@@ -151,6 +153,10 @@ class Controller:
     def post(self, cmd: str, payload=None) -> None:
         self.q.put((cmd, payload))
 
+    def post_trigger(self, cmd: str) -> None:
+        # Capture the actual target on the hotkey thread, before the UI queue.
+        self.post(cmd, ("hotkey", winutil.input_target()))
+
     def poll(self) -> None:
         try:
             while True:
@@ -166,28 +172,32 @@ class Controller:
 
     def handle(self, cmd: str, payload) -> None:
         if cmd in ("press", "release", "toggle"):
-            self.last_trigger = payload or "unknown"
+            self.last_trigger, target = payload if isinstance(payload, tuple) else (payload or "unknown", None)
             log.info("事件 %s（来源：%s）", cmd, self.last_trigger)
         if cmd == "press":
-            self.start_recording()
+            self.start_recording(target)
         elif cmd == "release":
             self.stop_recording()
         elif cmd == "toggle":
-            (self.stop_recording() if self.state == "recording" else self.start_recording())
+            (self.stop_recording() if self.state == "recording" else self.start_recording(target))
         elif cmd == "cancel":
             self.cancel_recording()
         elif cmd == "confirm":
             self.confirm_action()
-        elif cmd == "partial":
-            if self.state == "recording":
-                self._last_partial = payload or ""
-                self.overlay.set_text(payload or "")
-        elif cmd == "final":
-            self.on_final(payload or "")
+        elif cmd in ("partial", "final", "decode_error"):
+            capture_id, value = payload
+            if capture_id != self._capture_id:
+                return
+            if cmd == "partial" and self.state == "recording":
+                self._last_partial = value or ""
+                self.overlay.set_text(self._last_partial)
+            elif cmd == "final" and self.state == "decoding":
+                self.on_final(value or "")
+            elif cmd == "decode_error" and self.state == "decoding":
+                self._clear_capture()
+                self.overlay.flash(value)
         elif cmd == "error":
             self.overlay.flash(payload or "出错了")
-            self.state = "idle"
-            tray_mod.set_state(self.tray, False)
         elif cmd == "settings":
             self.open_settings()
         elif cmd == "open_dict":
@@ -213,7 +223,7 @@ class Controller:
             self.overlay.flash(f"诊断报告：{payload}")
 
     # -- 录音流程 ------------------------------------------------------
-    def start_recording(self) -> None:
+    def start_recording(self, target=None) -> None:
         if self.state != "idle":
             return
         try:
@@ -228,13 +238,16 @@ class Controller:
             log.exception("启动录音失败")
             self.post("error", f"麦克风启动失败：{exc}")
             return
+        self._capture_id += 1
+        capture_id = self._capture_id
+        self._target = target
         self.state = "recording"
         self.pending_text = ""
         self._last_partial = ""
         self.overlay.start_listening()
         tray_mod.set_state(self.tray, True)
-        self.root.after(120, self.partial_tick)
-        self.root.after(120, self.level_tick)
+        self.root.after(120, self.partial_tick, capture_id)
+        self.root.after(120, self.level_tick, capture_id)
         log.info("开始录音（来源：%s）", self.last_trigger or "unknown")
 
     def stop_recording(self) -> None:
@@ -246,7 +259,7 @@ class Controller:
         if samples.size < audio.SAMPLE_RATE * 0.25 and not self._last_partial:
             log.info("录音太短（%.2fs），忽略", samples.size / audio.SAMPLE_RATE)
             self.overlay.flash("（录音太短）")
-            self.state = "idle"
+            self._clear_capture()
             return
         rms = self.recorder.rms(samples)
         peak = float(np.max(np.abs(samples))) if samples.size else 0.0
@@ -256,52 +269,61 @@ class Controller:
         if not self._last_partial and rms < float(self.cfg.get("min_rms", 0.0015)) and peak < 0.02:
             log.info("低于静音门限（rms=%.5f），忽略", rms)
             self.overlay.flash("（没听到声音）")
-            self.state = "idle"
+            self._clear_capture()
             return
         self.overlay.show_busy()
-        threading.Thread(target=self._decode_worker, args=(samples,), daemon=True).start()
+        threading.Thread(target=self._decode_worker,
+                         args=(self._capture_id, samples, self._last_partial, self.last_trigger),
+                         daemon=True).start()
         log.info("结束录音，%.1fs", samples.size / audio.SAMPLE_RATE)
 
-    def cancel_recording(self) -> None:
-        if self.state == "awaiting_confirm":
-            self.state = "idle"
-            self.pending_text = ""
-            self.overlay.hide_now()
-            return
-        if self.state != "recording":
-            return
-        self.recorder.stop()
+    def _clear_capture(self) -> None:
+        self._capture_id += 1
+        self._target = None
+        self.pending_text = ""
         self.state = "idle"
         tray_mod.set_state(self.tray, False)
+
+    def cancel_recording(self) -> None:
+        if self.state not in ("recording", "decoding", "awaiting_confirm"):
+            return
+        if self.state == "recording":
+            self.recorder.stop()
+        self._clear_capture()
         self.overlay.flash("已取消")
         log.info("用户取消")
 
-    def _decode_worker(self, samples: np.ndarray) -> None:
+    def _decode_worker(self, capture_id: int, samples: np.ndarray,
+                       last_partial: str, trigger: str) -> None:
         try:
             raw = self.engine.decode(samples)
+            if capture_id != self._capture_id:
+                return
             text = postprocess.normalize(raw, self.cfg, self.lexicon)
-            if not postprocess.has_content(text) and self._last_partial:
+            if not postprocess.has_content(text) and last_partial:
                 # 整段解码失败但实时结果有内容 → 用实时结果兜底，绝不丢字
-                text = postprocess.normalize(self._last_partial, self.cfg, self.lexicon)
+                text = postprocess.normalize(last_partial, self.cfg, self.lexicon)
                 log.info("整段解码为空，回退到实时结果")
             if not postprocess.has_content(text):
                 text = ""
             # 可选：AI 整理（默认关闭；失败自动回退原文）
             if text and self.cfg.get("llm_enabled", False):
                 text = self._ai_edit(text)
+            if capture_id != self._capture_id:
+                return
             if text and self.cfg.get("debug_capture", False):
                 self.archive.save(samples, text, {
-                    "trigger": self.last_trigger,
+                    "trigger": trigger,
                     "hotkey": self.cfg.get("hotkey"),
                     "mode": self.cfg.get("mode"),
                     "language": self.cfg.get("language"),
                     "raw": raw,
                     "llm": bool(self.cfg.get("llm_enabled", False)),
                 })
-            self.post("final", text)
+            self.post("final", (capture_id, text))
         except Exception as exc:  # noqa: BLE001
             log.exception("识别失败")
-            self.post("error", f"识别失败：{exc}")
+            self.post("decode_error", (capture_id, f"识别失败：{exc}"))
 
     def _get_editor(self) -> PostEditor:
         if self._editor is None:
@@ -314,7 +336,6 @@ class Controller:
             if not editor.available():
                 log.info("AI 整理已开启但没找到可用 key，跳过")
                 return text
-            self.overlay.show_busy()
             t0 = time.time()
             edited = editor.edit(text) or text
             if not postprocess.has_content(edited):
@@ -326,21 +347,34 @@ class Controller:
             return text
 
     def on_final(self, text: str) -> None:
-        self.state = "idle"
-        tray_mod.set_state(self.tray, False)
         if not text:
+            self._clear_capture()
             self.overlay.flash("（没识别出内容）")
             return
-        self.pending_text = text
         if self.cfg.get("paste", True):
-            pasted = self.paste(text)
-            self.overlay.set_text(text, state="idle")
-            self.overlay.hide_after(float(self.cfg.get("overlay_hold_seconds", 3.0)))
-            self._log_result("已复制" + ("并粘贴" if pasted else ""), text)
+            self.deliver(text)
         else:
+            self.pending_text = text
             self.state = "awaiting_confirm"
             self.overlay.show_confirm(text)
             self._log_result("待确认", text)
+
+    def deliver(self, text: str) -> None:
+        reason = self.paste(text)
+        if reason == "clipboard":
+            self.pending_text = text
+            self.state = "awaiting_confirm"
+            self.overlay.show_confirm(text)
+            log.warning("剪贴板不可用，保留识别结果待重试")
+            return
+        self._clear_capture()
+        if reason:
+            self.overlay.flash(reason)
+            self._log_result("仅复制", text)
+        else:
+            self.overlay.set_text(text, state="idle")
+            self.overlay.hide_after(float(self.cfg.get("overlay_hold_seconds", 3.0)))
+            self._log_result("已发送粘贴按键", text)
 
     def _log_result(self, stage: str, text: str) -> None:
         """隐私：默认只记字数，不把识别文本写进日志。"""
@@ -354,41 +388,38 @@ class Controller:
         if self.state == "recording":
             self.stop_recording()
         elif self.state == "awaiting_confirm":
-            text = self.pending_text
-            self.state = "idle"
-            self.pending_text = ""
-            if text:
-                self.paste(text)
-                self.overlay.flash("已插入")
+            if self.pending_text:
+                self.deliver(self.pending_text)
             else:
+                self._clear_capture()
                 self.overlay.hide_now()
         else:
             self.overlay.hide_now()
 
-    def level_tick(self) -> None:
-        if self.state != "recording":
+    def level_tick(self, capture_id: int) -> None:
+        if capture_id != self._capture_id or self.state != "recording":
             return
         snap = self.recorder.snapshot()
         if snap.size:
             tail = snap[-4800:]
             self.overlay.set_level(min(1.0, self.recorder.rms(tail) * 6.0))
-        self.root.after(110, self.level_tick)
+        self.root.after(110, self.level_tick, capture_id)
 
-    def partial_tick(self) -> None:
-        if self.state != "recording":
+    def partial_tick(self, capture_id: int) -> None:
+        if capture_id != self._capture_id or self.state != "recording":
             return
         if self.cfg.get("partial_enabled", True) and not self._partial_busy:
             snap = self.recorder.snapshot()
             if snap.size > audio.SAMPLE_RATE * 0.6:
                 self._partial_busy = True
-                threading.Thread(target=self._partial_worker, args=(snap,), daemon=True).start()
+                threading.Thread(target=self._partial_worker, args=(capture_id, snap), daemon=True).start()
         interval = int(float(self.cfg.get("partial_interval", 0.7)) * 1000)
-        self.root.after(max(200, interval), self.partial_tick)
+        self.root.after(max(200, interval), self.partial_tick, capture_id)
 
-    def _partial_worker(self, snap: np.ndarray) -> None:
+    def _partial_worker(self, capture_id: int, snap: np.ndarray) -> None:
         try:
             text = self.engine.decode_partial(snap)
-            self.post("partial", text)
+            self.post("partial", (capture_id, text))
         except Exception:
             pass
         finally:
@@ -470,42 +501,47 @@ class Controller:
         threading.Thread(target=work, daemon=True).start()
 
     # -- 粘贴 ----------------------------------------------------------
-    def paste(self, text: str) -> bool:
-        """把文本放进剪贴板并尝试 Ctrl+V。返回是否"确实尝试了"自动粘贴。
-
-        重要：默认**不再还原剪贴板**。之前的实现会在发完 Ctrl+V 后 0.3 秒把旧内容
-        写回剪贴板，结果用户手动 Ctrl+V 拿到的是旧内容（剪贴板历史里新文本排第二）。
-        """
+    def paste(self, text: str) -> str | None:
+        """先复制，再仅向仍匹配的原输入目标发送 Ctrl+V。"""
         import pyperclip
 
         old = None
-        try:
-            if self.cfg.get("restore_clipboard", False):
+        if self.cfg.get("restore_clipboard", False):
+            try:
                 old = pyperclip.paste()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
             pyperclip.copy(text)
         except Exception as exc:  # noqa: BLE001
             log.warning("剪贴板不可用：%s", exc)
-            return False
+            return "clipboard"
 
-        # UIPI：普通权限无法向管理员权限的前台窗口注入按键
+        target = self._target
+        fallback = "已复制：输入目标已变化或无法确认，请手动粘贴"
+        if target is None or winutil.input_target() != target:
+            return fallback
         if winutil.needs_admin_for_foreground():
-            log.info("前台窗口是管理员权限，跳过自动粘贴（文本已复制）")
-            self.overlay.flash("已复制：目标窗口是管理员权限，请按 Ctrl+V")
-            return False
-
-        time.sleep(0.05)
+            return "已复制：目标窗口是管理员权限，请手动粘贴"
+        # 权限查询后再核对一次，不抢回原窗口的焦点。
+        if winutil.input_target() != target:
+            return fallback
         try:
-            hotkeys.send_paste()
+            sent = hotkeys.send_paste()
         except Exception as exc:  # noqa: BLE001
-            log.warning("粘贴失败：%s", exc)
-            return False
+            log.warning("发送粘贴按键失败：%s", exc)
+            sent = False
+        if not sent:
+            return "已复制：未能发送全部粘贴按键，请手动粘贴"
         if old is not None:
-            time.sleep(0.3)
-            try:
-                pyperclip.copy(old)
-            except Exception:
-                pass
-        return True
+            def restore() -> None:
+                try:
+                    if pyperclip.paste() == text:
+                        pyperclip.copy(old)
+                except Exception:  # noqa: BLE001
+                    pass
+            self.root.after(300, restore)
+        return None
 
     # -- 设置 ----------------------------------------------------------
     def open_settings(self) -> None:
@@ -567,8 +603,8 @@ class Controller:
         toggle = mode == "toggle"
         poller = hotkeys.HotkeyPoller(
             key,
-            on_press=(lambda: self.post("toggle", "hotkey")) if toggle
-            else (lambda: self.post("press", "hotkey")),
+            on_press=(lambda: self.post_trigger("toggle")) if toggle
+            else (lambda: self.post_trigger("press")),
             on_release=(lambda: None) if toggle
             else (lambda: self.post("release", "hotkey")),
         )
