@@ -266,13 +266,24 @@ class Controller:
             self.recorder.cfg = self.cfg
             self.session += 1
             session = self.session
-            preview = self.engine.new_preview() if self.cfg.get("partial_enabled") else None
-            self._live = LiveTranscript(
-                None if online_asr.remote(self.cfg) else self.engine.decode_segment, preview,
-                lambda text: self.post("partial", (session, text)),
-            )
+            def partial(text):
+                self.post("partial", (session, text))
+
+            show_partial = self.cfg.get("partial_enabled")
+            if online_asr.streaming(self.cfg):
+                self._live = online_asr.start_stream(online_asr.active(self.cfg), partial if show_partial else None)
+                poll_local = False
+            else:
+                preview = self.engine.new_preview() if show_partial else None
+                self._live = LiveTranscript(
+                    None if online_asr.remote(self.cfg) else self.engine.decode_segment, preview, partial,
+                )
+                poll_local = show_partial and preview is None
             self.recorder.start(self._live.feed)
-        except ModelMissing as exc:
+        except (ModelMissing, online_asr.RecognitionError) as exc:
+            if self._live:
+                self._live.cancel()
+                self._live = None
             self.post("error", str(exc))
             return
         except Exception as exc:  # noqa: BLE001
@@ -287,7 +298,7 @@ class Controller:
         self._last_partial = ""
         self.overlay.start_listening()
         tray_mod.set_state(self.tray, True)
-        if preview is None and self.cfg.get("partial_enabled"):
+        if poll_local:
             self.root.after(120, self.partial_tick, self.session)
         self.root.after(120, self.level_tick, self.session)
         log.info("开始录音（来源：%s）", self.last_trigger or "unknown")
@@ -354,12 +365,15 @@ class Controller:
         try:
             profile = online_asr.active(self.cfg)
             if online_asr.remote(self.cfg):
-                if live is not None:
-                    live.cancel()
                 try:
                     if not current():
                         return
-                    raw = online_asr.transcribe(profile, samples)
+                    if online_asr.streaming(self.cfg):
+                        raw = live.finish()
+                    else:
+                        if live is not None:
+                            live.cancel()
+                        raw = online_asr.transcribe(profile, samples)
                 except online_asr.RecognitionError as exc:
                     if not profile.get("fallback") or not online_asr.local_files(self.cfg):
                         raise
@@ -673,6 +687,7 @@ class Controller:
         switch_backend = self.cfg.get("final_backend") != new_cfg.get("final_backend")
         # Changing only text cleanup must not unload the resident speech model.
         reload_model |= (online_asr.remote(self.cfg) != online_asr.remote(new_cfg) or
+                         online_asr.streaming(self.cfg) != online_asr.streaming(new_cfg) or
                          online_asr.local_config(self.cfg).get("model_dir") !=
                          online_asr.local_config(new_cfg).get("model_dir"))
         if asr_keys:
@@ -709,6 +724,9 @@ class Controller:
         log.info("词库已重载：%d 条", len(self.lexicon.entries))
 
     def _safe_load(self) -> None:
+        if online_asr.streaming(self.cfg):
+            # 实时方案由服务端生成预览和定稿。只有回退时才需要加载本地模型。
+            return
         if online_asr.remote(self.cfg) and (not self.cfg.get("partial_enabled") or
                                             not online_asr.local_files(self.cfg)):
             return
@@ -726,7 +744,8 @@ class Controller:
 
     def reload_model(self) -> None:
         self.engine.close()
-        self.overlay.flash("重新加载模型…")
+        if not online_asr.streaming(self.cfg):
+            self.overlay.flash("重新加载模型…")
         threading.Thread(target=self._safe_load, daemon=True).start()
 
     def open_dict(self) -> None:

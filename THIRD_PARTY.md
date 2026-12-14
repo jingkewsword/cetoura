@@ -11,6 +11,7 @@
 | [NumPy](https://numpy.org) | 2.x | BSD-3-Clause | 音频数据 |
 | [pystray](https://github.com/moses-palmer/pystray) | 0.19.5 | **LGPLv3** | 系统托盘 |
 | [Pillow](https://python-pillow.org) | 13.x | MIT-CMU (HPND) | 浮窗渲染与图标生成 |
+| [websockets](https://github.com/python-websockets/websockets) | 15.0.1 | BSD-3-Clause | 千问和 FunASR 实时转写连接 |
 | [pyperclip](https://github.com/asweigart/pyperclip) | 1.11.0 | BSD-3-Clause | 剪贴板读写 |
 | [pypinyin](https://github.com/mozillazg/python-pinyin) | 0.55.0 | MIT | 词库同音匹配 |
 

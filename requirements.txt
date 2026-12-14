@@ -1,6 +1,7 @@
 sherpa-onnx==2.0.1
 sounddevice==0.5.6
 numpy
+websockets==15.0.1
 pyperclip==1.11.0
 pypinyin==0.55.0
 pystray==0.19.5

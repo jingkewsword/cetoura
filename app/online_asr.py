@@ -1,4 +1,4 @@
-"""Named dictation profiles. Only completed recordings enter the HTTP adapters."""
+"""听写方案路由。HTTP 在录音结束后发送，实时方案直接接收麦克风分帧。"""
 import base64
 import http.client
 import io
@@ -24,6 +24,8 @@ FLASH = "qwen-audio-3.1-asr-flash"
 FLASH_MAX_SECONDS = 300
 MAX_RESPONSE_BYTES = 8_000_000
 REGIONS = envfile.REGIONS
+STREAM_KINDS = ("qwen_stream", "funasr")
+BAILIAN_KINDS = ("qwen", *STREAM_KINDS)
 
 
 def active(cfg):
@@ -34,9 +36,14 @@ def remote(cfg):
     return active(cfg)["kind"] != "local"
 
 
+def streaming(cfg):
+    return active(cfg)["kind"] in STREAM_KINDS
+
+
 def local_config(cfg):
     if remote(cfg):
-        return dict(cfg, final_backend="cpu", qwen_final=False)
+        return dict(cfg, final_backend="cpu", qwen_final=False,
+                    stream_preview=cfg.get("stream_preview", False) and not streaming(cfg))
     folder = active(cfg).get("folder")
     return dict(cfg, model_dir=folder) if folder else cfg
 
@@ -47,12 +54,11 @@ def local_files(cfg):
 
 
 def endpoint(p):
+    if p["kind"] in STREAM_KINDS:
+        from . import realtime_asr
+        return realtime_asr.endpoint(p)
     if p["kind"] == "qwen":
-        workspace, region = p.get("workspace"), p.get("region")
-        if (not isinstance(workspace, str) or not 1 <= len(workspace) <= 63
-                or workspace.startswith("-") or workspace.endswith("-") or not isinstance(region, str)):
-            raise ValueError("请填写百炼工作空间 ID 并选择地域。")
-        host = envfile.bailian_host(workspace, region)
+        host = envfile.bailian_host(p.get("workspace", ""), p.get("region"))
         return host + "/api/v1/services/aigc/multimodal-generation/generation"
     if p["kind"] != "openai" or not p["model"]:
         raise ValueError("请填写转写模型 ID。")
@@ -147,7 +153,24 @@ def _read_text(response, qwen):
     return text.strip()
 
 
-def transcribe(p, samples, key=None, *, probe=False):
+def start_stream(p, on_preview=None, *, key=None, probe=False, cancel_event=None):
+    from .realtime_asr import RealtimeSession
+    try:
+        endpoint(p)
+        if key is None:
+            key = credential(p)
+    except ValueError:
+        raise RecognitionError("请检查听写方案的地域、业务空间和密钥") from None
+    if not isinstance(key, str) or not re.fullmatch(r"[!-~]+", key):
+        raise RecognitionError("请在听写方案里重新填写 API Key")
+    return RealtimeSession(p, key, on_preview, probe=probe, cancel_event=cancel_event)
+
+
+def transcribe(p, samples, key=None, *, probe=False, cancel_event=None):
+    if p["kind"] in STREAM_KINDS:
+        if not probe:
+            raise RecognitionError("实时方案需要从录音开始时连接")
+        return start_stream(p, key=key, probe=True, cancel_event=cancel_event).finish()
     try:
         url = endpoint(p)
         if key is None:
@@ -181,7 +204,9 @@ def transcribe(p, samples, key=None, *, probe=False):
         handlers.append(urllib.request.ProxyHandler({}))
     try:
         req = urllib.request.Request(url, data=body, headers=headers)
-        with urllib.request.build_opener(*handlers).open(req, timeout=25) as response:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RecognitionError("已取消测试")
+        with urllib.request.build_opener(*handlers).open(req, timeout=8 if probe else 25) as response:
             text = _read_text(response, qwen)
     except urllib.error.HTTPError as exc:
         exc.close()

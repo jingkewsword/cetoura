@@ -1,0 +1,266 @@
+import json
+import queue
+import threading
+import unittest
+import uuid
+from unittest.mock import Mock, patch
+
+import numpy as np
+from websockets.datastructures import Headers
+from websockets.http11 import Response
+from websockets.sync.client import connect
+from websockets.sync.server import serve
+
+from app import online_asr, realtime_asr as api
+
+
+QWEN = dict(kind="qwen_stream", region="北京", workspace="ws-demo", keep_dialect=True)
+FUN = dict(QWEN, kind="funasr", region="新加坡")
+FRAME = np.ones(512, dtype=np.float32) * 0.25
+
+
+class LoopbackTests(unittest.TestCase):
+    def test_real_client_rejects_redirect_and_completes_duplex_task(self):
+        requests, recordings = [], []
+
+        def handshake(ws, request):
+            requests.append((request.path, request.headers.get("Authorization")))
+            if request.path == "/redirect":
+                response = ws.respond(302, "redirect")
+                response.headers["Location"] = url + "/target"
+                return response
+
+        def handle(ws):
+            task = json.loads(ws.recv(timeout=2))["header"]["task_id"]
+
+            def reply(event, **payload):
+                ws.send(json.dumps(dict(header=dict(task_id=task, event=event), payload=payload)))
+            reply("task-started")
+            recordings.append(ws.recv(timeout=2))
+            if json.loads(ws.recv(timeout=2))["header"]["action"] == "finish-task":
+                reply("result-generated", output=dict(sentence=dict(
+                    text="你好", sentence_id=1, sentence_end=True)))
+                reply("task-finished")
+
+        with serve(handle, "127.0.0.1", 0, process_request=handshake) as server:
+            url = f"ws://127.0.0.1:{server.socket.getsockname()[1]}"
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            with patch.object(api, "connect", lambda *a, **kw: connect(*a, **kw, proxy=None)), \
+                    patch.object(api, "endpoint", side_effect=[url + "/redirect", url + "/recognize"]):
+                with self.assertRaisesRegex(online_asr.RecognitionError, "重定向"):
+                    api.RealtimeSession(FUN, "dummy").finish()
+                session = api.RealtimeSession(FUN, "dummy")
+                session.feed(FRAME)
+                self.assertEqual(session.finish(), "你好")
+        self.assertEqual(requests, [("/redirect", "Bearer dummy"), ("/recognize", "Bearer dummy")])
+        self.assertEqual(recordings, [(FRAME * 32767).astype("<i2").tobytes()])
+
+
+class Server:
+    """A scripted duplex peer. Produce the last results only after finish-task."""
+
+    def __init__(self):
+        self.socket = Mock()
+        self.commands = []
+        self.audio = []
+        self.incoming = queue.Queue()
+        self.requested = threading.Event()
+        self.closed = threading.Event()
+        self.received_audio = threading.Event()
+        self.auto_start = True
+        self.auto_finish = True
+        self.on_finish = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.closed.set()
+
+    def event(self, event, **payload):
+        header = dict(event=event, task_id=self.commands[0]["header"]["task_id"])
+        self.incoming.put(json.dumps(dict(header=header, payload=payload)))
+
+    def sentence(self, index, text, final=False, **fields):
+        sentence = dict(sentence_id=index, text=text, sentence_end=final, **fields)
+        self.event("result-generated", output=dict(sentence=sentence))
+
+    def send(self, data):
+        if isinstance(data, bytes):
+            self.audio.append(data)
+            self.received_audio.set()
+            return
+        self.commands.append(json.loads(data))
+        if self.commands[-1]["header"]["action"] == "run-task":
+            self.requested.set()
+            if self.auto_start:
+                self.event("task-started")
+        elif self.auto_finish:
+            if self.on_finish:
+                self.on_finish()
+            self.event("task-finished")
+
+    def recv(self, timeout):
+        try:
+            return self.incoming.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError from None
+
+
+class RealtimeTests(unittest.TestCase):
+    def setUp(self):
+        self.server = Server()
+        mocked = patch.object(api, "connect", return_value=self.server)
+        self.connect = mocked.start()
+        self.addCleanup(mocked.stop)
+
+    def test_endpoints(self):
+        self.assertEqual(api.endpoint(QWEN), "wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference")
+        self.assertEqual(api.endpoint(FUN), "wss://ws-demo.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference")
+        self.assertEqual(api.endpoint(dict(FUN, region="北京", workspace="")),
+                         "wss://dashscope.aliyuncs.com/api-ws/v1/inference")
+        for invalid in ("", "bad.host", "x@evil", "x/evil", "a" * 64):
+            with self.assertRaises(ValueError):
+                api.endpoint(dict(FUN, workspace=invalid))
+
+    def test_duplex_preview_and_final_revisions(self):
+        server = self.server
+        server.auto_start = False
+        preview = queue.Queue()
+        session = api.RealtimeSession(QWEN, "dummy", preview.put)
+        self.addCleanup(session.cancel)
+        for _ in range(4):
+            session.feed(FRAME)
+        self.assertTrue(server.requested.wait(1))
+        self.assertFalse(server.received_audio.wait(0.06))
+        server.event("task-started")
+        self.assertTrue(server.received_audio.wait(1))
+        server.sentence(0, "", heartbeat=True)
+        server.sentence(1, "在")
+        self.assertEqual(preview.get(timeout=1), "在")
+        server.sentence(1, "再见。", True, stash={"text": "错误的暂存文字"})
+        server.sentence(2, "在")
+        self.assertEqual(preview.get(timeout=1), "再见。")
+        self.assertEqual(preview.get(timeout=1), "再见。在")
+        server.on_finish = lambda: server.sentence(2, "再见。", True)
+        self.assertEqual(session.finish(), "再见。再见。")
+        self.assertTrue(server.closed.is_set())
+        self.assertEqual(b"".join(server.audio), (FRAME * 32767).astype("<i2").tobytes() * 4)
+        self.assertEqual(list(map(len, server.audio)), [3200, 896])
+        start, stop = server.commands
+        task_id = str(uuid.UUID(start["header"]["task_id"]))
+        self.assertEqual(start["header"], dict(action="run-task", task_id=task_id, streaming="duplex"))
+        self.assertEqual(start["payload"], dict(task_group="audio", task="asr", function="recognition",
+                         model="qwen-audio-3.1-asr-flash-streaming", input={},
+                         parameters=dict(format="pcm", sample_rate=16000, keep_dialect=True)))
+        self.assertEqual(stop, dict(header=dict(action="finish-task", task_id=task_id, streaming="duplex"),
+                                    payload={"input": {}}))
+        kwargs = self.connect.call_args.kwargs
+        self.assertEqual(kwargs["additional_headers"], {"Authorization": "Bearer dummy"})
+        self.assertTrue(kwargs["logger"].disabled)
+
+    def test_fun_probe_only_uploads_synthetic_silence(self):
+        session = api.RealtimeSession(FUN, "dummy", probe=True)
+        session.feed(FRAME)
+        self.assertEqual(session.finish(), "")
+        self.assertEqual(b"".join(self.server.audio), bytes(32000))
+        request = self.server.commands[0]["payload"]
+        self.assertEqual(request["model"], "fun-asr-realtime")
+        self.assertNotIn("keep_dialect", request["parameters"])
+
+    def test_empty_speech_is_not_success(self):
+        session = api.RealtimeSession(FUN, "dummy")
+        session.feed(FRAME)
+        self.server.on_finish = lambda: self.server.sentence(1, "？！", True)
+        with self.assertRaisesRegex(online_asr.RecognitionError, "未识别"):
+            session.finish()
+
+    def test_partial_only_tail_is_not_silently_dropped(self):
+        def results():
+            self.server.sentence(1, "第一句", True)
+            self.server.sentence(2, "未完成")
+        self.server.on_finish = results
+        session = api.RealtimeSession(QWEN, "dummy")
+        session.feed(FRAME)
+        with self.assertRaisesRegex(online_asr.RecognitionError, "完整定稿"):
+            session.finish()
+
+    def test_cancel_before_task_started_discards_buffer(self):
+        self.server.auto_start = False
+        session = api.RealtimeSession(QWEN, "dummy")
+        session.feed(FRAME)
+        self.assertTrue(self.server.requested.wait(1))
+        session.cancel()
+        self.server.event("task-started")
+        with self.assertRaisesRegex(online_asr.RecognitionError, "取消"):
+            session.finish()
+        self.assertTrue(self.server.closed.wait(1))
+        self.assertFalse(self.server.audio)
+        self.assertEqual(len(self.server.commands), 1)
+
+    def test_probe_cancel_event(self):
+        cancelled = threading.Event()
+        self.server.auto_start = False
+        session = api.RealtimeSession(FUN, "dummy", probe=True, cancel_event=cancelled)
+        self.assertTrue(self.server.requested.wait(1))
+        cancelled.set()
+        with self.assertRaisesRegex(online_asr.RecognitionError, "取消"):
+            session.finish()
+        self.assertTrue(self.server.closed.wait(1))
+        self.assertFalse(self.server.audio)
+
+    def test_cancel_interrupts_stalled_write(self):
+        writing = threading.Event()
+        interrupted = threading.Event()
+        self.server.socket.shutdown.side_effect = lambda _: interrupted.set()
+        send = self.server.send
+
+        def stall(data):
+            if isinstance(data, bytes):
+                writing.set()
+                interrupted.wait(2)
+            send(data)
+        self.server.send = stall
+        session = api.RealtimeSession(FUN, "dummy")
+        for _ in range(10):
+            session.feed(FRAME)
+        self.assertTrue(writing.wait(1))
+        session.cancel()
+        self.assertTrue(interrupted.is_set())
+        self.assertTrue(self.server.closed.wait(1))
+        self.assertEqual(len(self.server.audio), 1)
+
+    def test_preview_failure_does_not_discard_final(self):
+        self.server.on_finish = lambda: self.server.sentence(1, "你好", True)
+        session = api.RealtimeSession(FUN, "dummy", Mock(side_effect=RuntimeError()))
+        session.feed(FRAME)
+        self.assertEqual(session.finish(), "你好")
+
+    def test_finish_timeout_abandons_session(self):
+        self.server.auto_finish = False
+        session = api.RealtimeSession(FUN, "dummy")
+        session.feed(FRAME)
+        self.assertTrue(self.server.requested.wait(1))
+        with patch.object(api, "FINISH_TIMEOUT", 0.15), self.assertRaisesRegex(
+                online_asr.RecognitionError, "超时"):
+            session.finish()
+        self.assertTrue(self.server.closed.wait(1))
+
+    def test_no_echo_from_failed_task(self):
+        self.server.auto_start = False
+        session = api.RealtimeSession(QWEN, "secret")
+        self.assertTrue(self.server.requested.wait(1))
+        self.server.event("task-failed", error_message="secret")
+        with self.assertRaisesRegex(online_asr.RecognitionError, "失败") as error:
+            session.finish()
+        self.assertNotIn("secret", str(error.exception))
+
+    def test_handshake_errors_are_sanitized(self):
+        errors = [(api.InvalidStatus(Response(302, "secret", Headers())), "重定向"),
+                  (OSError("secret"), "连接失败"), (TimeoutError("secret"), "超时")]
+        for exc, expected in errors:
+            self.connect.side_effect = exc
+            with self.assertRaisesRegex(online_asr.RecognitionError, expected) as error:
+                api.RealtimeSession(QWEN, "secret").finish()
+            self.assertNotIn("secret", str(error.exception))
+        self.assertEqual(self.connect.call_count, len(errors))

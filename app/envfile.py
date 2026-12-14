@@ -102,8 +102,12 @@ REGIONS = {"北京": "cn-beijing", "新加坡": "ap-southeast-1"}
 
 
 def bailian_host(workspace, region):
-    if not re.fullmatch(r"[a-zA-Z0-9-]+", workspace) or region not in REGIONS:
-        raise ValueError("请填写百炼工作空间 ID 并选择地域。")
+    if region == "北京" and workspace == "":
+        return "https://dashscope.aliyuncs.com"
+    if (not isinstance(region, str) or region not in REGIONS
+            or not isinstance(workspace, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,63}", workspace)
+            or workspace.startswith("-") or workspace.endswith("-")):
+        raise ValueError("请检查百炼地域和业务空间 ID。新加坡需要填写业务空间 ID。")
     return f"https://{workspace}.{REGIONS[region]}.maas.aliyuncs.com"
 
 

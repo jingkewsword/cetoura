@@ -112,6 +112,28 @@ class ProfileTests(unittest.TestCase):
                 self.assertNotIn(api.active(saved)["key_ref"], keys)
                 self.assertEqual(list(pending.values()), ["new-test-key"])
 
+    def test_beijing_shared_host_and_same_workspace_model_switch(self):
+        self.row["workspace"] = ""
+        self.data.update(provider="qwen", llm_workspace="", llm_key="dummy-text")
+        cfg, keys = prepare(self.cfg, self.data)
+        envfile.upsert(keys)
+        self.assertTrue(api.endpoint(api.active(cfg)).startswith("https://dashscope.aliyuncs.com/"))
+        for kind in ("qwen_stream", "funasr", "qwen"):
+            data = snapshot(cfg)
+            data["asr_profiles"][1]["kind"] = kind
+            cfg, pending = prepare(cfg, data)
+            self.assertEqual(pending, {})
+            self.assertEqual(api.credential(api.active(cfg)), "dummy-asr")
+            self.assertEqual(api.streaming(cfg), kind != "qwen")
+            self.assertIn("://dashscope.aliyuncs.com/", api.endpoint(api.active(cfg)))
+            for change in (dict(region="新加坡"), dict(workspace="ws-another")):
+                data = snapshot(cfg)
+                data["asr_profiles"][1].update(change)
+                with self.assertRaises(ValueError):
+                    prepare_probe(cfg, data)
+        with self.assertRaises(ValueError):
+            envfile.bailian_host("", "新加坡")
+
     def test_openai_can_run_without_credentials(self):
         cfg, keys = prepare(self.cfg, self.data)
         envfile.upsert(keys)

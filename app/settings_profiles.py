@@ -108,9 +108,9 @@ def _profile(row, old, *, validate):
         return p, {}
 
     p["fallback"] = _flag(row, "fallback", True)
-    if kind == "qwen":
+    if kind in api.BAILIAN_KINDS:
         p.update(region=_text(row, "region", "北京"), workspace=_text(row, "workspace"),
-                 keep_dialect=_flag(row, "keep_dialect", False))
+                 keep_dialect=kind != "funasr" and _flag(row, "keep_dialect", False))
         address = ("region", "workspace")
         if validate or key or p["workspace"]:
             api.endpoint(p)
@@ -130,11 +130,14 @@ def _profile(row, old, *, validate):
         p["key_ref"] = "CETOURA_ASR_" + uuid.uuid4().hex.upper()
         return p, {p["key_ref"]: key}
     # 只有同一方案、同一服务和同一地址能沿用主程序保存的引用。
-    if (kind == old.get("kind") and all(p[k] and p[k] == old.get(k) for k in address)
+    same_service = (kind == old.get("kind") or
+                    kind in api.BAILIAN_KINDS and old.get("kind") in api.BAILIAN_KINDS)
+    if (same_service and all(p[k] == old.get(k) for k in address)
+            and (kind != "openai" or p["url"])
             and isinstance(old.get("key_ref"), str) and re.fullmatch(r"CETOURA_ASR_[0-9A-F]{32}", old["key_ref"])):
         p["key_ref"] = old["key_ref"]
-    if validate and kind == "qwen" and not p.get("key_ref"):
-        raise ValueError("请填写该工作空间的听写 API Key。")
+    if validate and kind in api.BAILIAN_KINDS and not p.get("key_ref"):
+        raise ValueError("请填写当前地域和业务空间的听写 API Key。")
     return p, {}
 
 

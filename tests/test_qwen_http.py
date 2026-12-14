@@ -100,7 +100,7 @@ class QwenHttpTests(unittest.TestCase):
                 self.assertNotIn("keep_dialect", params)
 
     def test_invalid_destinations_and_keys_never_send(self):
-        for workspace in ("", "bad/path", "a.b", "x@host", "-ws", "ws-", "a"*64, None):
+        for workspace in ("bad/path", "a.b", "x@host", "-ws", "ws-", "a"*64, None):
             with self.assertRaises(ValueError):
                 api.endpoint(dict(PROFILE, workspace=workspace))
         with self.assertRaises(ValueError):
