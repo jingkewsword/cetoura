@@ -32,9 +32,17 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "dist\$appName")) {
     $appName += "-" + (Get-Date -Format "yyyyMMdd-HHmmss-fff")
 }
 
+# 携带新设置组件时，移除旧设置实现。未编译 Rust 的开发环境仍可单独构建。
+$settingsArgs = @()
+if ($SettingsExe) {
+    $SettingsExe = (Resolve-Path -LiteralPath $SettingsExe -ErrorAction Stop).Path
+    $settingsArgs = @("--exclude-module", "app.ui_settings", "--exclude-module", "app.ui_engines",
+                      "--exclude-module", "app.ui_setup")
+}
+
 Write-Host "[2/3] PyInstaller 打包（目录版）..."
 $iconPath = Join-Path $PSScriptRoot "assets\icon.ico"
-& $python -m PyInstaller `
+& $python -m PyInstaller @settingsArgs `
     --noconfirm --clean --onedir --noconsole `
     --name $appName `
     --icon $iconPath `
@@ -102,7 +110,7 @@ if ($Trial) {
         normalize_numbers = $false
         dict_location = 'portable'
         llm_enabled = $false
-        llm_provider = 'deepseek'
+        llm_provider = ''
         debug_capture = $false
         log_transcript = $false
     }

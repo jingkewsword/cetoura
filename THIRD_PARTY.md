@@ -16,7 +16,7 @@
 
 ## 可选的 Windows 设置组件
 
-设置组件使用 [GPUI](https://github.com/zed-industries/zed) 的 gpui-pre 与 gpui-pre-platform 0.3.16 快照。依赖版本见 [Cargo.lock](experiments/gpui-overlay/Cargo.lock)。本机试用构建的组件与浮窗实验分别编译。
+设置组件使用 [GPUI](https://github.com/zed-industries/zed) 的 gpui-pre 与 gpui-pre-platform 0.3.16 快照，以及 [GPUI Kit](https://github.com/longbridge/gpui-kit) 0.13.0（Apache-2.0）的输入控件和滚动条。依赖版本见 [Cargo.lock](experiments/gpui-overlay/Cargo.lock)。本机试用构建的组件与浮窗实验分别编译。
 
 ## 打包工具
 

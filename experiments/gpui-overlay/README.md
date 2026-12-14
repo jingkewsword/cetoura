@@ -4,9 +4,9 @@
 
 ## 常用设置
 
-同一个 Cargo 工程另有独立的 [cetoura-settings](src/bin/settings/main.rs) 入口。它与主程序通过标准输入输出交换单行 JSON，单独双击不会打开设置。常用项由 GPUI 绘制，模型目录、录制热键、密钥等通过“详细设置”移交给主程序。打开详细设置不会提前保存草稿。主程序保留配置校验、写入、引擎切换和词库合并逻辑。
+同一个 Cargo 工程另有独立的 [cetoura-settings](src/bin/settings/main.rs) 入口。它与主程序通过标准输入输出交换单行 JSON，单独双击不会打开设置。0.0.3 的听写方案、热键、模型目录、密钥、词库位置、归档和隐私选项均由 GPUI 绘制。主程序校验草稿并负责密钥存储、引擎切换、词库合并与系统操作。已保存的密钥不会返回到设置进程。
 
-在本目录执行 `cargo build --locked --bin cetoura-settings`。把生成的 EXE 的绝对路径传给仓库根目录的 `build.ps1 -SettingsExe` 即可随包试用。开发时也可将它放在 launcher.py 旁边。未提供组件时仍由原设置窗口接管。设置组件不会替换日常听写浮窗。
+在本目录执行 `cargo build --locked --bin cetoura-settings`。把生成的 EXE 的绝对路径传给仓库根目录的 `build.ps1 -SettingsExe` 即可随包试用。开发时也可将它放在 launcher.py 旁边。带组件打包会排除旧设置代码。源码兼容模式可在缺少组件时使用旧设置。设置组件不会替换日常听写浮窗。
 
 ## 运行
 

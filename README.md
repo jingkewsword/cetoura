@@ -1,6 +1,6 @@
 # cetoura
 
-**0.0.2 试用版** · [安装与本版变化](docs/trial-0.0.2.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
+**0.0.3 试用版** · [安装与本版变化](docs/trial-0.0.3.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
 
 Windows 上的本地语音输入。源码默认用右 Ctrl，短按切换录音，长按松开上屏。默认在 CPU 上识别，试用版可选 CUDA 或在线服务定稿。
 
@@ -47,13 +47,13 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 三种取得方式，任选一种：
 
-1. **已有**：启动时弹向导，选那个目录。
+1. **已有模型**。进入「设置 → 识别」并选择目录。
 2. **装了 DSH（DeepSeek Harness）且下过这套模型**：自动复用，不用再下一次。
 3. **都没有**：设置 → 识别 → 「下载 / 补齐模型」，或手动从下载页取。
 
 下载地址写在 `app/config.py` 的 `MODEL_ASSETS`，主源和镜像各一份。
 
-**离线机器**：先在能联网的机器上把三个文件下好，拷到同一目录，再在向导里指过去。
+**离线机器**：先在能联网的机器上把三个文件下好，拷到同一目录，再在识别页选择该目录。
 
 ## 用法
 
@@ -63,7 +63,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 - 短按开始、再按结束。按住至少 350 毫秒，松开结束。可在设置中单选一种或并用。点击“应用”后设置窗口保持打开。
 - 托盘图标右键：开始/停止听写、设置、词典管理、打开日志、生成诊断报告、以管理员身份重启、重新加载模型、关于、退出
-- 可选 [GPUI 常用设置](experiments/gpui-overlay/README.md#常用设置) 分为听写、识别、文字整理、浮窗与词库。完整选项仍可在详细设置中修改。
+- [GPUI 设置](experiments/gpui-overlay/README.md#常用设置) 已包含听写方案、本地识别、文字整理、模型服务、词库、调试和隐私选项。仅使用 Python 时仍可打开兼容设置。
 
 ## 流式预览与分段定稿
 
@@ -99,14 +99,14 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## 听写引擎
 
-在「识别 → 管理方案」或详细设置的「听写引擎」添加、编辑或删除配置。选中的行是待启用的配置，点击应用或保存后生效。取消会丢弃未应用的更改。
+在「设置 → 听写方案」或「识别 → 管理方案」里添加、编辑或删除配置。选中方案后，点击应用或保存后生效。取消会丢弃未应用的更改。
 
 - 本地默认沿用「识别」页参数。添加本地配置可以指定另一套相同格式的模型目录。
-- 千问 3.1 Flash 使用百炼工作空间 ID、地域与 API Key，按[短音频 HTTP 接口](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api)调用。
+- 千问 3.1 Flash 使用百炼工作空间 ID、地域与 API Key，录音结束后一次提交完整音频，最长 5 分钟。可选保留方言，模型仍可能整理口语。见[在线听写说明](docs/online-asr.md)。
 - OpenAI 兼容转写支持本机服务和云端服务。填写含 /v1 的基础地址、模型 ID 和可选密钥。服务应支持 multipart 的 /audio/transcriptions 并返回 JSON 的 text 字段。只在可信内网使用明文 HTTP。
 - 服务定稿使用自动语种识别。若已安装本地模型，可继续在「识别」页配置预览。结束录音后发送一次完整 WAV，录音中取消不会上传。失败时可选择本地重识别。长录音须注意服务的单次时长及大小限制。
 - 测试连接会发送一秒合成静音，可能产生费用。密钥明文保存在程序目录的 .env，不随 config.json 导出。请勿分享 .env。
-- 在「文字整理」里选择关闭、本机清理或 API 清理。每套听写配置分别保存。本机清理可单独开关停顿清理和去重。API 清理会向指定服务发送文字，默认关闭。去掉整段末尾的中文句号、数字转换和空格规整是独立选项。[试用说明](docs/trial-0.0.2.md)列出了示例。
+- 在「文字整理」里选择关闭、本机清理或 API 清理。每套听写配置分别保存。本机清理可单独开关停顿清理和去重。API 清理会向指定服务发送文字，默认关闭。去掉整段末尾的中文句号、数字转换和空格规整是独立选项。[试用说明](docs/trial-0.0.3.md)列出了示例。
 
 ## AI 整理（可选）
 
@@ -125,9 +125,16 @@ OPENCODE_GO_API_KEY=你的key
 
 ## 打包
 
+在 Windows 中准备好 Rust MSVC 工具链和 Windows SDK，使用同一版本的主程序与设置组件。
+
 ```powershell
-pwsh -File build.ps1
+cargo build --locked --manifest-path experiments/gpui-overlay/Cargo.toml --bin cetoura-settings
+if ($LASTEXITCODE) { throw 'Settings build failed' }
+$target = (cargo metadata --no-deps --format-version 1 --manifest-path experiments/gpui-overlay/Cargo.toml | ConvertFrom-Json).target_directory
+pwsh -File build.ps1 -SettingsExe (Join-Path $target 'debug\cetoura-settings.exe')
 ```
+
+传入 `-SettingsExe` 的构建不携带旧设置页与旧向导。只运行 Python 或不传该参数时，可使用兼容设置。
 
 输出 `dist\cetoura\`，已有同名目录时另建带时间戳的目录。不会打包当前词库和凭据。
 本机多模型测试可用 `pwsh -File build.ps1 -ModelRoot .\models`，根目录准备 SenseVoice 和 VAD 三个文件，另在 `qwen3-asr/` 放置 [sherpa-onnx 版千问](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) 的三个 ONNX 文件及 tokenizer 目录。识别页可选千问定稿和热词，如需使用右 Alt 和随包可用的千问定稿、X-ASR 预览，可追加 `-Trial`。
