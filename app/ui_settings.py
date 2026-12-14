@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import os
 import threading
+import uuid
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import paths
+from . import paths, envfile
 from .dict_merge import DictionaryMerge
 
 LANGUAGES = [("自动识别", "auto"), ("中文", "zh"), ("英文", "en"),
@@ -40,6 +41,8 @@ class SettingsWindow:
         nb = ttk.Notebook(win)
         nb.pack(fill="both", expand=True, padx=12, pady=(12, 0))
         self._page_dictate(nb, cfg)
+        from .ui_engines import EnginePage
+        self.engines = EnginePage(self._tab(nb, "听写引擎"), cfg)
         self._page_asr(nb, cfg)
         self._page_overlay(nb, cfg)
         self._page_ai(nb, cfg)
@@ -139,7 +142,7 @@ class SettingsWindow:
         ttk.Entry(row, textvariable=self.var_model, width=46).pack(side="left")
         ttk.Button(row, text="浏览…", command=self._browse_model).pack(side="left", padx=4)
 
-        self._label(body, "语言", 1)
+        self._label(body, "本地识别语言", 1)
         self.var_lang = tk.StringVar(value=cfg.get("language", "auto"))
         ttk.Combobox(body, textvariable=self.var_lang, width=24, state="readonly",
                      values=[f"{n}（{v}）" for n, v in LANGUAGES]).grid(row=1, column=1, sticky="w", **PAD)
@@ -188,7 +191,11 @@ class SettingsWindow:
         status.grid(row=11, column=0, columnspan=2, sticky="w", padx=10, pady=5)
 
         def refresh():
-            status.configure(text=self.controller.engine.final_status)
+            from .online_asr import active, remote
+            current = self.controller.cfg
+            label = ("当前为服务定稿  " + active(current)["name"][:30]
+                     if remote(current) else self.controller.engine.final_status)
+            status.configure(text=label)
             self._status_timer = self.root.after(500, refresh)
 
         refresh()
@@ -243,7 +250,7 @@ class SettingsWindow:
         from tkinter.scrolledtext import ScrolledText
 
         body = self._tab(nb, "AI 整理")
-        ttk.Label(body, text="托盘 → 整理上一段 → 生成预览。普通听写不受影响。\n"
+        ttk.Label(body, text="托盘 → 整理上一段 → 生成预览。自动处理在「听写引擎」中单独设置。\n"
                              "模型档会把文字发给所选服务，local 只连接本机。",
                   wraplength=565, justify="left").grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=4)
         self._label(body, "默认档位", 1)
@@ -252,13 +259,13 @@ class SettingsWindow:
         self.preset.grid(row=1, column=1, sticky="w", **PAD)
         self.preset.bind("<<ComboboxSelected>>", lambda _: self._refresh_prompt_preview())
         self.var_llm = tk.BooleanVar(value=bool(cfg.get("llm_enabled", False)))
-        ttk.Checkbutton(body, text="允许使用模型服务（只分段、严格分条、提取要点）",
+        ttk.Checkbutton(body, text="手动整理允许模型服务（只分段、严格分条、提取要点）",
                         variable=self.var_llm).grid(row=2, column=0, columnspan=2,
                                                     sticky="w", padx=10)
         self._label(body, "服务商", 3)
         self.var_llm_provider = tk.StringVar(value=cfg.get("llm_provider") or "auto")
         ttk.Combobox(body, textvariable=self.var_llm_provider, width=22, state="readonly",
-                     values=["local", "deepseek", "opencode-go", "auto"]).grid(
+                     values=["local", "qwen", "deepseek", "opencode-go", "auto"]).grid(
             row=3, column=1, sticky="w", **PAD)
         model_label = ttk.Label(body)
         model_label.grid(row=4, column=0, sticky="w", **PAD)
@@ -267,14 +274,36 @@ class SettingsWindow:
         model = ttk.Entry(body, width=34)
         model.grid(row=4, column=1, sticky="w", **PAD)
         self.local_url = tk.StringVar(value=cfg.get("llm_local_url") or "http://127.0.0.1:1234/v1")
-        self._label(body, "本机接口", 5)
+        self.qwen_model = tk.StringVar(value=cfg.get("llm_qwen_model") or "qwen3.7-flash")
+        self.workspace = tk.StringVar(value=cfg.get("llm_workspace", ""))
+        self.region = tk.StringVar(value=cfg.get("llm_region", "北京"))
+        self.qwen_key = tk.StringVar()
+        for field in (self.workspace, self.region):
+            field.trace_add("write", lambda *_: self.qwen_key.set(""))
+        label = ttk.Label(body)
+        label.grid(row=5, column=0, sticky="w", **PAD)
+        cloud = ttk.Frame(body)
+        cloud.grid(row=5, column=1, sticky="w", **PAD)
+        ttk.Combobox(cloud, textvariable=self.region, values=list(envfile.REGIONS),
+                     state="readonly", width=7).pack(side="left")
+        ttk.Entry(cloud, textvariable=self.workspace, width=20).pack(side="left", padx=4)
+        ttk.Label(cloud, text="API Key").pack(side="left")
+        ttk.Entry(cloud, textvariable=self.qwen_key, width=18, show="•").pack(side="left", padx=4)
         url = ttk.Entry(body, textvariable=self.local_url, width=42)
         url.grid(row=5, column=1, sticky="w", **PAD)
 
         def show_provider(*_):
             local = self.var_llm_provider.get() == "local"
             model_label.configure(text="模型（必填）" if local else "模型（可选）")
-            model.configure(textvariable=self.local_model if local else self.var_llm_model)
+            qwen = self.var_llm_provider.get() == "qwen"
+            model.configure(textvariable=self.qwen_model if qwen else self.local_model if local else self.var_llm_model)
+            label.configure(text="地域 / 工作空间 ID" if qwen else "本机接口")
+            if qwen:
+                url.grid_remove()
+                cloud.grid()
+            else:
+                cloud.grid_remove()
+                url.grid()
             url.configure(state="normal" if local else "disabled")
 
         self.var_llm_provider.trace_add("write", show_provider)
@@ -339,17 +368,37 @@ class SettingsWindow:
         from .llm import PostEditor
         try:
             cfg = dict(self.controller.cfg, **self._ai_config())
+            pending = self._qwen_credentials(cfg)
+            cfg["llm_enabled"] = True
             ed = PostEditor(dict(cfg, llm_task="format"))
-            status = "参数已配置，未发请求" if ed.available() else "检查开关、模型名称或 API Key"
-            self.var_llm_status.set(f"{status} · {ed.provider} / {ed.model[:24]}")
+            status = "参数已配置，未发请求" if pending or ed.available() else "检查模型名称或 API Key"
+            self.var_llm_status.set(f"{status} · {ed.provider} / {ed.model}")
         except (ValueError, tk.TclError) as exc:
             self.var_llm_status.set(str(exc))
+
+    def _qwen_credentials(self, cfg):
+        if cfg.get("llm_provider") != "qwen":
+            return {}
+        old = self.controller.cfg
+        host = envfile.bailian_host(cfg["llm_workspace"], cfg["llm_region"])
+        key = self.qwen_key.get().strip()
+        if key:
+            if not key.isascii() or not key.isprintable() or " " in key:
+                raise ValueError("请检查 AI 整理密钥。")
+            ref = "CETOURA_LLM_" + uuid.uuid4().hex.upper()
+            cfg["llm_qwen_ref"] = ref
+            return {ref: key}
+        if not old.get("llm_qwen_ref") or host != envfile.bailian_host(old.get("llm_workspace", ""), old.get("llm_region")):
+            raise ValueError("请填写该工作空间的 AI 整理密钥，凭据将单独保存到 .env。")
+        return {}
 
     def _ai_config(self):
         from .llm import PRESETS
         return dict(
             llm_task=tuple(PRESETS)[self.preset.current()],
             llm_enabled=self.var_llm.get(),
+            **(dict(llm_region=self.region.get(), llm_workspace=self.workspace.get().strip(),
+                    llm_qwen_model=self.qwen_model.get().strip()) if self.var_llm_provider.get() == "qwen" else {}),
             llm_provider="" if self.var_llm_provider.get() == "auto" else self.var_llm_provider.get(),
             llm_model=self.var_llm_model.get().strip(),
             llm_local_url=self.local_url.get().strip(),
@@ -411,6 +460,8 @@ class SettingsWindow:
             if getattr(self, "_status_timer", None):
                 self.root.after_cancel(self._status_timer)
                 self._status_timer = None
+            self.engines.keys.clear()
+            self.qwen_key.set("")
             self.win.destroy()
             self.win = None
 
@@ -519,7 +570,11 @@ class SettingsWindow:
             plan = self._confirm_merge(target)
             if plan is False:
                 return False
-        self.controller.apply_settings(new_cfg, merge=plan)
+        pending = self._qwen_credentials(new_cfg)
+        keys = self.engines.apply(new_cfg, pending) | pending
+        self.controller.apply_settings(new_cfg, merge=plan, asr_keys=keys)
+        self.engines.keys.clear()
+        self.qwen_key.set("")
         return True
 
     # -- 热键录制 / 自检（轮询方式，不依赖钩子）-------------------------
@@ -633,7 +688,7 @@ PRIVACY_TEXT = """cetoura 的隐私行为（默认配置）
 【录音】
 · 录音只存在于内存里，识别完立即丢弃。
 · 默认不写任何音频文件；只有你在「调试与语料」页手动开启后会存到程序目录的 debug-sessions\\ 下。
-· 语音识别在本机 CPU 或 GPU 上完成，不上传音频。
+· 默认在本机识别。选用服务定稿后，结束录音会将整段音频发往所选地址。
 
 【识别结果】
 · 最近一次成功听写的文字保留在内存中，供手动整理，退出时释放。
@@ -649,7 +704,8 @@ PRIVACY_TEXT = """cetoura 的隐私行为（默认配置）
 【网络】
 · 默认零网络请求：不遥测、不上传、不需要账号。
 · 下载模型时会访问 Hugging Face 或 hf-mirror。
-· 默认不整理。轻度整理完全离线。使用模型的档位需单独开启模型服务，
+· 自动模型润色会将每段文字发给所选服务，默认关闭。轻度整理完全离线。
+· 手动整理中的模型档位需单独开启模型服务，
   点击生成预览后，才会把本段文字发送给所选服务。
   本机模式只连接本机地址。在线模式可从环境变量、.env 或 DSH 读取凭据。
 · 诊断报告仅在本机生成，含设备名和本地路径，分享前请检查。

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio
+from . import audio, online_asr, envfile
 from . import config as cfg_mod
 from . import hotkeys
 from . import paths
@@ -108,13 +108,13 @@ class Controller:
             try:
                 from . import ui_setup
 
-                if ui_setup.missing_requirements(self.cfg):
+                if not online_asr.remote(self.cfg) and ui_setup.missing_requirements(online_asr.local_config(self.cfg)):
                     log.info("语音模型缺失，打开首次设置向导")
                     ui_setup.open_setup(self.cfg, parent=self.root)
                     self.cfg = cfg_mod.load()
             except Exception:  # noqa: BLE001
                 log.exception("首次设置向导打开失败，按当前配置继续")
-        self.engine = AsrEngine(self.cfg)
+        self.engine = AsrEngine(online_asr.local_config(self.cfg))
         self.recorder = audio.Recorder(self.cfg)
         self.overlay = self._make_overlay()
         self.settings_win: SettingsWindow | None = None
@@ -191,6 +191,10 @@ class Controller:
             if self.state == "recording" and session == self.session:
                 self._last_partial = text
                 self.overlay.set_text(text)
+        elif cmd == "dictation":
+            original, text = payload
+            self.on_final(text)
+            self.last_dictation = original
         elif cmd == "final":
             self.on_final(payload or "")
         elif cmd == "error":
@@ -255,7 +259,7 @@ class Controller:
             session = self.session
             preview = self.engine.new_preview() if self.cfg.get("partial_enabled") else None
             self._live = LiveTranscript(
-                self.engine.decode_segment, preview,
+                None if online_asr.remote(self.cfg) else self.engine.decode_segment, preview,
                 lambda text: self.post("partial", (session, text)),
             )
             self.recorder.start(self._live.feed)
@@ -328,7 +332,18 @@ class Controller:
 
     def _decode_worker(self, samples: np.ndarray, live=None) -> None:
         try:
-            if live is not None:
+            profile = online_asr.active(self.cfg)
+            if online_asr.remote(self.cfg):
+                if live is not None:
+                    live.cancel()
+                try:
+                    raw = online_asr.transcribe(profile, samples)
+                except online_asr.RecognitionError as exc:
+                    if not profile.get("fallback") or not online_asr.local_files(self.cfg):
+                        raise
+                    self.post("notice", f"{exc}，改用本地识别")
+                    raw = self.engine.decode(samples)
+            elif live is not None:
                 try:
                     raw = live.finish()
                 except Exception:
@@ -339,6 +354,13 @@ class Controller:
             text = postprocess.normalize(raw, self.cfg, self.lexicon)
             if not postprocess.has_content(text):
                 text = ""
+            original = text
+            if text and profile.get("polish") and self.cfg.get("llm_provider") not in (None, "", "auto"):
+                try:
+                    editor = PostEditor(dict(self.cfg, llm_enabled=True, llm_task="polish"))
+                    text = editor.edit(text)
+                except Exception:
+                    log.warning("自动润色失败，使用原文")
             if text and self.cfg.get("debug_capture", False):
                 self.archive.save(samples, text, {
                     "trigger": self.last_trigger,
@@ -346,9 +368,12 @@ class Controller:
                     "mode": self.cfg.get("mode"),
                     "language": self.cfg.get("language"),
                     "raw": raw,
-                    "llm": False,
+                    "llm": text != original,
                 })
-            self.post("final", text)
+            if original != text:
+                self.post("dictation", (original, text))
+            else:
+                self.post("final", text)
         except Exception as exc:  # noqa: BLE001
             log.exception("识别失败")
             self.post("error", f"识别失败：{exc}")
@@ -570,7 +595,7 @@ class Controller:
             self.settings_win = SettingsWindow(self)
         self.settings_win.open()
 
-    def apply_settings(self, new_cfg: dict, merge=None) -> None:
+    def apply_settings(self, new_cfg: dict, merge=None, asr_keys=None) -> None:
         if self.state != "idle" or self.capturing_key:
             raise ValueError("请先结束听写或按键检测，再应用设置。")
         if not hotkeys.parse_combo(new_cfg["hotkey"]):
@@ -585,7 +610,14 @@ class Controller:
                            ("model_dir", "language", "num_threads", "vad_model", "engine",
                             "qwen_final", "qwen_hotwords", "stream_preview", "partial_enabled"))
         switch_backend = self.cfg.get("final_backend") != new_cfg.get("final_backend")
+        reload_model |= online_asr.active(self.cfg) != online_asr.active(new_cfg)
+        if asr_keys:
+            envfile.upsert(asr_keys)
         cfg_mod.save(new_cfg)
+        try:
+            envfile.remove_asr_keys(self.cfg, new_cfg)
+        except OSError:
+            self.post("notice", "配置已保存，旧密钥未能从 .env 清除")
         if target != self.lexicon_path and self.words_win:
             self.words_win._close()
         # 整理窗口持有创建时的配置，切换服务后不得继续使用旧地址。
@@ -594,7 +626,7 @@ class Controller:
             self.review.invalidate()
         self.lexicon_path, self.lexicon = target, lexicon
         self.cfg = new_cfg
-        self.engine.cfg = new_cfg
+        self.engine.cfg = online_asr.local_config(new_cfg)
         self.recorder.cfg = self.cfg
         self.overlay.cfg = self.cfg
         self.archive.cfg = self.cfg
@@ -612,9 +644,12 @@ class Controller:
         log.info("词库已重载：%d 条", len(self.lexicon.entries))
 
     def _safe_load(self) -> None:
+        if online_asr.remote(self.cfg) and (not self.cfg.get("partial_enabled") or
+                                            not online_asr.local_files(self.cfg)):
+            return
         try:
             self.engine.load()
-            if self.cfg.get("qwen_final") and self.engine._final is None and self.engine.gpu is None:
+            if self.engine.cfg.get("qwen_final") and self.engine._final is None and self.engine.gpu is None:
                 self.post("notice", "千问模型加载失败，暂用快速模型")
             if self.cfg.get("partial_enabled") and self.cfg.get("stream_preview") and not self.engine.streaming:
                 self.post("notice", "流式预览加载失败，暂用快速模型")

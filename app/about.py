@@ -72,7 +72,7 @@ class AboutWindow(tk.Toplevel):
         ).pack(anchor="w")
         ttk.Label(
             body,
-            text="本地快捷键听写 · 在本机识别，不上传音频",
+            text="快捷键听写 · 默认本地识别，可选在线定稿",
             foreground="#555",
         ).pack(anchor="w", pady=(2, 12))
         ttk.Label(
