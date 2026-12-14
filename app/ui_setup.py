@@ -18,6 +18,7 @@ log = logging.getLogger("cetoura.setup")
 PROVIDERS: list[tuple[str, str, str]] = [
     ("auto", "自动（有 key 就用）", ""),
     ("local", "本机服务", ""),
+    ("qwen", "千问（在 AI 整理页配置）", ""),
     ("opencode-go", "OpenCode Go", "OPENCODE_GO_API_KEY"),
     ("deepseek", "DeepSeek 官方", "DEEPSEEK_API_KEY"),
 ]
@@ -62,13 +63,13 @@ class SetupDialog(tk.Toplevel):
 
         ttk.Label(
             self,
-            text="还差一样东西：语音模型",
+            text="设置本地语音模型",
             font=("Microsoft YaHei UI", 11, "bold"),
         ).grid(row=row, column=0, columnspan=3, sticky="w", padx=12, pady=(12, 2))
         row += 1
         ttk.Label(
             self,
-            text="模型是约 239 MB 的 onnx 文件。如果你装过 DSH 的语音插件，可以直接复用，不用重新下。",
+            text="可复用 DSH 的本地模型。只使用在线听写时，选「稍后再说」，从托盘设置进入「听写引擎」。",
             wraplength=440,
             justify="left",
         ).grid(row=row, column=0, columnspan=3, sticky="w", **pad)
@@ -102,7 +103,7 @@ class SetupDialog(tk.Toplevel):
 
         ttk.Label(
             self,
-            text="AI 整理可选。填写密钥不会自动启用。启用后，手动生成预览才会向所选服务发送文字。",
+            text="AI 整理可选。填写密钥不会自动启用。手动生成预览或单独开启自动润色后，文字会发给所选服务。",
             wraplength=440,
             justify="left",
         ).grid(row=row, column=0, columnspan=3, sticky="w", **pad)
@@ -157,6 +158,9 @@ class SetupDialog(tk.Toplevel):
         return PROVIDERS[0][1]
 
     def _sync_key_hint(self) -> None:
+        if self.provider_var.get() == self._provider_label("qwen"):
+            self.hint.configure(text="此处密钥留空。请在「AI 整理」配置千问工作空间和密钥。")
+            return
         if self.provider_var.get() == self._provider_label("local"):
             self.hint.configure(text="本机服务无需密钥。请在设置中填写本机接口和模型名称。")
             return

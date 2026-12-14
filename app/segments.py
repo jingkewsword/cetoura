@@ -47,15 +47,18 @@ class LiveTranscript:
         self._preview_frames = None
         self._parts = []
         self._error = None
-        self._thread = threading.Thread(target=self._run, name="dictation-final", daemon=True)
-        self._thread.start()
+        self._thread = None
+        if decode is not None:
+            self._thread = threading.Thread(target=self._run, name="dictation-final", daemon=True)
+            self._thread.start()
         if preview is not None:
             self._preview_frames = queue.SimpleQueue()
             threading.Thread(target=self._preview, args=(preview, on_preview),
                              name="dictation-preview", daemon=True).start()
 
     def feed(self, frame):
-        self._frames.put(frame)
+        if self._thread is not None:
+            self._frames.put(frame)
         if self._preview_frames is not None:
             self._preview_frames.put(frame)
 
@@ -115,7 +118,8 @@ class LiveTranscript:
 
     def finish(self) -> str:
         self._end()
-        self._thread.join()
+        if self._thread is not None:
+            self._thread.join()
         if self._error:
             raise self._error
         return " ".join(self._parts) if not self._cancelled.is_set() else ""
