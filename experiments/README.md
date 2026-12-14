@@ -20,6 +20,9 @@
 以下 PowerShell 命令在仓库根目录使用单独的 Python 3.12 虚拟环境。默认 CPU 版不需要这些依赖。Windows CUDA 轮包较大，安装前应留出足够空间。
 
 ```powershell
+# 将缓存设在与实验虚拟环境相同的磁盘，也可以使用该盘已有的共享缓存。
+$env:UV_CACHE_DIR = Join-Path $PWD ".uv-cache"
+uv cache dir
 uv venv --python 3.12 .tmp-run/torch-env
 $py = ".tmp-run/torch-env/Scripts/python.exe"
 uv pip install --python $py "torch==2.8.0+cu128" --index-url https://download.pytorch.org/whl/cu128
@@ -64,3 +67,43 @@ $clips = @("a.wav", "b.wav", "c.wav")
 - 只支持一个串行工作线程。每段重置缓存，图捕获与模型加载有一次性开销。默认 640 个缓存位置，最多生成 384 个 token，输入过长时回到原始解码。未正常到达结束符时实验报错，避免拿截断输出比较速度。
 - 本实验不加载应用个人词典，也没有把 FP16 接到主程序。接入前还需处理模型不可用、显存不足、取消后丢弃结果以及回退到 CPU 等情况。
 - 常驻 GPU 适合需要频繁听写的场景。打包时应将 GPU 后端独立分发，不能把测试环境和第三方模型直接打进默认安装包。
+
+## 两种模型的配对测试
+
+从 [1.7B 固定版本](https://huggingface.co/Qwen/Qwen3-ASR-1.7B/tree/7278e1e70fe206f11671096ffdd38061171dd6e5) 下载全部 JSON、merges.txt 和两个权重分片到 models/qwen-17-fp16。按分片顺序校验 SHA-256。
+
+```text
+a4cd1f1a04d90b757dc7f7dd26254e69a013b19e80efe590a83c6a3bde8608d6
+6e0b9d9e09e2e0238e7ef3cc8a484ab387e91b90f1900bedf88bc92d7929ccfc
+```
+
+先单独运行 bench_gpu 检查每个模型内部的三种解码路径。显存充足时再同时加载两个模型，用相同的 graph 参数串行识别。每个输入轮换先后顺序，整批预热后各测四轮。配对工具验证同一模型重复输出的一致性，不要求两个模型给出相同转写。
+
+```powershell
+& $py -m experiments.bench_gpu models/qwen-17-fp16 @clips --join 3 2 1
+& $py -m experiments.paired_gpu models/qwen-fp16 models/qwen-17-fp16 @clips --join 3 2 1 --report .tmp-run/paired.json
+```
+
+在同一台 RTX 2060 12 GB 上对照前述 8 条短句和 10.17 秒拼接句。每款模型分别统计 32 次短句中位数和 4 次拼接句均值。显存另起进程，每次只加载一个模型，用 Windows 进程专用显存计数器每 100 ms 采样。
+
+| CUDA Graph | 短句 | 拼接句 | 预热后空闲 / 连续识别峰值 |
+| --- | ---: | ---: | ---: |
+| 0.6B | 242 ms | 427 ms | 1999 / 2003 MiB |
+| 1.7B | 326 ms | 661 ms | 4395 / 4397 MiB |
+
+1.7B 独立测试的 original、static、graph 短句分别为 909、780、315 ms，拼接句为 1893、1613、638 ms，三种路径的生成 token 在这组输入上完全一致。配对测试与独立测试各自计时，数据会随负载变化。
+
+## 混合词和预览复测
+
+Windows 上使用带 System.Speech 的 PowerShell 7 和 Microsoft Huihui Desktop 语音。用新目录生成一次，两款模型共用同一批语音。预览测试使用安装 sherpa-onnx 的应用环境，独立进程不加载 PyTorch、定稿模型或 UI。
+
+```powershell
+pwsh -NoProfile -File experiments/generate_mixed.ps1 -OutputDir .tmp-run/mixed
+& $py -m experiments.score_mixed models/qwen-fp16 .tmp-run/mixed
+& $py -m experiments.score_mixed models/qwen-17-fp16 .tmp-run/mixed
+& .\.venv\Scripts\python.exe -m experiments.bench_preview models/x-asr long.wav
+```
+
+按[原先的合成测试](../docs/local-asr-check.md)对照，两个模型均为 22/22。另测 [20 条新句子](mixed.txt)，去除标点、空白和大小写差异后，均为 18/20。两款都错了 Tauri。0.6B 另错 git status，1.7B 另错 GPUI。英文子串计数只作定位，不能替代整句评分。未人工复核合成器的英文发音，不能据此断定真人识别率相同。
+
+预览测试以加载模型前为基线，同时报告工作集与私有提交量的增量，单位 MiB，二者不能相加。CPU 为进程 CPU 时间除以经过时间和逻辑处理器数。首条结果包含录音起始静音，更新间隔只统计文本变化，不含绘制。后续接入和打包验证见[后端与浮窗方案](../docs/asr-backends.md)。
