@@ -58,6 +58,7 @@ DEFAULTS: dict = {
     "log_transcript": False,
     # LLM 后处理（默认关闭；key 复用 DSH）
     "llm_enabled": False,
+    "llm_task": "none",
     "llm_provider": "",      # 空 = 自动探测（deepseek 官方 / opencode-go）
     "llm_model": "",
     "llm_timeout": 8,

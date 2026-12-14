@@ -31,6 +31,10 @@
 | [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | [sherpa-onnx INT8](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) | 本机试用包可选定稿，权重不进仓库 |
 | [X-ASR](https://github.com/Gilgamesh-J/X-ASR) | [sherpa-onnx 480 ms INT8](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | 本机试用包可选流式预览，权重不进仓库 |
 
+## 可选的 CUDA 试用组件
+
+试用脚本使用独立的 Python 3.12、[PyTorch](https://pytorch.org/)、[Transformers](https://github.com/huggingface/transformers)、[Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) 实现与 0.6B、1.7B 权重，详见[构建清单](tools/stage_cuda.py)。NVIDIA 运行库随所选 PyTorch 轮包提供。仓库不包含这些二进制文件和权重。试用目录仅供本机验证，公开分发前需逐项核对组件、模型和再分发条款。
+
 ## 需要注意的两项
 
 **pystray 是 LGPLv3。** 以二进制形式分发（本项目的 exe 属于此列）时，需要随附其许可证，并让接收方能获取该库源码。它在本项目中是未经修改的独立 Python 包，指向上面的源码仓库即可满足这一点。

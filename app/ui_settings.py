@@ -239,14 +239,20 @@ class SettingsWindow:
 
     # -- AI 整理页 ------------------------------------------------------
     def _page_ai(self, nb, cfg) -> None:
+        from .llm import PRESETS, preset_key
+        from tkinter.scrolledtext import ScrolledText
+
         body = self._tab(nb, "AI 整理")
-        ttk.Label(body, text="普通听写始终直接上屏。右键托盘 → 整理上一段 → 生成预览，才会调用模型。\n"
-                             "只分段会逐字校验。提取要点会改写，请核对后再复制。",
-                  justify="left").grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=4)
-        ttk.Label(body, text="在线服务会收到本段文字。本地模式只连接本机，不会自动转发到在线服务。",
-                  foreground="#995200", wraplength=590).grid(row=1, column=0, columnspan=2, sticky="w", padx=10)
+        ttk.Label(body, text="托盘 → 整理上一段 → 生成预览。普通听写不受影响。\n"
+                             "模型档会把文字发给所选服务，local 只连接本机。",
+                  wraplength=565, justify="left").grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=4)
+        self._label(body, "默认档位", 1)
+        self.preset = ttk.Combobox(body, width=22, state="readonly", values=list(PRESETS.values()))
+        self.preset.set(PRESETS[preset_key(cfg.get("llm_task"))])
+        self.preset.grid(row=1, column=1, sticky="w", **PAD)
+        self.preset.bind("<<ComboboxSelected>>", lambda _: self._refresh_prompt_preview())
         self.var_llm = tk.BooleanVar(value=bool(cfg.get("llm_enabled", False)))
-        ttk.Checkbutton(body, text="启用手动整理",
+        ttk.Checkbutton(body, text="允许使用模型服务（只分段、严格分条、提取要点）",
                         variable=self.var_llm).grid(row=2, column=0, columnspan=2,
                                                     sticky="w", padx=10)
         self._label(body, "服务商", 3)
@@ -254,7 +260,8 @@ class SettingsWindow:
         ttk.Combobox(body, textvariable=self.var_llm_provider, width=22, state="readonly",
                      values=["local", "deepseek", "opencode-go", "auto"]).grid(
             row=3, column=1, sticky="w", **PAD)
-        self._label(body, "模型", 4)
+        model_label = ttk.Label(body)
+        model_label.grid(row=4, column=0, sticky="w", **PAD)
         self.var_llm_model = tk.StringVar(value=cfg.get("llm_model") or "")
         self.local_model = tk.StringVar(value=cfg.get("llm_local_model", ""))
         model = ttk.Entry(body, width=34)
@@ -266,6 +273,7 @@ class SettingsWindow:
 
         def show_provider(*_):
             local = self.var_llm_provider.get() == "local"
+            model_label.configure(text="模型（必填）" if local else "模型（可选）")
             model.configure(textvariable=self.local_model if local else self.var_llm_model)
             url.configure(state="normal" if local else "disabled")
 
@@ -276,10 +284,10 @@ class SettingsWindow:
         ttk.Spinbox(body, from_=3, to=30, textvariable=self.var_llm_timeout, width=6).grid(
             row=6, column=1, sticky="w", **PAD)
 
-        ttk.Label(body, text="提取要点的附加要求（可选）。在线模型留空用默认值，本地模型需填写服务中的名称。",
-                  foreground="#444", wraplength=600, justify="left").grid(
+        ttk.Label(body, text="提取要点的附加要求（可选）",
+                  foreground="#444", wraplength=565, justify="left").grid(
             row=7, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 2))
-        self.txt_custom = tk.Text(body, height=3, wrap="word", relief="solid", bd=1,
+        self.txt_custom = tk.Text(body, height=2, width=20, wrap="word", relief="solid", bd=1,
                                   font=("Microsoft YaHei UI", 9))
         self.txt_custom.grid(row=8, column=0, columnspan=2, sticky="ew", padx=10)
         self.txt_custom.insert("1.0", str(cfg.get("llm_prompt_custom") or ""))
@@ -287,39 +295,39 @@ class SettingsWindow:
 
         row = tk.Frame(body, bg="#f5f6f8")
         row.grid(row=9, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 2))
-        ttk.Button(row, text="检查配置", command=self._test_llm).pack(side="left")
-        ttk.Button(row, text="刷新提示词预览", command=self._refresh_prompt_preview).pack(
+        ttk.Button(row, text="检查模型配置", command=self._test_llm).pack(side="left")
+        ttk.Button(row, text="刷新档位说明", command=self._refresh_prompt_preview).pack(
             side="left", padx=6)
         self.var_llm_status = tk.StringVar(value="")
         tk.Label(body, textvariable=self.var_llm_status, bg="#f5f6f8", fg="#666",
                  wraplength=600, justify="left").grid(row=10, column=0, columnspan=2,
                                                       sticky="w", padx=10)
 
-        ttk.Label(body, text="提取要点的提示词示例", foreground="#444").grid(
-            row=11, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 2))
-        self.txt_prompt = tk.Text(body, height=5, wrap="word", relief="solid", bd=1,
-                                  font=("Consolas", 9), bg="#fbfbfc")
-        self.txt_prompt.grid(row=12, column=0, columnspan=2, sticky="nsew", padx=10)
-        body.rowconfigure(12, weight=1)
+        self.txt_prompt = ScrolledText(body, height=4, width=20, wrap="word", relief="solid", bd=1,
+                                      font=("Microsoft YaHei UI", 9), bg="#fbfbfc")
+        self.txt_prompt.grid(row=11, column=0, columnspan=2, sticky="nsew", padx=10)
+        body.rowconfigure(11, weight=1)
         self._refresh_prompt_preview()
 
     def _refresh_prompt_preview(self) -> None:
         if not hasattr(self, "txt_prompt"):
             return
         try:
-            from .llm import PostEditor
+            from .llm import PRESETS, PostEditor, light_edit
 
-            cfg = dict(self.controller.cfg)
-            cfg.update(
-                llm_provider="" if self.var_llm_provider.get() == "auto" else self.var_llm_provider.get(),
-                llm_model=self.var_llm_model.get().strip(),
-                llm_style=str(cfg.get("llm_style") or ""),
-                llm_prompt_custom=self.txt_custom.get("1.0", "end").strip(),
-            )
-            editor = PostEditor(dict(cfg, llm_task="points", llm_local_url=self.local_url.get(), llm_local_model=self.local_model.get()))
-            system_prompt, user_prompt = editor.preview_prompts()
-            text = ("【系统提示】\n" + system_prompt
-                    + "\n\n【用户提示（示例）】\n" + user_prompt)
+            task = tuple(PRESETS)[self.preset.current()]
+            if task == "none":
+                text = "不整理 · 原样预览，可手动修改或复制。打开预览后可以临时换档。"
+            elif task == "light":
+                sample = "呃，我觉得，我觉得先别动 Rust 1.85 吧。"
+                text = ("轻度整理 · 只去掉明显的停顿、重复起句和改口。拿不准的地方保留原话。"
+                        f"\n原文　{sample}\n预览　{light_edit(sample)}")
+            else:
+                editor = PostEditor(dict(llm_task=task, llm_style=self.controller.cfg.get("llm_style"),
+                                         llm_prompt_custom=self.txt_custom.get("1.0", "end")))
+                system_prompt, user_prompt = editor.preview_prompts()
+                note = "先在本机轻度整理，模型分条后逐字核对并编号。\n" if task == "strict" else ""
+                text = f"{note}【系统提示】\n{system_prompt}\n\n【用户提示（示例）】\n{user_prompt}"
         except Exception as exc:  # noqa: BLE001
             text = f"预览生成失败：{exc}"
         self.txt_prompt.configure(state="normal")
@@ -330,14 +338,17 @@ class SettingsWindow:
     def _test_llm(self) -> None:
         from .llm import PostEditor
         try:
-            ed = PostEditor(dict(self.controller.cfg, **self._ai_config()))
+            cfg = dict(self.controller.cfg, **self._ai_config())
+            ed = PostEditor(dict(cfg, llm_task="format"))
             status = "参数已配置，未发请求" if ed.available() else "检查开关、模型名称或 API Key"
-            self.var_llm_status.set(f"{status} · {ed.provider} / {ed.model}")
-        except ValueError as exc:
+            self.var_llm_status.set(f"{status} · {ed.provider} / {ed.model[:24]}")
+        except (ValueError, tk.TclError) as exc:
             self.var_llm_status.set(str(exc))
 
     def _ai_config(self):
+        from .llm import PRESETS
         return dict(
+            llm_task=tuple(PRESETS)[self.preset.current()],
             llm_enabled=self.var_llm.get(),
             llm_provider="" if self.var_llm_provider.get() == "auto" else self.var_llm_provider.get(),
             llm_model=self.var_llm_model.get().strip(),
@@ -500,7 +511,7 @@ class SettingsWindow:
             raise ValueError("热词过多，请精选少量词条（合计不超过 256 字节）。")
         if new_cfg["llm_enabled"] and new_cfg["llm_provider"] == "local":
             from .llm import PostEditor
-            if not PostEditor(new_cfg).available():
+            if not PostEditor(dict(new_cfg, llm_task="format")).available():
                 raise ValueError("请填写本地模型名称。")
         target = paths.dict_path(new_cfg["dict_location"])
         plan = None
@@ -638,7 +649,8 @@ PRIVACY_TEXT = """cetoura 的隐私行为（默认配置）
 【网络】
 · 默认零网络请求：不遥测、不上传、不需要账号。
 · 下载模型时会访问 Hugging Face 或 hf-mirror。
-· 手动整理默认关闭。点击生成预览后，文字会发送给选择的服务。
+· 默认不整理。轻度整理完全离线。使用模型的档位需单独开启模型服务，
+  点击生成预览后，才会把本段文字发送给所选服务。
   本机模式只连接本机地址。在线模式可从环境变量、.env 或 DSH 读取凭据。
 · 诊断报告仅在本机生成，含设备名和本地路径，分享前请检查。
 

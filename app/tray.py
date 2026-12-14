@@ -24,8 +24,7 @@ def build(controller) -> object:
     image = icon_mod.make_image(64)
     menu = pystray.Menu(
         pystray.MenuItem("开始 / 停止听写", lambda: controller.post("toggle", "tray"), default=True),
-        pystray.MenuItem("整理上一段…", lambda: controller.post("review"),
-                         enabled=lambda item: bool(controller.cfg.get("llm_enabled"))),
+        pystray.MenuItem("整理上一段…", lambda: controller.post("review")),
         pystray.MenuItem("设置…", lambda: controller.post("settings")),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("词典管理", lambda: controller.post("open_dict")),

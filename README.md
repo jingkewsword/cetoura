@@ -1,6 +1,6 @@
 # cetoura
 
-Windows 上的本地语音输入。源码默认用右 Ctrl，短按切换录音，长按松开上屏。识别在本机 CPU 完成。
+Windows 上的本地语音输入。源码默认用右 Ctrl，短按切换录音，长按松开上屏。默认在 CPU 上识别，试用版可选 CUDA 定稿。
 
 支持麦克风听写、离线 WAV 转写和可选的手动文字整理。见[听写流程与验证计划](docs/cetoura-roadmap.md)和[模型对照](docs/local-asr-check.md)。
 
@@ -61,6 +61,8 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## 流式预览与分段定稿
 
+在「设置 → 识别 → 定稿引擎」选择快速模型、千问 CPU 或千问 CUDA 0.6B / 1.7B，点击「应用」。设置页下方显示正在使用的引擎。CUDA 首次启动需预热，期间由 CPU 接手。详见[可选 CUDA 试用组件](docs/cuda-trial.md)。
+
 - 若需使用 [Qwen3-ASR 0.6B INT8](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) 定稿，把 `conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx` 和 `tokenizer/` 放入 `models/qwen3-asr/`，在“识别”页启用。默认不加热词。
 - 使用 [X-ASR 480 ms INT8](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) 时，把 `encoder.int8.onnx`、`decoder.onnx`、`joiner.int8.onnx` 和 `tokens.txt` 放进 `models/x-asr/`。在“识别”里选择流式预览。缺少文件或加载失败则使用 SenseVoice。
 - X-ASR 只负责浮窗预览。按下开始后，后台每积累 12.2 秒音频，在第 8 至 11 秒寻找相对安静的切点，将前段交给定稿模型，余下音频继续累积。松开后处理剩余部分，原文一次性上屏。没有静音也会切分，可能影响跨段术语。
@@ -91,7 +93,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## AI 整理（可选）
 
-默认关闭。打开此开关只启用托盘里的“整理上一段”。点击生成预览才向所选服务发送本段文字。只分段会核对字词，提取要点单独预览，均需手动复制。local 模式需要在本机运行兼容 Chat Completions 的文本模型服务，不使用云端密钥。
+默认不整理。托盘「整理上一段」提供原文和轻度整理两种离线预览。只分段、严格分条、提取要点需单独允许模型服务并点击「生成预览」。可设置常用档位，普通听写始终独立上屏。local 模式需要本机运行兼容 Chat Completions 的文本模型服务。见[五档整理与隐私说明](docs/review-presets.md)。
 
 key 放在项目根目录的 `.env`，不提交：
 

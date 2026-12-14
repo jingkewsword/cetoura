@@ -354,9 +354,6 @@ class Controller:
             self.post("error", f"识别失败：{exc}")
 
     def open_review(self) -> None:
-        if not self.cfg.get("llm_enabled"):
-            self.overlay.flash("请先在设置中启用手动整理")
-            return
         if not self.last_dictation:
             self.overlay.flash("请先完成一段听写")
             return
@@ -499,8 +496,8 @@ class Controller:
             except Exception as exc:  # noqa: BLE001
                 lines.append(f"麦克风测试失败：{exc}")
             try:
-                available = PostEditor(self.cfg).available() if self.cfg.get("llm_enabled") else False
-                lines.append(f"AI 整理：开关={self.cfg.get('llm_enabled')} key可用={available}")
+                available = PostEditor(dict(self.cfg, llm_task="format")).available() if self.cfg.get("llm_enabled") else False
+                lines.append(f"模型整理：开关={self.cfg.get('llm_enabled')} 配置可用={available}")
             except Exception as exc:  # noqa: BLE001
                 lines.append(f"AI 整理检查失败：{exc}")
             try:
