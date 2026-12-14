@@ -32,6 +32,7 @@ from .asr import AsrEngine, ModelMissing
 from .segments import LiveTranscript
 from .llm import PostEditor
 from .overlay import Overlay
+from .gpui_overlay import GpuiOverlay
 from .pillwin import PillWindow
 from .settings_bridge import NativeSettings
 from .ui_words import WordListWindow
@@ -105,6 +106,7 @@ class Controller:
         self.needs_setup = not demo and not online_asr.remote(self.cfg) and not online_asr.local_files(self.cfg)
         self.engine = AsrEngine(online_asr.local_config(self.cfg))
         self.recorder = audio.Recorder(self.cfg)
+        self.q: queue.Queue = queue.Queue()
         self.overlay = self._make_overlay()
         self.settings_win = None
         self.native_settings = NativeSettings(self)
@@ -116,7 +118,6 @@ class Controller:
         self.review = None
         self.capturing_key = False
         self._press_time = None
-        self.q: queue.Queue = queue.Queue()
         self.state = "idle"
         self.tray = None
         self.session = 0
@@ -131,7 +132,17 @@ class Controller:
         self.set_overlay_callbacks()
 
     def _make_overlay(self):
-        """优先用分层窗口（逐像素抗锯齿、高帧率）；失败回退 Tk 版本。"""
+        native = GpuiOverlay(self.cfg, self.post)
+        try:
+            if native.start():
+                log.info("胶囊浮窗：GPUI")
+                return native
+        except OSError as exc:
+            log.warning("GPUI 浮窗启动失败：%s", type(exc).__name__)
+            native.destroy()
+        return self._fallback_overlay()
+
+    def _fallback_overlay(self):
         pill = PillWindow(self.cfg)
         try:
             if pill.start():
@@ -164,6 +175,30 @@ class Controller:
         self.root.after(40, self.poll)
 
     def handle(self, cmd: str, payload) -> None:
+        if cmd == "overlay_exit":
+            if payload is self.overlay:
+                log.warning("GPUI 浮窗已断开，切换到兼容浮窗")
+                payload.destroy()
+                self.overlay = self._fallback_overlay()
+                self.set_overlay_callbacks()
+                if self.state == "recording":
+                    self.overlay.start_listening()
+                    self.overlay.set_text(self._last_partial)
+                elif self.state == "decoding":
+                    self.overlay.show_busy()
+                elif self.state == "awaiting_confirm":
+                    self.overlay.show_confirm(self.pending_text)
+            return
+        if cmd == "overlay_click":
+            overlay, generation, action = payload
+            if overlay is self.overlay and generation == overlay.generation:
+                if overlay.stage in ("flash", "final"):
+                    overlay.hide_now()
+                elif action == "cancel":
+                    self.cancel_recording()
+                elif action == "confirm" and overlay.stage in ("listening", "confirm"):
+                    self.confirm_action()
+            return
         if cmd in ("settings_request", "settings_exit", "settings_done", "settings_progress"):
             self.native_settings.handle(cmd, *payload)
             return
