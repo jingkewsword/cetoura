@@ -1,0 +1,208 @@
+"""仅使用临时目录和虚构的密钥，不调用网络服务。"""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from app import config, envfile, llm, online_asr as api
+from app.settings_profiles import prepare, prepare_probe, prepare_service, snapshot
+
+
+class ProfileTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for mock in (patch.dict(os.environ, {}, clear=True),
+                     patch.object(envfile, "env_path", return_value=self.root / ".env"),
+                     patch.object(llm, "read_credentials_refs", return_value={})):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.cfg = dict(config.DEFAULTS)
+        self.data = snapshot(self.cfg)
+        self.row = dict(self.data["asr_profiles"][0], id="new-one", name="千问听写",
+                        kind="qwen", workspace="ws-demo", keep_dialect=True, key="dummy-asr")
+        self.data["asr_profiles"].append(self.row)
+        self.data.update(asr_active="new-one", cleanup="local", pauses=False, repeats=True)
+
+    def test_save_reopen_and_delete(self):
+        self.data.update(provider="qwen", llm_workspace="ws-text", llm_key="dummy-text", cleanup="api")
+        before = deepcopy(self.data)
+        cfg, keys = prepare(self.cfg, self.data)
+        self.assertEqual(self.data, before)
+        self.assertEqual(self.cfg, config.DEFAULTS)
+        self.assertFalse(envfile.env_path().exists())
+        row = api.active(cfg)
+        self.assertFalse(row["id"].startswith("new-"))
+        self.assertTrue(row["keep_dialect"])
+        self.assertTrue(row["polish"])
+        self.assertEqual(keys, {row["key_ref"]: "dummy-asr", cfg["llm_qwen_ref"]: "dummy-text"})
+        self.assertNotIn("dummy-", json.dumps(cfg))
+
+        envfile.upsert(keys)
+        data = snapshot(cfg)
+        self.assertTrue(data["asr_profiles"][1]["has_key"])
+        self.assertTrue(data["llm_has_key"])
+        for forbidden in ("key_ref", "llm_qwen_ref", *keys, *keys.values()):
+            self.assertNotIn(forbidden, json.dumps(data))
+        self.assertEqual(prepare(cfg, data), (cfg, {}))
+        data["asr_profiles"].pop()
+        data.update(asr_active="local", cleanup="off")
+        saved, pending = prepare(cfg, data)
+        self.assertFalse(pending)
+        envfile.remove_asr_keys(cfg, saved)
+        self.assertEqual(envfile.read(), {cfg["llm_qwen_ref"]: "dummy-text"})
+
+    def test_probe_checks_only_selected_endpoint(self):
+        self.data.update(provider="invalid", llm_timeout=0, cleanup="other")
+        self.data["asr_profiles"][0]["name"] = ""
+        self.row.update(name="", key_ref="DEEPSEEK_API_KEY")
+        profile, secret = prepare_probe(self.cfg, self.data)
+        self.assertEqual(secret, "dummy-asr")
+        self.assertNotEqual(profile["key_ref"], "DEEPSEEK_API_KEY")
+        self.assertFalse(envfile.env_path().exists())
+        self.row.update(key="", has_key=True)
+        with self.assertRaises(ValueError):
+            prepare_probe(self.cfg, self.data)
+
+    def test_legacy_secrets_and_urls_never_return_to_window(self):
+        cfg = dict(self.cfg, llm_local_url="http://user:private@127.0.0.1:1234/v1",
+                   llm_key="private", llm_key_ref="private", llm_qwen_ref="private",
+                   asr_profiles=[dict(id="one", kind="openai", name="兼容", model="test",
+                                      url="https://example.com/?token=private", key="private")])
+        self.assertNotIn("private", json.dumps(snapshot(cfg)))
+
+    def test_replace_only_the_selected_credential(self):
+        self.data.update(provider="qwen", llm_workspace="ws-text", llm_key="test-text")
+        cfg, keys = prepare(self.cfg, self.data)
+        envfile.upsert(keys)
+        data = snapshot(cfg)
+        data["asr_profiles"][1]["key"] = "replacement"
+        saved, pending = prepare(cfg, data)
+        self.assertEqual(list(pending.values()), ["replacement"])
+        self.assertEqual(saved["llm_qwen_ref"], cfg["llm_qwen_ref"])
+        self.assertNotEqual(api.active(saved)["key_ref"], api.active(cfg)["key_ref"])
+        self.assertEqual(envfile.read(), keys)
+        envfile.upsert(pending)
+        envfile.remove_asr_keys(cfg, saved)
+        self.assertEqual(api.credential(api.active(saved)), "replacement")
+        self.assertNotIn(api.active(cfg)["key_ref"], envfile.read())
+
+    def test_qwen_key_is_bound_to_profile_and_region(self):
+        cfg, keys = prepare(self.cfg, self.data)
+        envfile.upsert(keys)
+        for change in (dict(workspace="ws-next"), dict(region="新加坡"), dict(id="new-copy")):
+            with self.subTest(change=change):
+                data = snapshot(cfg)
+                row = data["asr_profiles"][1]
+                row.update(change, key_ref=api.active(cfg)["key_ref"], has_key=True)
+                data.update(asr_active=row["id"])
+                with self.assertRaises(ValueError):
+                    prepare_probe(cfg, data)
+                with self.assertRaises(ValueError):
+                    prepare(cfg, data)
+                draft, pending = prepare(cfg, data, validate=False)
+                self.assertNotIn("key_ref", api.active(draft))
+                self.assertFalse(pending)
+                row["key"] = "new-test-key"
+                saved, pending = prepare(cfg, data)
+                self.assertNotIn(api.active(saved)["key_ref"], keys)
+                self.assertEqual(list(pending.values()), ["new-test-key"])
+
+    def test_openai_can_run_without_credentials(self):
+        cfg, keys = prepare(self.cfg, self.data)
+        envfile.upsert(keys)
+        data = snapshot(cfg)
+        row = data["asr_profiles"][1]
+        row.update(kind="openai", model="whisper", url="http://127.0.0.1:9000/v1")
+        profile, secret = prepare_probe(cfg, data)
+        self.assertIsNone(secret)
+        self.assertNotIn("key_ref", profile)
+        row["model"] = ""
+        draft, _ = prepare(cfg, data, validate=False)
+        self.assertNotIn("key_ref", api.active(draft))
+        with self.assertRaises(ValueError):
+            prepare(cfg, data)
+        row["model"] = "whisper"
+        row["key"] = "test-openai"
+        cfg, keys = prepare(cfg, data)
+        envfile.upsert(keys)
+        data = snapshot(cfg)
+        row = data["asr_profiles"][1]
+        row.update(model="whisper-2", name="兼容服务")
+        self.assertEqual(api.credential(prepare_probe(cfg, data)[0]), "test-openai")
+        row.update(url="https://example.com/v1", key_ref=api.active(cfg)["key_ref"])
+        self.assertNotIn("key_ref", prepare_probe(cfg, data)[0])
+        for url in ("http://example.com", "https://example.com/?key=secret", "https://a:b@example.com"):
+            row.update(url=url)
+            with self.assertRaises(ValueError):
+                prepare(cfg, data, validate=False)
+
+    def test_local_folder_and_cleanup_are_per_profile(self):
+        self.row.update(kind="local", folder=str(self.root), key="")
+        with self.assertRaises(ValueError):
+            prepare(self.cfg, self.data)
+        for field in ("model_file", "tokens_file"):
+            (self.root / self.cfg[field]).touch()
+        cfg, pending = prepare(self.cfg, self.data)
+        self.assertFalse(pending)
+        self.assertEqual(api.local_config(cfg)["model_dir"], str(self.root))
+        self.assertTrue(api.active(cfg)["clean_repeats"])
+        self.assertFalse(cfg["asr_profiles"][0]["clean_repeats"])
+        self.data.update(repeats=False)
+        with self.assertRaises(ValueError):
+            prepare(self.cfg, self.data)
+
+    def test_reject_bad_profile_data(self):
+        for change in (dict(name=" "), dict(name=api.LOCAL["name"]), dict(id="local"),
+                       dict(kind="invalid"), dict(keep_dialect=1), dict(fallback="false"),
+                       dict(key="test\nBAD=yes"), dict(key="test space"), dict(key=[])):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                data = deepcopy(self.data)
+                data["asr_profiles"][1].update(change)
+                prepare(self.cfg, data)
+        self.data["asr_profiles"].pop(0)
+        with self.assertRaises(ValueError):
+            prepare(self.cfg, self.data)
+
+    def test_service_key_binding_and_custom_overrides(self):
+        self.data.update(provider="qwen", llm_key="test-text", llm_workspace="ws-one")
+        cfg, keys = prepare_service(self.cfg, self.data)
+        self.assertEqual(list(keys.values()), ["test-text"])
+        for change in (dict(llm_workspace="ws-other"), dict(llm_region="新加坡")):
+            with self.assertRaises(ValueError):
+                prepare_service(cfg, dict(snapshot(cfg), **change))
+        cfg = dict(self.cfg, llm_provider="deepseek", llm_key_ref="CUSTOM_REF",
+                   llm_endpoint="https://example.com/v1")
+        with self.assertRaises(ValueError):
+            prepare_service(cfg, dict(snapshot(cfg), llm_key="test-custom"))
+        data = dict(snapshot(cfg), provider="opencode-go", llm_key="test-other")
+        saved, keys = prepare_service(cfg, data)
+        self.assertNotIn("llm_key_ref", saved)
+        self.assertNotIn("llm_endpoint", saved)
+        self.assertEqual(keys, {"OPENCODE_GO_API_KEY": "test-other"})
+        self.assertNotIn("test-other", json.dumps(saved))
+
+    def test_service_only_required_when_enabled(self):
+        for provider in ("local", "qwen", "deepseek"):
+            data = dict(self.data, provider=provider)
+            prepare(self.cfg, data)
+            with self.assertRaises(ValueError):
+                prepare(dict(self.cfg, llm_enabled=True), data)
+            with self.assertRaises(ValueError):
+                prepare(self.cfg, dict(data, cleanup="api"))
+        with self.assertRaises(ValueError):
+            prepare(self.cfg, dict(self.data, cleanup="api"))
+        data = dict(self.data, provider="local", cleanup="api", llm_local_model="model")
+        prepare(self.cfg, data)
+        with self.assertRaises(ValueError):
+            prepare(self.cfg, dict(data, llm_local_url="https://example.com/v1"))
+        with self.assertRaises(ValueError):
+            prepare(self.cfg, dict(data, cleanup="off", llm_local_url="https://example.com/v1"))
+        for change in (dict(llm_timeout=31), dict(llm_timeout=True), dict(provider="other"),
+                       dict(provider="deepseek", llm_key="test\nBAD=yes")):
+            with self.assertRaises(ValueError):
+                prepare(self.cfg, dict(data, **change))

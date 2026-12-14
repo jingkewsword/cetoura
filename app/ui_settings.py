@@ -11,7 +11,6 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import paths, envfile
-from .dict_merge import DictionaryMerge
 
 LANGUAGES = [("自动识别", "auto"), ("中文", "zh"), ("英文", "en"),
              ("粤语", "yue"), ("日文", "ja"), ("韩文", "ko")]
@@ -543,24 +542,8 @@ class SettingsWindow:
             self.win.after(1800, lambda: self.apply_status.set(""))
 
     def _confirm_merge(self, target: Path):
-        plan = DictionaryMerge(self.controller.lexicon_path, target)
-        current_count, target_count = map(len, plan.additions)
-        if not (current_count or target_count):
-            if plan.conflicts:
-                messagebox.showinfo("切换词库", f"有 {plan.conflicts} 组冲突规则，各自保留。", parent=self.win)
-            return None
-        answer = messagebox.askyesnocancel(
-            "切换个人词库",
-            f"是否将两份词库合并一次？\n\n"
-            f"当前词库将新增 {current_count} 条\n{self.controller.lexicon_path}\n\n"
-            f"目标词库将新增 {target_count} 条\n{target}\n\n"
-            f"跳过 {plan.conflicts} 组冲突，各自保留原规则。\n"
-            "是：双方补齐缺少的词条，便携词库会随目录一起带走。\n"
-            "否：只切换，不复制词条。\n取消：不应用本次设置。",
-            default=messagebox.NO, parent=self.win)
-        if answer is None:
-            return False
-        return plan if answer else None
+        from .settings_actions import confirm_merge
+        return confirm_merge(self.controller.lexicon_path, target, self.win)
 
     def _apply(self) -> bool:
         lang_label = self.var_lang.get()

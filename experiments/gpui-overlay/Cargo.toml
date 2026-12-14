@@ -15,6 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false }
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 raw-window-handle = "0.6.2"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",

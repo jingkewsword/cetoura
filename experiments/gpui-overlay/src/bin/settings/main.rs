@@ -1,13 +1,23 @@
 #![windows_subsystem = "windows"]
 
+mod engines;
+mod forms;
 mod pages;
+mod preferences;
 mod protocol;
+
+use gpui::Entity;
+use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use pages::*;
+use std::collections::HashMap;
 
 use gpui::{
     Div, FocusHandle, FontWeight, KeyDownEvent, SharedString, Stateful, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
-use protocol::{Action, Reply, Request, Settings};
+use protocol::{Profile, Reply, Request, Settings};
 
 const INK: u32 = 0x1c2b40;
 const MUTED: u32 = 0x596b80;
@@ -15,39 +25,88 @@ const ACCENT: u32 = 0x245fc9;
 const TINT: u32 = 0xe4edff;
 const LINE: u32 = 0xdfe6ef;
 const WHITE: u32 = 0xffffff;
-const PAGES: [(&str, &str, &str); 4] = [
+const REGIONS: &[(&str, &str)] = &[("北京", "北京"), ("新加坡", "新加坡")];
+const PAGES: [(&str, &str, &str); 8] = [
     ("dictate", "听写", "\u{e720}"),
+    ("engine", "听写方案", "\u{e8f1}"),
     ("asr", "识别", "\u{e9d9}"),
     ("cleanup", "文字整理", "\u{e70f}"),
+    ("service", "整理服务", "\u{e774}"),
     ("overlay", "浮窗与词库", "\u{e8a4}"),
+    ("debug", "调试与语料", "\u{e90f}"),
+    ("privacy", "隐私与许可", "\u{e72e}"),
 ];
 
 struct Editor {
     draft: Settings,
     saved: Settings,
     page: usize,
-    pending: Option<Action>,
+    pending: Option<&'static str>,
+    selecting_device: bool,
+    deleting: bool,
+    inputs: HashMap<&'static str, Entity<InputState>>,
+    prompt: Option<Entity<TextareaState>>,
+    preview: String,
     notice: Option<(String, bool)>,
     focus: FocusHandle,
 }
 
 impl Editor {
-    fn request(&mut self, action: Action, page: &'static str, cx: &mut Context<Self>) {
+    fn request(&mut self, action: &'static str, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
-        if !self.draft.valid_cleanup() {
-            self.page = 2;
+        let writing = matches!(action, "apply" | "save");
+        if writing && !self.draft.valid_cleanup() {
+            self.go("cleanup");
             self.notice = Some(("请至少选择一项本机清理规则。".into(), true));
-        } else if (Request {
+            return;
+        }
+        if writing || action == "check_service" {
+            for (&key, state) in &self.inputs {
+                if !writing && key != "llm_timeout" {
+                    continue;
+                }
+                if let Some((_, min, max, label)) = self.draft.number(key) {
+                    if !state
+                        .read(cx)
+                        .value()
+                        .parse::<i32>()
+                        .is_ok_and(|n| (min..=max).contains(&n))
+                    {
+                        self.notice =
+                            Some((format!("{label}需填写 {min} 到 {max} 的整数。"), true));
+                        self.go(match key {
+                            "max_seconds" => "dictate",
+                            "debug_keep" => "debug",
+                            "num_threads" => "asr",
+                            _ => "service",
+                        });
+                        return;
+                    }
+                }
+            }
+        }
+        self.draft.sync_cleanup();
+        let mut outgoing = self.draft.clone();
+        if !writing {
+            if action != "check_service" {
+                outgoing.llm_key.clear();
+            }
+            for p in &mut outgoing.asr_profiles {
+                if action != "test_asr" || p.id != outgoing.asr_active {
+                    p.key.clear();
+                }
+            }
+        }
+        let request = Request {
+            protocol: 3,
             action,
-            page,
-            settings: &self.draft,
-        })
-        .send(std::io::stdout().lock())
-        .is_err()
-        {
-            self.notice = Some(("连接已断开，请关闭窗口后重试。".into(), true));
+            page: PAGES[self.page].0,
+            settings: &outgoing,
+        };
+        if request.send(std::io::stdout().lock()).is_err() {
+            self.notice = Some(("连接已断开，请重新打开设置。".into(), true));
         } else {
             self.pending = Some(action);
             self.notice = None;
@@ -56,21 +115,63 @@ impl Editor {
     }
 
     fn received(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        if reply.progress {
+            if self.pending.is_some() {
+                self.notice = Some((reply.message, false));
+                cx.notify();
+            }
+            return;
+        }
         let Some(action) = self.pending.take() else {
             return;
         };
         if reply.ok {
-            if action != Action::Apply {
+            if action == "save" {
                 cx.quit();
                 return;
             }
-            if let Some(settings) = reply.settings {
+            if action == "apply" {
+                let Some(settings) = reply.settings.filter(Settings::validate) else {
+                    self.notice = Some(("无法读取新配置，请重新打开设置。".into(), true));
+                    cx.notify();
+                    return;
+                };
+                self.inputs.clear();
+                self.prompt = None;
+                self.saved = settings.clone();
                 self.draft = settings;
             }
-            self.saved = self.draft.clone();
+            let patch = reply.patch;
+            for (key, value) in [
+                ("model_dir", patch.model_dir),
+                ("profile_folder", patch.profile_folder),
+                ("hotkey", patch.hotkey),
+            ] {
+                if let Some(value) = value {
+                    self.inputs.remove(key);
+                    *self.draft.text(key) = value;
+                }
+            }
+            if let Some(status) = patch.status {
+                self.saved.status = status.clone();
+                self.draft.status = status;
+            }
+            if let Some(status) = patch.archive_status {
+                self.saved.archive_status = status.clone();
+                self.draft.archive_status = status;
+            }
+            if let Some(text) = patch.prompt_preview {
+                self.preview = text
+            }
         }
         self.notice = Some((reply.message, !reply.ok));
         cx.notify();
+    }
+
+    fn go(&mut self, page: &str) {
+        self.page = PAGES.iter().position(|p| p.0 == page).unwrap_or(0);
+        self.selecting_device = false;
+        self.deleting = false;
     }
 
     fn button(
@@ -101,7 +202,7 @@ impl Editor {
             })
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let logo = div()
             .flex()
             .items_center()
@@ -115,6 +216,8 @@ impl Editor {
                     .map(|h| div().w(px(2.5)).h(px(h)).rounded_full().bg(rgb(WHITE))),
             );
         let mut side = div()
+            .id("sidebar")
+            .overflow_y_scroll()
             .flex_none()
             .w(px(180.))
             .h_full()
@@ -142,10 +245,15 @@ impl Editor {
                     ),
             );
         for (i, (id, label, glyph)) in PAGES.into_iter().enumerate() {
+            if id == "debug" {
+                side = side
+                    .child(div().flex_1().min_h(px(16.)))
+                    .child(divider().flex_none().mb(px(8.)));
+            }
             let selected = self.page == i;
             side = side.child(
-                self.button(id, cx, move |editor, _| editor.page = i)
-                    .h(px(42.))
+                self.button(id, cx, move |editor, _| editor.go(id))
+                    .h(px(40.))
                     .justify_start()
                     .pl(px(15.))
                     .gap(px(13.))
@@ -159,54 +267,61 @@ impl Editor {
                     .child(label),
             );
         }
-        side = side.child(div().flex_1());
-        for (id, title, glyph) in [
-            ("debug", "调试与语料", "\u{e90f}"),
-            ("privacy", "隐私与许可", "\u{e72e}"),
-        ] {
-            side = side.child(
-                self.button(id, cx, move |s, cx| s.request(Action::Advanced, id, cx))
-                    .h(px(38.))
-                    .justify_start()
-                    .gap(px(10.))
-                    .px(px(10.))
-                    .text_size(px(14.))
-                    .text_color(rgb(MUTED))
-                    .hover(|s| s.bg(rgb(TINT)))
-                    .child(icon(glyph))
-                    .child(title)
-                    .child(icon("\u{e8a7}").text_size(px(11.))),
-            );
-        }
-        side
+        side.into_any_element()
     }
 
-    fn advanced(
+    fn link(
         &self,
         page: &'static str,
         label: &'static str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.button(
-            SharedString::from(format!("more-{page}")),
-            cx,
-            move |s, cx| s.request(Action::Advanced, page, cx),
-        )
-        .gap(px(7.))
-        .px(px(12.))
-        .h(px(34.))
-        .text_size(px(14.))
-        .text_color(rgb(ACCENT))
-        .hover(|s| s.bg(rgb(TINT)))
-        .child(label)
-        .child(icon("\u{e8a7}").text_size(px(12.)))
+        self.button(format!("link-{page}-{label}"), cx, move |s, _| s.go(page))
+            .gap(px(7.))
+            .px(px(12.))
+            .h(px(34.))
+            .text_size(px(14.))
+            .text_color(rgb(ACCENT))
+            .hover(|s| s.bg(rgb(TINT)))
+            .child(label)
+            .child(icon("\u{e76c}").text_size(px(12.)))
+    }
+
+    fn command(
+        &self,
+        action: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.button(action, cx, move |s, cx| s.request(action, cx))
+            .px(px(12.))
+            .h(px(34.))
+            .text_size(px(14.))
+            .border_color(rgb(LINE))
+            .bg(rgb(WHITE))
+            .text_color(rgb(ACCENT))
+            .hover(|s| s.bg(rgb(TINT)))
+            .child(label)
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> Div {
-        let page = PAGES[self.page].0;
         let dirty = self.draft != self.saved;
-        let (message, error) = if self.pending.is_some() {
-            ("处理中…".to_owned(), false)
+        let (message, error) = if let Some(action) = self.pending {
+            (
+                match action {
+                    "record_hotkey" => "请在 4 秒内同时按住要录制的键…",
+                    "selftest" => "请在 3 秒内按下要检查的键…",
+                    "test_asr" => "正在测试连接…",
+                    "download_models" => self
+                        .notice
+                        .as_ref()
+                        .map(|(s, _)| s.as_str())
+                        .unwrap_or("正在下载模型…"),
+                    _ => "处理中…",
+                }
+                .to_owned(),
+                false,
+            )
         } else {
             self.notice
                 .clone()
@@ -235,14 +350,14 @@ impl Editor {
             );
         for (label, action) in [
             ("取消", None),
-            ("应用", Some(Action::Apply)),
-            ("保存", Some(Action::Save)),
+            ("应用", Some("apply")),
+            ("保存", Some("save")),
         ] {
-            let primary = action == Some(Action::Save);
+            let primary = action == Some("save");
             bar = bar.child(
                 self.button(label, cx, move |s, cx| match action {
                     None => cx.quit(),
-                    Some(action) => s.request(action, page, cx),
+                    Some(action) => s.request(action, cx),
                 })
                 .h(px(36.))
                 .w(px(76.))
@@ -270,13 +385,17 @@ fn icon(glyph: &'static str) -> Div {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (key, title, _) = PAGES[self.page];
-        let contents = match self.page {
-            0 => self.dictate(cx),
-            1 => self.recognize(cx),
-            2 => self.cleanup(cx),
-            _ => self.overlay(cx),
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (page, title, _) = PAGES[self.page];
+        let contents = match page {
+            "dictate" => self.dictate(window, cx),
+            "asr" => self.recognize(window, cx),
+            "cleanup" => self.cleanup(cx),
+            "overlay" => self.overlay(window, cx),
+            "engine" => self.engine(window, cx),
+            "service" => self.service(window, cx),
+            "debug" => self.debug(window, cx),
+            _ => self.privacy(window, cx),
         };
         div()
             .size_full()
@@ -294,7 +413,8 @@ impl Render for Editor {
                     "tab" => window.focus_next(cx),
                     "escape" if this.pending.is_none() => cx.quit(),
                     "s" if stroke.modifiers.control => {
-                        this.request(Action::Save, PAGES[this.page].0, cx)
+                        this.request("save", cx);
+                        cx.notify();
                     }
                     _ => return,
                 }
@@ -322,18 +442,17 @@ impl Render for Editor {
                                     .line_height(px(36.))
                                     .font_weight(FontWeight::BOLD)
                                     .child(title),
-                            )
-                            .child(self.advanced(key, "详细设置", cx).border_color(rgb(LINE))),
+                            ),
                     )
                     .child(
                         div()
-                            .id(("page", self.page))
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
                             .px(px(28.))
                             .pb(px(20.))
-                            .child(contents),
+                            .child(contents)
+                            .overflow_y_scrollbar()
+                            .id(("page", self.page)),
                     )
                     .child(self.footer(cx)),
             )
@@ -342,47 +461,59 @@ impl Render for Editor {
 
 fn main() -> std::io::Result<()> {
     let (settings, rx) = protocol::connect()?;
-    gpui_platform::application().run(move |cx| {
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(894.), px(660.)), cx)),
-            window_min_size: Some(size(px(746.), px(462.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Cetoura 设置".into()),
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Light, None, cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(None, size(px(894.), px(660.)), cx)),
+                window_min_size: Some(size(px(746.), px(462.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Cetoura 设置".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let opening = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| {
-                let focus = cx.focus_handle();
-                window.focus(&focus, cx);
-                cx.spawn_in(window, async move |this, cx| {
-                    while let Ok(reply) = rx.recv().await {
-                        if this
-                            .update(cx, |editor: &mut Editor, cx| editor.received(reply, cx))
-                            .is_err()
-                        {
-                            return;
+            };
+            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| {
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    cx.spawn_in(window, async move |this, cx| {
+                        while let Ok(reply) = rx.recv().await {
+                            if this
+                                .update(cx, |editor: &mut Editor, cx| editor.received(reply, cx))
+                                .is_err()
+                            {
+                                return;
+                            }
                         }
+                        let _ = this.update(cx, |_, cx| cx.quit());
+                    })
+                    .detach();
+                    Editor {
+                        saved: settings.clone(),
+                        draft: settings.clone(),
+                        page: PAGES
+                            .iter()
+                            .position(|p| p.0 == settings.initial_page)
+                            .unwrap_or(0),
+                        selecting_device: false,
+                        deleting: false,
+                        inputs: HashMap::new(),
+                        prompt: None,
+                        preview: String::new(),
+                        pending: None,
+                        notice: None,
+                        focus,
                     }
-                    let _ = this.update(cx, |_, cx| cx.quit());
                 })
-                .detach();
-                Editor {
-                    saved: settings.clone(),
-                    draft: settings,
-                    page: 0,
-                    pending: None,
-                    notice: None,
-                    focus,
-                }
+            });
+            cx.spawn(async move |_| {
+                opening.await.expect("Cannot open settings");
             })
+            .detach();
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
         });
-        cx.spawn(async move |_| {
-            opening.await.expect("Cannot open settings");
-        })
-        .detach();
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-    });
     Ok(())
 }

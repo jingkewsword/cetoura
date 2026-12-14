@@ -1,6 +1,6 @@
 use super::*;
 
-fn section(title: impl Into<SharedString>) -> Div {
+pub(super) fn section(title: impl Into<SharedString>) -> Div {
     div().flex().flex_col().gap(px(10.)).mb(px(22.)).child(
         div()
             .text_size(px(14.))
@@ -10,7 +10,7 @@ fn section(title: impl Into<SharedString>) -> Div {
     )
 }
 
-fn panel() -> Div {
+pub(super) fn panel() -> Div {
     div()
         .flex()
         .flex_col()
@@ -21,7 +21,7 @@ fn panel() -> Div {
         .bg(rgb(0xfafbfd))
 }
 
-fn hint(text: impl Into<SharedString>) -> Div {
+pub(super) fn hint(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(13.))
         .line_height(px(20.))
@@ -29,7 +29,11 @@ fn hint(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn row(title: &'static str, detail: impl Into<SharedString>, control: impl IntoElement) -> Div {
+pub(super) fn row(
+    title: &'static str,
+    detail: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> Div {
     let detail = detail.into();
     div()
         .flex()
@@ -49,11 +53,11 @@ fn row(title: &'static str, detail: impl Into<SharedString>, control: impl IntoE
         .child(control)
 }
 
-fn divider() -> Div {
+pub(super) fn divider() -> Div {
     div().h(px(1.)).bg(rgb(LINE))
 }
 
-fn warning(text: impl Into<SharedString>) -> Div {
+pub(super) fn warning(text: impl Into<SharedString>) -> Div {
     hint(text)
         .rounded(px(8.))
         .bg(rgb(0xfff4de))
@@ -63,7 +67,7 @@ fn warning(text: impl Into<SharedString>) -> Div {
 }
 
 impl Editor {
-    fn switch(
+    pub(super) fn switch(
         &self,
         label: &'static str,
         detail: &'static str,
@@ -96,7 +100,7 @@ impl Editor {
         row(label, detail, button)
     }
 
-    fn choices(
+    pub(super) fn choices(
         &self,
         key: &'static str,
         field: fn(&mut Settings) -> &mut String,
@@ -112,7 +116,19 @@ impl Editor {
             .children(values.iter().map(|&(value, label)| {
                 let on = selected == value;
                 self.button(format!("{key}-{value}"), cx, move |s, _| {
+                    if field(&mut s.draft) == value {
+                        return;
+                    }
                     *field(&mut s.draft) = value.into();
+                    match key {
+                        "kind" | "region" => {
+                            s.clear_profile_key();
+                            s.draft.remote = s.draft.active().kind != "local";
+                        }
+                        "provider" | "llm_region" => s.clear_service_key(),
+                        "task" => s.preview.clear(),
+                        _ => (),
+                    }
                     if key == "cleanup" && !s.draft.valid_cleanup() {
                         s.draft.pauses = true;
                     }
@@ -134,118 +150,6 @@ impl Editor {
                 })
                 .child(label)
             }))
-    }
-
-    pub(super) fn dictate(&self, cx: &mut Context<Self>) -> Div {
-        let d = &self.draft;
-        let keys = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.))
-            .children(d.hotkey.split('+').map(|key| {
-                let label = key
-                    .trim()
-                    .replace("windows", "Win")
-                    .replace("ctrl", "Ctrl")
-                    .replace("left ", "左 ")
-                    .replace("right ", "右 ");
-                div()
-                    .bg(rgb(WHITE))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .rounded(px(6.))
-                    .px(px(10.))
-                    .py(px(4.))
-                    .child(label)
-            }));
-        let explain = match d.mode.as_str() {
-            "hold" => "按住热键开始录音，松开结束。",
-            "toggle" => "按一下开始录音，再按一下结束。",
-            _ => "点一下开始，再点一下结束。按住 0.35 秒以上，松开即可结束。",
-        };
-        div()
-            .child(
-                section("录音").child(
-                    panel()
-                        .child(row("唤醒热键", "可在详细设置中重新录制热键。", keys))
-                        .child(divider())
-                        .child(
-                            div()
-                                .py(px(16.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(11.))
-                                .child("触发方式")
-                                .child(self.choices(
-                                    "mode",
-                                    |s| &mut s.mode,
-                                    &[
-                                        ("hybrid", "短按与长按并用"),
-                                        ("hold", "仅按住"),
-                                        ("toggle", "仅切换"),
-                                    ],
-                                    cx,
-                                ))
-                                .child(hint(explain)),
-                        ),
-                ),
-            )
-            .child(section("听写完成后").child(panel().child(self.switch(
-                "自动上屏",
-                "关闭后点浮窗确认。无法输入时才复制并提示。",
-                |s| &mut s.paste,
-                cx,
-            ))))
-            .child(hint("麦克风、录音时长和按键自检可在详细设置中调整。"))
-    }
-
-    pub(super) fn recognize(&self, cx: &mut Context<Self>) -> Div {
-        let d = &self.draft;
-        let details = match d.backend.as_str() {
-            "cuda06" => "千问 0.6B 需要约 2 GiB 显存。未安装 CUDA 组件时使用 CPU。",
-            "cuda17" => "千问 1.7B 需要约 4.3 GiB 显存。未安装 CUDA 组件时使用 CPU。",
-            "cpu" => "千问 0.6B 使用 CPU 推理。未安装时使用快速模型。",
-            _ => "使用 CPU 快速定稿，不使用千问热词。",
-        };
-        let profile = panel()
-            .child(row(
-                "当前方案",
-                d.profile.clone(),
-                self.advanced("engine", "管理方案", cx),
-            ))
-            .child(divider())
-            .child(hint(format!("识别状态　{}", d.status)).py(px(11.)));
-        let models = [
-            ("fast", "快速 CPU"),
-            ("cpu", "0.6B CPU"),
-            ("cuda06", "0.6B CUDA"),
-            ("cuda17", "1.7B CUDA"),
-        ];
-        let choices = self.choices("backend", |s| &mut s.backend, &models, cx);
-        let preview = self.switch(
-            "使用 X-ASR 流式预览",
-            "关闭或未安装 X-ASR 时使用 SenseVoice。",
-            |s| &mut s.stream_preview,
-            cx,
-        );
-        let remote_note =
-            "当前方案会把语音发给识别服务，可能产生费用。本地定稿引擎仅在本地识别时使用。";
-        div()
-            .child(
-                section("听写方案")
-                    .child(profile)
-                    .when(d.remote, |s| s.child(warning(remote_note))),
-            )
-            .child(
-                section("本地定稿引擎").child(
-                    panel()
-                        .py(px(16.))
-                        .gap(px(10.))
-                        .child(choices)
-                        .child(hint(details)),
-                ),
-            )
-            .child(section("预览模型").child(panel().child(preview)))
     }
 
     pub(super) fn cleanup(&self, cx: &mut Context<Self>) -> Div {
@@ -287,7 +191,7 @@ impl Editor {
                         .flex()
                         .justify_end()
                         .mt(px(6.))
-                        .child(self.advanced("service", "配置服务", cx).id("api-service")),
+                        .child(self.link("service", "配置服务", cx).id("api-service")),
                 )
             });
         div()
@@ -323,7 +227,7 @@ impl Editor {
                         .child(row(
                             "模型服务",
                             d.provider.clone(),
-                            self.advanced("service", "配置服务", cx),
+                            self.link("service", "配置服务", cx),
                         ))
                         .child(divider())
                         .child(self.switch(
@@ -355,37 +259,5 @@ impl Editor {
                         ),
                 ),
             )
-    }
-
-    pub(super) fn overlay(&self, cx: &mut Context<Self>) -> Div {
-        let location = if self.draft.dict_location == "user" {
-            "当前 Windows 用户"
-        } else {
-            "随程序携带"
-        };
-        div()
-            .child(
-                section("听写胶囊").child(
-                    panel()
-                        .child(self.switch(
-                            "在屏幕底部显示浮窗",
-                            "录音和识别时显示当前状态。",
-                            |s| &mut s.overlay_enabled,
-                            cx,
-                        ))
-                        .child(divider())
-                        .child(self.switch(
-                            "实时显示听写内容",
-                            "在「识别」中可以切换预览模型。",
-                            |s| &mut s.partial_enabled,
-                            cx,
-                        )),
-                ),
-            )
-            .child(section("个人词库").child(panel().child(row(
-                "存储位置",
-                location,
-                hint("在详细设置中管理词条和位置"),
-            ))))
     }
 }

@@ -33,7 +33,7 @@ from .segments import LiveTranscript
 from .llm import PostEditor
 from .overlay import Overlay
 from .pillwin import PillWindow
-from .ui_settings import SettingsWindow
+from .settings_bridge import NativeSettings
 from .ui_words import WordListWindow
 
 log = logging.getLogger("cetoura")
@@ -103,22 +103,12 @@ class Controller:
         self.root.title("cetoura")
         self.cfg = cfg_mod.load()
         cfg_mod.save_default_if_missing()
-        if not demo:
-            # 仅在缺少模型时打开配置向导。
-            try:
-                from . import ui_setup
-
-                if not online_asr.remote(self.cfg) and ui_setup.missing_requirements(online_asr.local_config(self.cfg)):
-                    log.info("语音模型缺失，打开首次设置向导")
-                    ui_setup.open_setup(self.cfg, parent=self.root)
-                    self.cfg = cfg_mod.load()
-            except Exception:  # noqa: BLE001
-                log.exception("首次设置向导打开失败，按当前配置继续")
+        self.needs_setup = not demo and not online_asr.remote(self.cfg) and not online_asr.local_files(self.cfg)
         self.engine = AsrEngine(online_asr.local_config(self.cfg))
         self.recorder = audio.Recorder(self.cfg)
         self.overlay = self._make_overlay()
-        self.settings_win: SettingsWindow | None = None
-        self.native_settings = None
+        self.settings_win = None
+        self.native_settings = NativeSettings(self)
         self.words_win: WordListWindow | None = None
         self.lexicon_path = paths.prepare_dict(self.cfg["dict_location"])
         self.lexicon = postprocess.load_lexicon(self.lexicon_path)
@@ -175,7 +165,7 @@ class Controller:
         self.root.after(40, self.poll)
 
     def handle(self, cmd: str, payload) -> None:
-        if cmd in ("settings_request", "settings_exit"):
+        if cmd in ("settings_request", "settings_exit", "settings_done", "settings_progress"):
             self.native_settings.handle(cmd, *payload)
             return
         if cmd in ("press", "release"):
@@ -649,14 +639,23 @@ class Controller:
         return None
 
     # -- 设置 ----------------------------------------------------------
-    def open_settings(self) -> None:
+    def open_settings(self, page="") -> None:
+        if self.settings_win is not None and self.settings_win.win is not None:
+            self.settings_win.open()
+        elif not self.native_settings.open(page):
+            self.settings_unavailable()
+
+    def settings_unavailable(self) -> None:
+        # 只在未安装原生组件的开发环境或兼容构建中使用旧窗口。
+        try:
+            from .ui_settings import SettingsWindow
+        except ImportError:
+            from tkinter import messagebox
+            messagebox.showerror("鲸尾设置", "无法打开设置。请检查程序目录中的 cetoura-settings.exe 是否完整且版本匹配。")
+            return
         if self.settings_win is None:
             self.settings_win = SettingsWindow(self)
-        from .settings_bridge import NativeSettings
-        if self.native_settings is None:
-            self.native_settings = NativeSettings(self, self.settings_win)
-        if self.settings_win.win is not None or not self.native_settings.open():
-            self.settings_win.open()
+        self.settings_win.open("engine" if self.needs_setup else "dictate")
 
     def apply_settings(self, new_cfg: dict, merge=None, asr_keys=None) -> None:
         if self.state != "idle" or self.capturing_key:
@@ -699,7 +698,8 @@ class Controller:
         self.register_hotkeys()
         if self.tray:
             self.tray.update_menu()
-        if reload_model:
+        self.needs_setup = False
+        if reload_model or (not online_asr.remote(self.cfg) and not self.engine.loaded):
             self.reload_model()
         elif switch_backend:
             self.engine.switch_backend()
@@ -832,7 +832,10 @@ class Controller:
         self.tray = tray_mod.build(self)
         tray_mod.start(self.tray)
         self.register_hotkeys()
-        threading.Thread(target=self._safe_load, daemon=True).start()
+        if self.needs_setup:
+            self.root.after(60, self.open_settings, "engine")
+        else:
+            threading.Thread(target=self._safe_load, daemon=True).start()
         self.root.after(40, self.poll)
         log.info("启动完成，数据目录 %s", paths.base_dir())
         log.info("权限：%s", winutil.describe())

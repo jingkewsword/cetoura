@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import wave
 from pathlib import Path
@@ -25,6 +26,10 @@ import numpy as np
 
 log = logging.getLogger("voicetyping")
 SAMPLE_RATE = 16000
+
+
+def _record(path: Path) -> bool:
+    return bool(re.fullmatch(r"\d{8}-\d{6}_\d{3}\.(?:wav|json)", path.name))
 
 
 class Archive:
@@ -71,7 +76,7 @@ class Archive:
 
     def _rotate(self) -> None:
         try:
-            wavs = sorted(self.base_dir.glob("*.wav"))
+            wavs = sorted(p for p in self.base_dir.glob("*.wav") if _record(p))
             extra = len(wavs) - self._keep()
             for wav in wavs[:max(0, extra)]:
                 for p in (wav, wav.with_suffix(".json")):
@@ -86,7 +91,7 @@ class Archive:
     def stats(self) -> tuple[int, float]:
         if not self.base_dir.exists():
             return 0, 0.0
-        files = list(self.base_dir.glob("*.wav"))
+        files = [p for p in self.base_dir.glob("*.wav") if _record(p)]
         total = sum(f.stat().st_size for f in files)
         return len(files), total / 1048576.0
 
@@ -94,7 +99,7 @@ class Archive:
         if not self.base_dir.exists():
             return None
         rows = []
-        for js in sorted(self.base_dir.glob("*.json")):
+        for js in sorted(p for p in self.base_dir.glob("*.json") if _record(p)):
             try:
                 rows.append(json.loads(js.read_text(encoding="utf-8")))
             except Exception:
@@ -109,6 +114,8 @@ class Archive:
             return 0
         n = 0
         for p in list(self.base_dir.glob("*")):
+            if p.name != "manifest.jsonl" and not _record(p):
+                continue
             try:
                 p.unlink()
                 n += 1

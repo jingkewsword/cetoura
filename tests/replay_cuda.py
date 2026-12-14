@@ -27,15 +27,13 @@ def run(models, component, sample, directory, backends=("cuda06", "cuda17")):
             c.engine.load()
             assert c.engine.streaming and c.engine._final is not None
             c.root.after(10, c.poll)
-            c.open_settings()
-            settings = c.settings_win
+            settings = c.native_settings
+            settings.devices = [("系统默认", None)]
             preview = c.engine._online
             for name in backends:
-                settings.backend.set(gpu.BACKENDS[name])
-                settings.preset.current(1)
-                settings.engines.cleanup.current(1)
-                settings.engines.change_cleanup()
-                assert settings._apply()
+                draft = dict(settings._snapshot(), backend=name, llm_task="light",
+                             cleanup="local", pauses=True)
+                assert settings._apply(draft)["ok"]
                 assert config.load()["final_backend"] == name
                 assert config.load()["llm_task"] == "light"
                 assert config.load()["asr_profiles"][0]["clean_pauses"]
@@ -68,8 +66,8 @@ def run(models, component, sample, directory, backends=("cuda06", "cuda17")):
                     worker._process.wait(5)
                     assert c.engine.decode_segment(audio) and c.engine.last_backend == "cpu"
                 previous = worker
-                settings.backend.set(gpu.BACKENDS["cpu"])
-                assert settings._apply() and previous.state == "closed" and c.engine.gpu is None
+                assert settings._apply(dict(settings._snapshot(), backend="cpu"))["ok"]
+                assert previous.state == "closed" and c.engine.gpu is None
             assert not failures, failures
         finally:
             c.quit()

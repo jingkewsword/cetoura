@@ -1,65 +1,138 @@
-"""常用设置和详细设置共用配置，不传递凭据或语料。"""
+"""GPUI 草稿与主程序之间的协议，凭据隔离及实际应用路径。"""
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
 
-from app import cleanup, config, online_asr
+from app import cleanup, config, online_asr, paths, settings_actions
 from app.main import Controller
-from app.settings_bridge import NativeSettings, draft, snapshot
+from app.settings_bridge import NativeSettings, prepare, snapshot
+from app.archive import Archive
 
 
 class SettingsBridgeTests(unittest.TestCase):
     def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        for f in ("tokens.txt", "model.int8.onnx"):
+            (self.folder / f).touch()
+        for attr in ("base_dir", "models_dir"):
+            self.enterContext(patch.object(paths, attr, return_value=self.folder))
         self.cfg = dict(config.DEFAULTS, llm_provider="local", llm_local_model="demo",
-                        llm_qwen_ref="private", llm_prompt_custom="private", asr_active="local",
+                        llm_qwen_ref="private", model_dir=str(self.folder), asr_active="local",
                         asr_profiles=[dict(online_asr.LOCAL, clean_pauses=True),
-                                      dict(id="test", kind="openai", key_ref="private")])
-        self.data = snapshot(self.cfg, "就绪")
+                                      dict(id="test", kind="openai", name="兼容", model="test",
+                                           url="http://127.0.0.1:8000/v1")])
+        self.devices = [("系统默认", None), ("麦克风", 4)]
+        self.data = snapshot(self.cfg, "就绪", self.devices)
+        c = self.c = Mock(cfg=self.cfg, state="idle", capturing_key=False,
+                          lexicon_path=self.folder/"dict.txt", archive=Archive(self.folder, self.cfg))
+        c.engine.final_status = "就绪"
+        self.bridge = NativeSettings(c)
+        self.bridge.devices = self.devices
+        self.proc = self.bridge.process = Mock()
+        self.proc.poll.return_value = None
+
+    def submit(self, action="apply", data=None, protocol=3):
+        request = dict(protocol=protocol, page="engine", action=action, settings=data or self.data)
+        self.bridge.handle("settings_request", self.proc, request)
+        return json.loads(self.proc.stdin.write.call_args.args[0])
 
     def test_draft_isolated_per_profile(self):
         self.assertNotIn("private", str(self.data))
         self.assertEqual(self.data["cleanup"], "local")
-        changed = draft(self.cfg, dict(self.data, backend="cuda17", repeats=True, pauses=False,
-                                       llm_endpoint="untrusted", asr_active="test"))
+        changed, _ = prepare(self.cfg, dict(self.data, backend="cuda17", repeats=True, pauses=False,
+                                             llm_endpoint="untrusted", device=1), self.devices)
         self.assertNotIn("llm_endpoint", changed)
-        self.assertEqual(changed["asr_active"], "local")
+        self.assertEqual(changed["device"], 4)
         self.assertEqual(changed["final_backend"], "cuda17")
         self.assertTrue(changed["qwen_final"])
         p = online_asr.active(changed)
         self.assertTrue(p["clean_repeats"])
         self.assertFalse(p["clean_pauses"])
         self.assertTrue(online_asr.active(self.cfg)["clean_pauses"])
-        self.assertEqual(changed["asr_profiles"][1], self.cfg["asr_profiles"][1])
+        self.assertEqual(changed["asr_profiles"][1]["url"], self.cfg["asr_profiles"][1]["url"])
         self.assertEqual(cleanup.local_edit("我觉得，嗯，能不能，能不能试试？", p), "我觉得，嗯，能不能试试？")
 
     def test_no_silent_api_or_invalid_draft(self):
         for bad in (dict(paste="false"), dict(cleanup="local", pauses=False, repeats=False),
-                    dict(backend="unknown"), dict(cleanup="other")):
+                    dict(backend="unknown"), dict(cleanup="other"), dict(num_threads=0),
+                    dict(device=-1), dict(max_seconds=601), dict(language=""), dict(debug_keep=False)):
             with self.assertRaises(ValueError):
-                draft(self.cfg, dict(self.data, **bad))
-        c = Mock(cfg=dict(self.cfg, llm_provider=""))
-        bridge = NativeSettings(c, Mock())
-        proc = bridge.process = Mock()
-        proc.poll.return_value = None
-        request = dict(page="service", action="apply", settings=dict(self.data, cleanup="api"))
-        bridge.handle("settings_request", proc, request)
-        c.apply_settings.assert_not_called()
-        self.assertIn('"ok": false', proc.stdin.write.call_args.args[0])
-        bridge.handle("settings_request", proc, dict(request, action="advanced"))
-        bridge.details.open.assert_called_once()
-        c.apply_settings.assert_not_called()
-        self.assertTrue(online_asr.active(bridge.details.open.call_args.args[1])["polish"])
-        c.cfg = self.cfg
-        bridge.handle("settings_request", proc, request)
-        c.apply_settings.assert_called_once()
-        self.assertNotIn("private", proc.stdin.write.call_args.args[0])
+                prepare(self.cfg, dict(self.data, **bad), self.devices)
+        self.assertFalse(self.submit(data=dict(self.data, cleanup="api", provider="auto"))["ok"])
+        self.assertFalse(self.submit(protocol=2)["ok"])
+        self.assertFalse(self.submit("advanced")["ok"])
+        self.c.apply_settings.assert_not_called()
+        result = self.submit(data=dict(self.data, cleanup="api"))
+        self.assertTrue(result["ok"], result)
+        self.c.apply_settings.assert_called_once()
+        self.assertNotIn("private", str(result))
+
+    def test_switch_to_cloud_without_any_local_model(self):
+        profile = dict(self.data["asr_profiles"][0], id="new-1", kind="qwen", name="千问",
+                       region="北京", workspace="ws-example", key="test-secret")
+        values = dict(self.data, asr_profiles=[*self.data["asr_profiles"], profile],
+                      asr_active="new-1", model_dir=str(self.folder/"missing"), cleanup="off")
+        with patch.object(online_asr, "transcribe") as send:
+            reply = self.submit("save", values)
+            send.assert_not_called()
+        self.assertTrue(reply["ok"], reply)
+        self.assertNotIn("test-secret", str(reply))
+        cfg = self.c.apply_settings.call_args.args[0]
+        self.assertNotIn("test-secret", str(cfg))
+        self.assertTrue(online_asr.remote(cfg))
+        self.assertIn("test-secret", self.c.apply_settings.call_args.kwargs["asr_keys"].values())
+
+    def test_commands_never_save_or_clear_unrelated_files(self):
+        arc = self.c.archive
+        arc.base_dir.mkdir()
+        keep = arc.base_dir/"notes.json"
+        keep.write_text("{}", encoding="utf-8")
+        recording = arc.base_dir/"20260101-112233_123.wav"
+        recording.touch()
+        with patch.object(settings_actions.messagebox, "askokcancel", return_value=False):
+            self.assertFalse(self.submit("purge_archive")["ok"])
+        self.assertTrue(recording.exists())
+        with patch.object(settings_actions.messagebox, "askokcancel", return_value=True):
+            self.assertTrue(self.submit("purge_archive")["ok"])
+        self.assertFalse(recording.exists())
+        self.assertTrue(keep.exists())
+        with patch.object(settings_actions.filedialog, "askdirectory", return_value=str(self.folder)):
+            self.assertEqual(self.submit("browse_profile")["patch"]["profile_folder"], str(self.folder))
+        self.assertIn("status", self.submit("refresh_status")["patch"])
+        self.assertIn("prompt_preview", self.submit("preview_prompt")["patch"])
+        self.c.apply_settings.assert_not_called()
+
+    def test_settings_still_open_if_audio_devices_are_unavailable(self):
+        import sounddevice
+        with patch.object(sounddevice, "query_devices", side_effect=sounddevice.PortAudioError("offline")):
+            self.assertEqual(settings_actions.microphones(), [("系统默认", None)])
+
+    def test_test_connection_requires_confirmation(self):
+        values = dict(self.data, asr_active="test")
+        with patch.object(settings_actions.messagebox, "askokcancel", return_value=False), \
+                patch.object(online_asr, "transcribe") as send:
+            self.assertFalse(self.submit("test_asr", values)["ok"])
+            send.assert_not_called()
+        self.c.apply_settings.assert_not_called()
+
+    def test_capture_released_after_settings_closed(self):
+        self.bridge.process = None
+        self.c.capturing_key = True
+        self.bridge.handle("settings_done", self.proc, ("record_hotkey", {"ok": True}))
+        self.assertFalse(self.c.capturing_key)
+        self.proc.stdin.write.assert_not_called()
 
     def test_final_keeps_original(self):
         c = Controller.__new__(Controller)
         c.state, c.session = "decoding", 1
         c.post, c.engine, c.lexicon = Mock(), Mock(), None
-        c.cfg = draft(self.cfg, dict(self.data, repeats=True, trim_period=True))
+        c.cfg, _ = prepare(self.cfg, dict(self.data, repeats=True, trim_period=True), self.devices)
         raw = "我希望。至少，明天也也不需要再改了。"
         c.engine.decode.return_value = raw
         with patch("app.main.PostEditor") as service:
