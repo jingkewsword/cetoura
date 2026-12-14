@@ -498,7 +498,11 @@ class Controller:
     def level_tick(self, session) -> None:
         if self.state != "recording" or session != self.session:
             return
-        if self.recorder.seconds() >= self.cfg["max_seconds"]:
+        maximum = self.cfg["max_seconds"]
+        # 给设备停止和计时器留出余量，完整提交最后一帧。
+        if online_asr.active(self.cfg)["kind"] == "qwen":
+            maximum = min(maximum, online_asr.FLASH_MAX_SECONDS - 1)
+        if self.recorder.seconds() >= maximum:
             self.stop_recording()
             return
         snap = self.recorder.snapshot(4800)

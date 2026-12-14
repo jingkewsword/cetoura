@@ -1,5 +1,6 @@
 """Named dictation profiles. Only completed recordings enter the HTTP adapters."""
 import base64
+import http.client
 import io
 import ipaddress
 import json
@@ -20,6 +21,8 @@ from .postprocess import has_content
 
 LOCAL = {"id": "local", "name": "本地默认", "kind": "local"}
 FLASH = "qwen-audio-3.1-asr-flash"
+FLASH_MAX_SECONDS = 300
+MAX_RESPONSE_BYTES = 8_000_000
 REGIONS = envfile.REGIONS
 
 
@@ -45,7 +48,12 @@ def local_files(cfg):
 
 def endpoint(p):
     if p["kind"] == "qwen":
-        return envfile.bailian_host(p["workspace"], p["region"]) + "/api/v1/services/aigc/multimodal-generation/generation"
+        workspace, region = p.get("workspace"), p.get("region")
+        if (not isinstance(workspace, str) or not 1 <= len(workspace) <= 63
+                or workspace.startswith("-") or workspace.endswith("-") or not isinstance(region, str)):
+            raise ValueError("请填写百炼工作空间 ID 并选择地域。")
+        host = envfile.bailian_host(workspace, region)
+        return host + "/api/v1/services/aigc/multimodal-generation/generation"
     if p["kind"] != "openai" or not p["model"]:
         raise ValueError("请填写转写模型 ID。")
     base = p["url"].rstrip("/")
@@ -67,7 +75,7 @@ def credential(p):
     ref = p.get("key_ref", "")
     if not ref:
         return ""
-    if not re.fullmatch(r"CETOURA_ASR_[0-9A-F]{32}", ref):
+    if not isinstance(ref, str) or not re.fullmatch(r"CETOURA_ASR_[0-9A-F]{32}", ref):
         raise ValueError("请重新填写密钥。")
     return os.getenv(ref) or envfile.read().get(ref, "")
 
@@ -86,6 +94,8 @@ def payload(p, wav):
         content = [{"type": "input_audio", "input_audio": {"data": audio}}]
         body = {"model": FLASH, "input": {"messages": [{"role": "user", "content": content}]},
                 "parameters": {"format": "wav", "sample_rate": str(SAMPLE_RATE)}}
+        if p.get("keep_dialect") is True:
+            body["parameters"]["keep_dialect"] = True
         return json.dumps(body).encode(), "application/json"
     boundary = uuid.uuid4().hex
     head = (f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n'
@@ -105,17 +115,66 @@ class RecognitionError(RuntimeError):
     pass
 
 
+def _flash_error(status, probe):
+    # Only display local messages. A server or proxy can echo credentials and audio.
+    hints = {
+        400: "请检查工作空间和音频参数" if not probe else "服务未接受静音测试，请检查工作空间和地域",
+        401: "请核对 API Key、工作空间和地域",
+        403: "请检查百炼模型权限和账户状态",
+        404: "请核对工作空间、地域和模型可用性",
+        413: "音频过大，请缩短录音",
+        429: "请检查百炼额度或稍后再试",
+    }
+    if 300 <= status < 400:
+        return "百炼地址发生重定向，已停止请求"
+    if 500 <= status < 600:
+        return "百炼服务暂时不可用，请稍后再试"
+    return hints.get(status, "请检查百炼配置")
+
+
+def _read_text(response, qwen):
+    raw = response.read(MAX_RESPONSE_BYTES + 1)
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise RecognitionError("转写服务返回的数据过大")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise TypeError
+    if qwen and (data.get("code") or data.get("error")):
+        raise RecognitionError("百炼未完成转写，请检查工作空间、地域、密钥和额度")
+    text = data["output"]["text"] if qwen else data["text"]
+    if not isinstance(text, str):
+        raise TypeError
+    return text.strip()
+
+
 def transcribe(p, samples, key=None, *, probe=False):
-    url = endpoint(p)
-    if key is None:
-        key = credential(p)
-    if not key and (p.get("key_ref") or p["kind"] == "qwen"):
-        raise RecognitionError("请在听写引擎里重新填写 API Key")
+    try:
+        url = endpoint(p)
+        if key is None:
+            key = credential(p)
+    except ValueError:
+        raise RecognitionError("请检查听写方案的地址和密钥配置") from None
+    qwen = p["kind"] == "qwen"
+    if not key and (p.get("key_ref") or qwen):
+        raise RecognitionError("请在听写方案里重新填写 API Key")
+    if key and (not isinstance(key, str) or not re.fullmatch(r"[!-~]+", key)):
+        raise RecognitionError("请检查 API Key 中是否有空格、换行或非英文字符")
+    if probe:
+        # Test connections never upload caller-provided samples.
+        samples = np.zeros(SAMPLE_RATE, dtype=np.float32)
+    elif qwen:
+        samples = np.asarray(samples)
+        if samples.ndim != 1 or not samples.size:
+            raise RecognitionError("请提供非空的单声道录音")
+        if samples.size > FLASH_MAX_SECONDS * SAMPLE_RATE:
+            raise RecognitionError("千问 Flash 单次最多识别 5 分钟，请分段录音")
+        if samples.dtype.kind not in "fiu" or not np.isfinite(samples).all():
+            raise RecognitionError("录音数据无效，请重新录音")
     body, mime = payload(p, wav_bytes(samples))
     headers = {"Content-Type": mime}
     if key:
         headers["Authorization"] = "Bearer " + key
-    if p["kind"] == "qwen":
+    if qwen:
         headers["X-DashScope-SSE"] = "disable"
     handlers = [NoRedirect()]
     if urlsplit(url).hostname in ("localhost", "127.0.0.1", "::1") or url.startswith("http://"):
@@ -123,17 +182,17 @@ def transcribe(p, samples, key=None, *, probe=False):
     try:
         req = urllib.request.Request(url, data=body, headers=headers)
         with urllib.request.build_opener(*handlers).open(req, timeout=25) as response:
-            data = json.loads(response.read(8_000_000))
-        result = data["output"] if p["kind"] == "qwen" else data
-        text = result["text"]
-        if not isinstance(text, str):
-            raise TypeError
+            text = _read_text(response, qwen)
     except urllib.error.HTTPError as exc:
-        raise RecognitionError(f"转写服务返回 HTTP {exc.code}") from None
-    except OSError:
-        raise RecognitionError("转写连接失败或超时") from None
-    except (KeyError, ValueError, TypeError):
+        exc.close()
+        hint = "，" + _flash_error(exc.code, probe) if qwen else ""
+        raise RecognitionError(f"转写服务返回 HTTP {exc.code}{hint}") from None
+    except (OSError, http.client.HTTPException) as exc:
+        if isinstance(getattr(exc, "reason", exc), TimeoutError):
+            raise RecognitionError("转写请求超时，请检查网络或缩短录音") from None
+        raise RecognitionError("转写连接失败，请检查网络和代理设置") from None
+    except (KeyError, ValueError, TypeError, RecursionError):
         raise RecognitionError("转写服务返回格式不符合预期") from None
     if not probe and not has_content(text):
         raise RecognitionError("服务未识别出文字")
-    return text.strip()
+    return text
