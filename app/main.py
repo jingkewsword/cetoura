@@ -118,6 +118,7 @@ class Controller:
         self.recorder = audio.Recorder(self.cfg)
         self.overlay = self._make_overlay()
         self.settings_win: SettingsWindow | None = None
+        self.native_settings = None
         self.words_win: WordListWindow | None = None
         self.lexicon_path = paths.prepare_dict(self.cfg["dict_location"])
         self.lexicon = postprocess.load_lexicon(self.lexicon_path)
@@ -174,6 +175,9 @@ class Controller:
         self.root.after(40, self.poll)
 
     def handle(self, cmd: str, payload) -> None:
+        if cmd in ("settings_request", "settings_exit"):
+            self.native_settings.handle(cmd, *payload)
+            return
         if cmd in ("press", "release"):
             if self.capturing_key:
                 return
@@ -644,7 +648,11 @@ class Controller:
     def open_settings(self) -> None:
         if self.settings_win is None:
             self.settings_win = SettingsWindow(self)
-        self.settings_win.open()
+        from .settings_bridge import NativeSettings
+        if self.native_settings is None:
+            self.native_settings = NativeSettings(self, self.settings_win)
+        if self.settings_win.win is not None or not self.native_settings.open():
+            self.settings_win.open()
 
     def apply_settings(self, new_cfg: dict, merge=None, asr_keys=None) -> None:
         if self.state != "idle" or self.capturing_key:
@@ -769,6 +777,8 @@ class Controller:
 
     # -- 退出 ----------------------------------------------------------
     def quit(self) -> None:
+        if self.native_settings:
+            self.native_settings.close()
         self.session += 1
         if self._finishing:
             self._finishing.cancel()

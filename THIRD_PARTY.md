@@ -14,6 +14,10 @@
 | [pyperclip](https://github.com/asweigart/pyperclip) | 1.11.0 | BSD-3-Clause | 剪贴板读写 |
 | [pypinyin](https://github.com/mozillazg/python-pinyin) | 0.55.0 | MIT | 词库同音匹配 |
 
+## 可选的 Windows 设置组件
+
+设置组件使用 [GPUI](https://github.com/zed-industries/zed) 的 gpui-pre 与 gpui-pre-platform 0.3.16 快照。依赖版本见 [Cargo.lock](experiments/gpui-overlay/Cargo.lock)。本机试用构建的组件与浮窗实验分别编译。
+
 ## 打包工具
 
 | 组件 | 版本 | 许可证 | 说明 |

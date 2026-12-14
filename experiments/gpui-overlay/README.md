@@ -2,6 +2,12 @@
 
 这是一个独立的 Windows 桌面程序。它用 Rust 和 GPUI 重现 [Python 浮窗](../../app/pillwin.py)的单轮听写体验。程序只播放内置的模拟事件，不打开麦克风，不启动识别模型，也不向前台程序写入文字。
 
+## 常用设置
+
+同一个 Cargo 工程另有独立的 [cetoura-settings](src/bin/settings/main.rs) 入口。它与主程序通过标准输入输出交换单行 JSON，单独双击不会打开设置。常用项由 GPUI 绘制，模型目录、录制热键、密钥等通过“详细设置”移交给主程序。打开详细设置不会提前保存草稿。主程序保留配置校验、写入、引擎切换和词库合并逻辑。
+
+在本目录执行 `cargo build --locked --bin cetoura-settings`。把生成的 EXE 的绝对路径传给仓库根目录的 `build.ps1 -SettingsExe` 即可随包试用。开发时也可将它放在 launcher.py 旁边。未提供组件时仍由原设置窗口接管。设置组件不会替换日常听写浮窗。
+
 ## 运行
 
 在安装了 Rust MSVC 工具链、Visual Studio C++ 生成工具和 Windows SDK 的 Windows 桌面上，进入本目录运行以下命令。首次构建需要下载依赖。项目使用 crates.io 上的 GPUI 快照 `gpui-pre` 和 `gpui-pre-platform` 0.3.16。

@@ -63,11 +63,11 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 - 短按开始、再按结束。按住至少 350 毫秒，松开结束。可在设置中单选一种或并用。点击“应用”后设置窗口保持打开。
 - 托盘图标右键：开始/停止听写、设置、词典管理、打开日志、生成诊断报告、以管理员身份重启、重新加载模型、关于、退出
-- 设置包括听写、听写引擎、识别、文字整理、浮窗与词库、调试与语料、隐私
+- 可选 [GPUI 常用设置](experiments/gpui-overlay/README.md#常用设置) 分为听写、识别、文字整理、浮窗与词库。完整选项仍可在详细设置中修改。
 
 ## 流式预览与分段定稿
 
-在「设置 → 识别 → 定稿引擎」选择快速模型、千问 CPU 或千问 CUDA 0.6B / 1.7B，点击「应用」。设置页下方显示正在使用的引擎。CUDA 首次启动需预热，期间由 CPU 接手。详见[可选 CUDA 试用组件](docs/cuda-trial.md)。
+在「设置 → 识别 → 定稿引擎」选择快速模型、千问 CPU 或千问 CUDA 0.6B / 1.7B，点击「应用」。识别页显示引擎状态。CUDA 首次启动需预热，期间由 CPU 接手。详见[可选 CUDA 试用组件](docs/cuda-trial.md)。
 
 - 若需使用 [Qwen3-ASR 0.6B INT8](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) 定稿，把 `conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx` 和 `tokenizer/` 放入 `models/qwen3-asr/`，在“识别”页启用。默认不加热词。
 - 使用 [X-ASR 480 ms INT8](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) 时，把 `encoder.int8.onnx`、`decoder.onnx`、`joiner.int8.onnx` 和 `tokens.txt` 放进 `models/x-asr/`。在“识别”里选择流式预览。缺少文件或加载失败则使用 SenseVoice。
@@ -99,7 +99,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## 听写引擎
 
-在「设置 → 听写引擎」添加、编辑或删除配置。选中的行是待启用的配置，点击应用或保存后生效。取消会丢弃未应用的更改。
+在「识别 → 管理方案」或详细设置的「听写引擎」添加、编辑或删除配置。选中的行是待启用的配置，点击应用或保存后生效。取消会丢弃未应用的更改。
 
 - 本地默认沿用「识别」页参数。添加本地配置可以指定另一套相同格式的模型目录。
 - 千问 3.1 Flash 使用百炼工作空间 ID、地域与 API Key，按[短音频 HTTP 接口](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api)调用。
