@@ -24,7 +24,7 @@
 pwsh -NoProfile -File build.ps1 -Trial -Name cetoura-cuda-trial -ModelRoot .\models -CudaPython .\.tmp-run\torch-env\Scripts\python.exe
 ```
 
-如程序的 PyInstaller 装在另一个环境，可用 `-BuildPython` 显式指定该解释器。省略 `-CudaPython` 就不会生成 GPU 运行库。试用组件包含独立的 Python、精简运行依赖和两套校验过的权重，仅供本机测试。只复制新生成的完整程序目录，别把已使用过的目录作为发布包。
+用 -CudaModelRoot 可以指定另一个包含 qwen-fp16 和 qwen-17-fp16 的目录。如程序的 PyInstaller 装在另一个环境，可用 `-BuildPython` 显式指定该解释器。省略 `-CudaPython` 就不会生成 GPU 运行库。试用组件包含独立的 Python、精简运行依赖和两套校验过的权重，仅供本机测试。只复制新生成的完整程序目录，别把已使用过的目录作为发布包。
 
 开发时可以只构建组件。目标目录必须不存在。先在仓库根目录运行以下命令，放入 `cuda/` 后源码版也能选择 GPU 定稿。脚本不会下载模型或修改注册表。
 

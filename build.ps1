@@ -10,8 +10,9 @@
 #>
 
 param([string]$ModelRoot, [string]$Name = "cetoura", [switch]$Trial,
-      [string]$BuildPython, [string]$CudaPython)
-if ($Name -notmatch '^[A-Za-z0-9_-]+$') { throw "Invalid name" }
+      [string]$BuildPython, [string]$CudaPython,
+      [string]$CudaModelRoot = (Join-Path $PSScriptRoot "models"))
+if ($Name -notmatch '^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$') { throw "Invalid name" }
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -83,7 +84,7 @@ if ($ModelRoot) {
     }
 }
 if ($CudaPython) {
-    & $CudaPython -I -B -u tools\stage_cuda.py (Join-Path $out "cuda")
+    & $CudaPython -I -B -u tools\stage_cuda.py (Join-Path $out "cuda") --models $CudaModelRoot
     if ($LASTEXITCODE) { throw "CUDA component build failed" }
 }
 if ($Trial) {

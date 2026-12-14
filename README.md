@@ -1,5 +1,7 @@
 # cetoura
 
+**0.0.2 试用版** · [安装与本版变化](docs/trial-0.0.2.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
+
 Windows 上的本地语音输入。源码默认用右 Ctrl，短按切换录音，长按松开上屏。默认在 CPU 上识别，试用版可选 CUDA 或在线服务定稿。
 
 支持麦克风听写、离线 WAV 转写和可选的手动文字整理。见[听写流程与验证计划](docs/cetoura-roadmap.md)和[模型对照](docs/local-asr-check.md)。
@@ -71,7 +73,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 - 使用 [X-ASR 480 ms INT8](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) 时，把 `encoder.int8.onnx`、`decoder.onnx`、`joiner.int8.onnx` 和 `tokens.txt` 放进 `models/x-asr/`。在“识别”里选择流式预览。缺少文件或加载失败则使用 SenseVoice。
 - X-ASR 只负责浮窗预览。按下开始后，后台每积累 12.2 秒音频，在第 8 至 11 秒寻找相对安静的切点，将前段交给定稿模型，余下音频继续累积。松开后处理剩余部分，原文一次性上屏。没有静音也会切分，可能影响跨段术语。
 - 千问某一段无有效文本或解码异常时，用快速模型重新识别该段。预览不会直接覆盖全文。
-- “识别”里的数字转换默认关闭。开启后处理明确单位、日期和百分比，保留模糊表达。无法消除重复识别出来的数字。
+- “识别”里的数字转换默认关闭。开启后支持计量、日期、百分比和逐位口述的编号，例如「幺二幺四」和「版本零点零点二」。普通词语和约数尽量保留。
 - 开发验证可运行 `python -m unittest discover -s tests -p "test_*.py"`。三套模型就绪后，用 `python -m tests.replay_local 文件.wav` 按原速测预览与收尾耗时，不访问麦克风或剪贴板。
 
 ## 词库
@@ -104,7 +106,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 - OpenAI 兼容转写支持本机服务和云端服务。填写含 /v1 的基础地址、模型 ID 和可选密钥。服务应支持 multipart 的 /audio/transcriptions 并返回 JSON 的 text 字段。只在可信内网使用明文 HTTP。
 - 服务定稿使用自动语种识别。若已安装本地模型，可继续在「识别」页配置预览。结束录音后发送一次完整 WAV，录音中取消不会上传。失败时可选择本地重识别。长录音须注意服务的单次时长及大小限制。
 - 测试连接会发送一秒合成静音，可能产生费用。密钥明文保存在程序目录的 .env，不随 config.json 导出。请勿分享 .env。
-- 每套配置可单独开启自动润色，使用「AI 整理」的服务，和手动整理开关相互独立。在线润色会发送转写文字。失败时保留原文。开启手动整理后可从「整理上一段」查看润色前的文本。
+- 每套配置可在「上屏前处理」中选择不处理、只清理句中停顿（本机）或模型润色，默认不处理。模型润色需在「AI 整理」明确选定服务，在线润色会发送文字。托盘「整理上一段」保留上屏前处理之前的文本。
 
 ## AI 整理（可选）
 

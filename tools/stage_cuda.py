@@ -35,7 +35,7 @@ def copy_packages(target):
             if path.is_absolute() or ".." in path.parts or "__pycache__" in path.parts:
                 continue
             if path.name in {"direct_url.json", "RECORD"} or path.suffix in {
-                ".pyc", ".pdb", ".lib", ".h", ".hpp", ".cuh", ".pth"
+                ".pyc", ".pdb", ".lib", ".h", ".hpp", ".cuh", ".pth", ".whl"
             }:
                 continue
             if path.parts[:2] in {("torch", "include"), ("torch", "bin"), ("torch", "share")}:
