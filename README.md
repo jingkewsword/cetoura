@@ -1,8 +1,8 @@
 # cetoura
 
-Windows 上的本地语音输入。按住右 Ctrl 说话，松开后文字粘贴到当前窗口。识别在本机 CPU 完成。
+Windows 上的本地语音输入。源码默认用右 Ctrl，短按切换录音，长按松开上屏。识别在本机 CPU 完成。
 
-当前只做本地快捷键听写。之后计划支持在线转写、本地音频文件的识别与整理。
+支持麦克风听写、离线 WAV 转写和可选的手动文字整理。见[听写流程与验证计划](docs/cetoura-roadmap.md)和[模型对照](docs/local-asr-check.md)。
 
 ## 名字
 
@@ -35,13 +35,13 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## 模型
 
-识别必须有模型，程序不自带。三个文件放在同一个目录：
+识别必须有模型，程序不自带。以下为快速模型目录布局，Silero VAD 文件仅兼容旧配置。
 
 | 文件 | 说明 |
 | --- | --- |
 | `model.int8.onnx` | SenseVoiceSmall，约 240 MB |
 | `tokens.txt` | 词表 |
-| `silero_vad.onnx` | 语音活动检测 |
+| `silero_vad.onnx` | 旧版语音活动检测，新版按能量切段 |
 
 三种取得方式，任选一种：
 
@@ -55,13 +55,32 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## 用法
 
-- 按住右 Ctrl 说话，松开上屏；可在设置里改成「按一下开始、再按一下结束」
+- 短按开始、再按结束。按住至少 350 毫秒，松开结束。可在设置中单选一种或并用。点击“应用”后设置窗口保持打开。
 - 托盘图标右键：开始/停止听写、设置、词典管理、打开日志、生成诊断报告、以管理员身份重启、重新加载模型、关于、退出
 - 设置分六页：听写、识别、浮窗与词库、AI 整理、调试与语料、隐私
 
+## 流式预览与分段定稿
+
+- 若需使用 [Qwen3-ASR 0.6B INT8](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) 定稿，把 `conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx` 和 `tokenizer/` 放入 `models/qwen3-asr/`，在“识别”页启用。默认不加热词。
+- 使用 [X-ASR 480 ms INT8](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) 时，把 `encoder.int8.onnx`、`decoder.onnx`、`joiner.int8.onnx` 和 `tokens.txt` 放进 `models/x-asr/`。在“识别”里选择流式预览。缺少文件或加载失败则使用 SenseVoice。
+- X-ASR 只负责浮窗预览。按下开始后，后台每积累 12.2 秒音频，在第 8 至 11 秒寻找相对安静的切点，将前段交给定稿模型，余下音频继续累积。松开后处理剩余部分，原文一次性上屏。没有静音也会切分，可能影响跨段术语。
+- 千问某一段无有效文本或解码异常时，用快速模型重新识别该段。预览不会直接覆盖全文。
+- “识别”里的数字转换默认关闭。开启后处理明确单位、日期和百分比，保留模糊表达。无法消除重复识别出来的数字。
+- 开发验证可运行 `python -m unittest discover -s tests -p "test_*.py"`。三套模型就绪后，用 `python -m tests.replay_local 文件.wav` 按原速测预览与收尾耗时，不访问麦克风或剪贴板。
+
 ## 词库
 
-`dict.txt`，一行一条，`#` 开头为注释：
+| 用途 | 位置 | 行为 |
+| --- | --- | --- |
+| 仓库示例 | [docs/dict.example.txt](docs/dict.example.txt) | 仅供参考，程序不读取，构建时不复制 |
+| 随程序携带 | 可执行文件旁的 `dict.txt`，开发时在项目根目录 | 默认位置，移动整个程序目录时会一同带走 |
+| 当前 Windows 用户 | `%APPDATA%\jksword\cetoura\dict.txt` | 由当前用户的各份安装共用，程序目录不可写时使用此位置 |
+
+**发布包不含任何词典文件。** 首次使用时在选中的位置创建空文件。已有词典保留原样，切换位置不会自动复制、合并或覆盖。分享程序请使用全新构建目录。升级旧版源码前，如已修改 Git 原先跟踪的 `dict.txt`，先把它备份到仓库外，升级后再放回所选位置。
+
+切换时若有可补充的词条，程序会列出两边各自新增的数量。选“否”仅切换，选“是”将双方缺少的词条各补一次，选“取消”放弃本次设置。合并会把本机独有的词条写入便携目录，请留意共享设备上的隐私。相同匹配条件指向不同写法时各自保留。注释不跨文件复制，之后不会后台同步。
+
+在“浮窗与词库”中选择位置并点击“应用”。词典管理可预览导入 UTF-8 或 UTF-16 文本的首列普通词条。普通中文词同音替换需单独开启。手写规则每行一条，`#` 开头为注释。
 
 ```text
 错误写法=>正确写法
@@ -72,7 +91,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## AI 整理（可选）
 
-默认关闭。开启后识别文本会发往所配置的模型服务；关闭则完全不联网。
+默认关闭。打开此开关只启用托盘里的“整理上一段”。点击生成预览才向所选服务发送本段文字。只分段会核对字词，提取要点单独预览，均需手动复制。local 模式需要在本机运行兼容 Chat Completions 的文本模型服务，不使用云端密钥。
 
 key 放在项目根目录的 `.env`，不提交：
 
@@ -81,7 +100,7 @@ DEEPSEEK_API_KEY=你的key
 OPENCODE_GO_API_KEY=你的key
 ```
 
-优先级：进程环境变量 > `.env`。模板见 `.env.example`。
+依次读取进程环境变量、`.env` 和 DSH 凭据。模板见 `.env.example`。
 
 ## 打包
 
@@ -89,16 +108,17 @@ OPENCODE_GO_API_KEY=你的key
 pwsh -File build.ps1
 ```
 
-输出 `dist\cetoura\`，整个文件夹拷走即可运行。
+输出 `dist\cetoura\`，已有同名目录时另建带时间戳的目录。不会打包当前词库和凭据。
+本机多模型测试可用 `pwsh -File build.ps1 -ModelRoot .\models`，根目录准备 SenseVoice 和 VAD 三个文件，另在 `qwen3-asr/` 放置 [sherpa-onnx 版千问](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) 的三个 ONNX 文件及 tokenizer 目录。识别页可选千问定稿和热词，如需使用右 Alt 和随包可用的千问定稿、X-ASR 预览，可追加 `-Trial`。
 
 ## 隐私
 
 - 识别在本机完成，音频不上传
 - 默认不存录音、不在日志里写识别文本
-- 只有手动开启「调试与语料」，最近若干条才会写到程序目录的 `.local\`
-- 关闭 AI 整理后不联网
+- 只有手动开启「调试与语料」，最近若干条才会写到程序目录的 `debug-sessions\`
+- 普通听写无需联网。下载模型需要网络，在线整理只在手动生成预览时发送文字
 
-程序不写注册表、不装服务，默认只写自己所在的目录。
+程序不写注册表、不装服务，默认写入程序目录。选择用户词库或程序目录不可写时使用用户目录。
 
 ## 目录
 
@@ -106,7 +126,7 @@ pwsh -File build.ps1
 app/          源码
 tests/        离线自检脚本
 assets/       图标
-dict.txt      示例词库
+docs/         使用示例、测试记录与验证计划
 .env.example  本地配置模板
 ```
 

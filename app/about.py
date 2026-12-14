@@ -58,7 +58,9 @@ class AboutWindow(tk.Toplevel):
         super().__init__(parent)
         self.title("关于 cetoura")
         self.resizable(False, False)
-        self.transient(parent)
+        # Windows 下 transient 会跟随宿主隐藏。托盘使用的 Tk 根窗口始终隐藏。
+        if parent is not None and parent.winfo_viewable():
+            self.transient(parent)
 
         body = ttk.Frame(self, padding=16)
         body.pack(fill="both", expand=True)
@@ -95,5 +97,13 @@ class AboutWindow(tk.Toplevel):
         _text_window(self, name, read_resource(name))
 
 
-def open_about(parent: tk.Misc | None = None) -> None:
-    AboutWindow(parent)
+def open_about(parent: tk.Misc | None = None) -> AboutWindow:
+    if parent is not None:
+        for child in parent.winfo_children():
+            if isinstance(child, AboutWindow):
+                child.deiconify()
+                child.lift()
+                return child
+    window = AboutWindow(parent)
+    window.lift()
+    return window

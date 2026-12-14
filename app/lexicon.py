@@ -3,12 +3,12 @@
 
 dict.txt 每行支持三种写法：
 
-    Acme                纯词条     → 只作为 AI 整理的专名表（不做替换）
+    Acme                纯词条     → 统一英文大小写，普通中文同音匹配需单独启用
     迪艾斯艾区=>DSH       显式替换   → 识别结果里出现「迪艾斯艾区」就换成 DSH
     Luna|lu na           词条|读音   → 识别出读音为 "lu na" 的汉字串（露娜/卢娜/露那…）
                                     就换成 Luna。这就是给「不按常规读音的英文 ID / 昵称」用的。
 
-中文词条（长度 >= 2）会自动做同音匹配：识别结果的某个等长子串如果拼音（忽略声调）
+用户开启同音纠错后，中文词条（长度 >= 2）才做同音匹配：识别结果的某个等长子串如果拼音（忽略声调）
 和词条一致，就换成词条。这样「魔芋 / 魔宇 / 墨羽」都能收回到「魔芋」。
 """
 
@@ -45,7 +45,7 @@ class Lexicon:
         lex = cls()
         if not path.exists():
             return lex
-        for raw in path.read_text(encoding="utf-8").splitlines():
+        for raw in path.read_text(encoding="utf-8-sig").splitlines():
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
@@ -58,11 +58,11 @@ class Lexicon:
     def glossary(self) -> list[str]:
         return [e.term for e in self.entries]
 
-    def apply(self, text: str) -> str:
+    def apply(self, text: str, homophones: bool = False) -> str:
         if not text or not self.entries:
             return text
         out = text
-        # 1) 显式替换（长的优先，避免短规则截胡）
+        # 1) 优先匹配较长的显式替换规则
         mappings = sorted((e for e in self.entries if e.is_mapping),
                           key=lambda e: len(e.wrong), reverse=True)
         for e in mappings:
@@ -73,7 +73,7 @@ class Lexicon:
                 out = self._match_reading(out, e)
         # 3) 中日文词条的同音匹配
         for e in self.entries:
-            if not e.is_mapping and not e.reading and len(e.term) >= 2 and _is_chinese(e.term):
+            if not e.is_mapping and not e.reading and homophones and len(e.term) >= 2 and _is_chinese(e.term):
                 out = self._match_homophone(out, e)
         # 4) 英文词条：大小写不敏感的整体替换
         for e in self.entries:
@@ -131,6 +131,26 @@ def _parse_line(line: str) -> Entry:
     return Entry(term=line.strip(), raw=line)
 
 
+def merge_entries(data: bytes) -> dict[tuple[str, str], dict[str, str]]:
+    """按匹配条件分组，保留词条的原始写法。注释不在两份词库之间传递。"""
+    groups = {}
+    for raw in data.decode("utf-8-sig").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        entry = _parse_line(line)
+        if not entry.term or ("=>" in line and not entry.wrong) or ("|" in line and not entry.reading):
+            continue
+        if entry.wrong:
+            key = ("mapping", entry.wrong)
+        elif entry.reading:
+            key = ("reading", " ".join(entry.reading.replace(",", " ").split()))
+        else:
+            key = ("term", entry.term.casefold())
+        groups.setdefault(key, {}).setdefault(entry.term, line)
+    return groups
+
+
 def _is_chinese(s: str) -> bool:
     import re
 
@@ -142,4 +162,4 @@ def _replace_ascii(text: str, term: str) -> str:
     import re
 
     pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", re.IGNORECASE)
-    return pattern.sub(term, text)
+    return pattern.sub(lambda _: term, text)

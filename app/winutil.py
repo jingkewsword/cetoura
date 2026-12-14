@@ -27,6 +27,34 @@ TokenElevation = 20
 SW_SHOWNORMAL = 1
 
 
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+user32.MonitorFromWindow.restype = wintypes.HANDLE
+user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+user32.MonitorFromPoint.restype = wintypes.HANDLE
+user32.GetMonitorInfoW.argtypes = (wintypes.HANDLE, ctypes.POINTER(MONITORINFO))
+
+
+def active_work_area() -> tuple[int, int, int, int]:
+    """按听写开始时的前台窗口选屏，没有前台窗口时使用鼠标所在屏。"""
+    hwnd = user32.GetForegroundWindow()
+    monitor = user32.MonitorFromWindow(hwnd, 2) if hwnd else None
+    if not monitor:
+        point = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(point))
+        monitor = user32.MonitorFromPoint(point, 2)
+    info = MONITORINFO(ctypes.sizeof(MONITORINFO))
+    if user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        r = info.rcWork
+        return r.left, r.top, r.right, r.bottom
+    return 0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+
 class TOKEN_ELEVATION(ctypes.Structure):
     _fields_ = [("TokenIsElevated", wintypes.DWORD)]
 

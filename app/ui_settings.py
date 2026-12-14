@@ -10,6 +10,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import paths
+from .dict_merge import DictionaryMerge
 
 LANGUAGES = [("自动识别", "auto"), ("中文", "zh"), ("英文", "en"),
              ("粤语", "yue"), ("日文", "ja"), ("韩文", "ko")]
@@ -48,6 +49,9 @@ class SettingsWindow:
         btns = tk.Frame(win, bg="#f5f6f8")
         btns.pack(fill="x", padx=14, pady=10)
         ttk.Button(btns, text="保存", command=self._save).pack(side="right", padx=6)
+        ttk.Button(btns, text="应用", command=lambda: self._save(False)).pack(side="right", padx=6)
+        self.apply_status = tk.StringVar(value="")
+        ttk.Label(btns, textvariable=self.apply_status).pack(side="left")
         ttk.Button(btns, text="取消", command=self._close).pack(side="right")
 
         self._refresh_archive_stat()
@@ -84,16 +88,17 @@ class SettingsWindow:
         self.var_hotkey_status = tk.StringVar(value="")
         ttk.Label(body, textvariable=self.var_hotkey_status, foreground="#666",
                   wraplength=560).grid(row=1, column=0, columnspan=2, sticky="w", padx=10)
-        ttk.Label(body, text="提示：若热键无反应，先点「自检」——一个键都收不到说明前台窗口是管理员权限"
-                             "（UIPI 屏蔽），把本工具也用管理员身份运行。",
+        ttk.Label(body, text="按键自检可检查左右键。输入法或其他快捷键也可能占用按键。",
                   foreground="#888", wraplength=580, justify="left").grid(
             row=2, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 6))
 
         self._label(body, "触发方式", 3)
-        self.var_mode = tk.StringVar(value=cfg.get("mode", "hold"))
-        ttk.Combobox(body, textvariable=self.var_mode, width=24, state="readonly",
-                     values=["hold", "toggle"]).grid(row=3, column=1, sticky="w", **PAD)
-        ttk.Label(body, text="hold = 按住说话、松开结束；toggle = 按一下开始、再按一下结束",
+        self.var_mode = tk.StringVar(value=cfg.get("mode", "hybrid"))
+        modes = ttk.Frame(body)
+        modes.grid(row=3, column=1, sticky="w", **PAD)
+        for value, label in (("hybrid", "短按与长按并用"), ("hold", "仅按住"), ("toggle", "仅切换")):
+            ttk.Radiobutton(modes, text=label, value=value, variable=self.var_mode).pack(side="left", padx=3)
+        ttk.Label(body, text="并用时，点一下开始，再点一下结束。按住 0.35 秒以上，松开即结束。",
                   foreground="#666").grid(row=4, column=0, columnspan=2, sticky="w", padx=10)
 
         self._label(body, "麦克风", 5)
@@ -120,9 +125,7 @@ class SettingsWindow:
                  font=("Microsoft YaHei UI", 9)).pack(side="left")
         ttk.Button(perm_row, text="以管理员身份重启",
                    command=self.controller.restart_as_admin).pack(side="left", padx=6)
-        ttk.Label(body, text="说明：Windows 的 UIPI 规定，普通权限进程无法向「管理员权限的窗口」"
-                             "发送键盘输入，也收不到发往那里的按键。若你要在管理员权限的程序里"
-                             "（DSH 等）用听写，请以管理员身份运行本工具。",
+        ttk.Label(body, text="普通权限下，向管理员窗口自动粘贴可能受限。此时可手动按 Ctrl+V。",
                   foreground="#888", wraplength=580, justify="left").grid(
             row=8, column=0, columnspan=2, sticky="w", padx=10)
 
@@ -152,6 +155,29 @@ class SettingsWindow:
             row=3, column=1, sticky="w", padx=10, pady=(6, 2))
         ttk.Label(body, textvariable=self.progress_text, foreground="#666",
                   wraplength=560).grid(row=4, column=0, columnspan=2, sticky="w", padx=10)
+        from .asr import qwen_ready, streaming_ready
+        self.use_qwen = tk.BooleanVar(value=bool(cfg.get("qwen_final") and qwen_ready()))
+        ttk.Checkbutton(body, text="用本地 Qwen3-ASR 0.6B 定稿（不影响实时预览）",
+                        variable=self.use_qwen, state="normal" if qwen_ready() else "disabled").grid(
+            row=5, column=0, columnspan=2, sticky="w", padx=10, pady=(14, 6))
+        self._label(body, "千问热词", 6)
+        self.hotwords = tk.StringVar(value=cfg.get("qwen_hotwords", ""))
+        ttk.Entry(body, textvariable=self.hotwords, width=48).grid(row=6, column=1, sticky="w", **PAD)
+        ttk.Label(body, text="用逗号分隔少量专名，如 Rust、GitHub。仅影响千问定稿，不会上传词库。"
+                             if qwen_ready() else "未检测到 models/qwen3-asr 中的本地模型。",
+                  wraplength=565, foreground="#666").grid(row=7, column=0, columnspan=2, sticky="w", padx=10)
+
+        self.numbers = tk.BooleanVar(value=cfg.get("normalize_numbers", False))
+        ttk.Checkbutton(body, text="转换明确的数字与单位（零点六B → 0.6B，百分之三十 → 30%）",
+                        variable=self.numbers).grid(row=8, column=0, columnspan=2, sticky="w", padx=10, pady=8)
+
+        self.stream_preview = tk.BooleanVar(value=cfg.get("stream_preview", False) and streaming_ready())
+        ttk.Checkbutton(body, text="使用 X-ASR 流式预览（480 毫秒分块，关闭后用 SenseVoice）",
+                        variable=self.stream_preview, state="normal" if streaming_ready() else "disabled").grid(
+            row=9, column=0, columnspan=2, sticky="w", padx=10)
+        ttk.Label(body, text="长句在录音时按停顿分段定稿。松键后只需完成剩余部分。"
+                             if streaming_ready() else "未检测到 models/x-asr，使用 SenseVoice 预览。",
+                  foreground="#666").grid(row=10, column=0, columnspan=2, sticky="w", padx=10, pady=4)
 
     # -- 浮窗与词库页 --------------------------------------------------
     def _page_overlay(self, nb, cfg) -> None:
@@ -160,7 +186,7 @@ class SettingsWindow:
         ttk.Checkbutton(body, text="显示屏幕底部听写胶囊", variable=self.var_overlay).grid(
             row=0, column=0, columnspan=2, sticky="w", padx=10)
         self.var_partial = tk.BooleanVar(value=bool(cfg.get("partial_enabled", True)))
-        ttk.Checkbutton(body, text="实时显示已听写内容（约 0.7 秒刷新）",
+        ttk.Checkbutton(body, text="实时显示已听写内容（预览模型可在识别页切换）",
                         variable=self.var_partial).grid(row=1, column=0, columnspan=2, sticky="w", padx=10)
         self.var_paste = tk.BooleanVar(value=bool(cfg.get("paste", True)))
         ttk.Checkbutton(body, text="识别完成后自动粘贴到当前窗口", variable=self.var_paste).grid(
@@ -168,46 +194,63 @@ class SettingsWindow:
         self.var_norm = tk.BooleanVar(value=bool(cfg.get("normalize_cjk_spaces", True)))
         ttk.Checkbutton(body, text="规整中文里多余的空格", variable=self.var_norm).grid(
             row=3, column=0, columnspan=2, sticky="w", padx=10)
-        ttk.Button(body, text="打开词典管理…", command=self._open_dict).grid(
-            row=4, column=1, sticky="w", padx=10, pady=(10, 2))
-        ttk.Label(body, text="词条、专名、自定义读音（如 Luna|lu na）都在这里维护",
-                  foreground="#666", wraplength=560, justify="left").grid(
-            row=5, column=0, columnspan=2, sticky="w", padx=10)
+        self.var_location = tk.StringVar(value=cfg.get("dict_location", "portable"))
+        ttk.Label(body, text="个人词库位置").grid(row=4, column=0, sticky="w", padx=10, pady=(16, 4))
+        for i, (value, label) in enumerate((("portable", "随程序携带"), ("user", "当前 Windows 用户"))):
+            readonly = value == "portable" and paths.dict_path(value).parent != paths.base_dir()
+            ttk.Radiobutton(body, text=label, variable=self.var_location, value=value,
+                            state="disabled" if readonly else "normal").grid(
+                row=5+2*i, column=0, columnspan=2, sticky="w", padx=10)
+            ttk.Label(body, text=str(paths.dict_path(value)), foreground="#666", wraplength=545).grid(
+                row=6+2*i, column=0, columnspan=2, sticky="w", padx=32, pady=(0, 6))
+        ttk.Label(body, text="点击应用切换。有不同词条时可选择一次性双向合并，之后仍各自保存。",
+                  wraplength=560).grid(row=9, column=0, columnspan=2, sticky="w", padx=10)
+        ttk.Button(body, text="管理当前词库…", command=self._open_dict).grid(row=10, column=0, sticky="w", **PAD)
+
+        self.homophones = tk.BooleanVar(value=cfg.get("homophones", False))
+        ttk.Checkbutton(body, text="普通中文词也按同音替换（可能误改常用词）", variable=self.homophones).grid(
+            row=11, column=0, columnspan=2, sticky="w", padx=10, pady=6)
 
     # -- AI 整理页 ------------------------------------------------------
     def _page_ai(self, nb, cfg) -> None:
         body = self._tab(nb, "AI 整理")
-        ttk.Label(body, text="默认关闭。开启后会把识别文本发给你配置的大模型做整理\n"
-                             "（去语气词、补标点、按词库修正专名）。失败会自动回退原文。",
-                  justify="left", foreground="#444").grid(
-            row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 6))
-        ttk.Label(body, text="⚠ 隐私提示：开启后你的听写文本会通过 HTTPS 发送给所选模型服务商"
-                             "（OpenCode / DeepSeek），请自行评估敏感内容；关闭开关即完全不出网。",
-                  justify="left", foreground="#b45309", wraplength=600).grid(
-            row=1, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 10))
+        ttk.Label(body, text="普通听写始终直接上屏。右键托盘 → 整理上一段 → 生成预览，才会调用模型。\n"
+                             "只分段会逐字校验。提取要点会改写，请核对后再复制。",
+                  justify="left").grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=4)
+        ttk.Label(body, text="在线服务会收到本段文字。本地模式只连接本机，不会自动转发到在线服务。",
+                  foreground="#995200", wraplength=590).grid(row=1, column=0, columnspan=2, sticky="w", padx=10)
         self.var_llm = tk.BooleanVar(value=bool(cfg.get("llm_enabled", False)))
-        ttk.Checkbutton(body, text="启用 AI 整理（识别文本会发往下面的接口）",
+        ttk.Checkbutton(body, text="启用手动整理",
                         variable=self.var_llm).grid(row=2, column=0, columnspan=2,
                                                     sticky="w", padx=10)
         self._label(body, "服务商", 3)
         self.var_llm_provider = tk.StringVar(value=cfg.get("llm_provider") or "auto")
         ttk.Combobox(body, textvariable=self.var_llm_provider, width=22, state="readonly",
-                     values=["auto", "opencode-go", "deepseek"]).grid(
+                     values=["local", "deepseek", "opencode-go", "auto"]).grid(
             row=3, column=1, sticky="w", **PAD)
         self._label(body, "模型", 4)
         self.var_llm_model = tk.StringVar(value=cfg.get("llm_model") or "")
-        ttk.Entry(body, textvariable=self.var_llm_model, width=28).grid(
-            row=4, column=1, sticky="w", **PAD)
-        ttk.Label(body, text="留空 = 服务商默认（opencode-go: deepseek-v4.1-flash / deepseek: deepseek-v4-flash）",
-                  foreground="#888", wraplength=580, justify="left").grid(
-            row=5, column=0, columnspan=2, sticky="w", padx=10)
+        self.local_model = tk.StringVar(value=cfg.get("llm_local_model", ""))
+        model = ttk.Entry(body, width=34)
+        model.grid(row=4, column=1, sticky="w", **PAD)
+        self.local_url = tk.StringVar(value=cfg.get("llm_local_url") or "http://127.0.0.1:1234/v1")
+        self._label(body, "本机接口", 5)
+        url = ttk.Entry(body, textvariable=self.local_url, width=42)
+        url.grid(row=5, column=1, sticky="w", **PAD)
+
+        def show_provider(*_):
+            local = self.var_llm_provider.get() == "local"
+            model.configure(textvariable=self.local_model if local else self.var_llm_model)
+            url.configure(state="normal" if local else "disabled")
+
+        self.var_llm_provider.trace_add("write", show_provider)
+        show_provider()
         self._label(body, "超时（秒）", 6)
         self.var_llm_timeout = tk.IntVar(value=int(cfg.get("llm_timeout", 8)))
         ttk.Spinbox(body, from_=3, to=30, textvariable=self.var_llm_timeout, width=6).grid(
             row=6, column=1, sticky="w", **PAD)
 
-        ttk.Label(body, text="自定义整理要求（可选，例如：保留我的口头禅“然后”、数字写成阿拉伯数字、"
-                             "每句不超过 40 字）",
+        ttk.Label(body, text="提取要点的附加要求（可选）。在线模型留空用默认值，本地模型需填写服务中的名称。",
                   foreground="#444", wraplength=600, justify="left").grid(
             row=7, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 2))
         self.txt_custom = tk.Text(body, height=3, wrap="word", relief="solid", bd=1,
@@ -218,7 +261,7 @@ class SettingsWindow:
 
         row = tk.Frame(body, bg="#f5f6f8")
         row.grid(row=9, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 2))
-        ttk.Button(row, text="检测可用性", command=self._test_llm).pack(side="left")
+        ttk.Button(row, text="检查配置", command=self._test_llm).pack(side="left")
         ttk.Button(row, text="刷新提示词预览", command=self._refresh_prompt_preview).pack(
             side="left", padx=6)
         self.var_llm_status = tk.StringVar(value="")
@@ -226,9 +269,9 @@ class SettingsWindow:
                  wraplength=600, justify="left").grid(row=10, column=0, columnspan=2,
                                                       sticky="w", padx=10)
 
-        ttk.Label(body, text="实际发送的提示词（预览，只读）", foreground="#444").grid(
+        ttk.Label(body, text="提取要点的提示词示例", foreground="#444").grid(
             row=11, column=0, columnspan=2, sticky="w", padx=10, pady=(8, 2))
-        self.txt_prompt = tk.Text(body, height=8, wrap="word", relief="solid", bd=1,
+        self.txt_prompt = tk.Text(body, height=5, wrap="word", relief="solid", bd=1,
                                   font=("Consolas", 9), bg="#fbfbfc")
         self.txt_prompt.grid(row=12, column=0, columnspan=2, sticky="nsew", padx=10)
         body.rowconfigure(12, weight=1)
@@ -247,7 +290,7 @@ class SettingsWindow:
                 llm_style=str(cfg.get("llm_style") or ""),
                 llm_prompt_custom=self.txt_custom.get("1.0", "end").strip(),
             )
-            editor = PostEditor(cfg, glossary="Luna、DSH")
+            editor = PostEditor(dict(cfg, llm_task="points", llm_local_url=self.local_url.get(), llm_local_model=self.local_model.get()))
             system_prompt, user_prompt = editor.preview_prompts()
             text = ("【系统提示】\n" + system_prompt
                     + "\n\n【用户提示（示例）】\n" + user_prompt)
@@ -259,23 +302,24 @@ class SettingsWindow:
         self.txt_prompt.configure(state="disabled")
 
     def _test_llm(self) -> None:
-        def work() -> None:
-            try:
-                from .llm import PostEditor
+        from .llm import PostEditor
+        try:
+            ed = PostEditor(dict(self.controller.cfg, **self._ai_config()))
+            status = "参数已配置，未发请求" if ed.available() else "检查开关、模型名称或 API Key"
+            self.var_llm_status.set(f"{status} · {ed.provider} / {ed.model}")
+        except ValueError as exc:
+            self.var_llm_status.set(str(exc))
 
-                cfg = dict(self.controller.cfg)
-                cfg.update(llm_provider="" if self.var_llm_provider.get() == "auto"
-                           else self.var_llm_provider.get(),
-                           llm_model=self.var_llm_model.get().strip())
-                ed = PostEditor(cfg, glossary="")
-                ok = ed.available()
-                self.var_llm_status.set(
-                    f"可用：{ok}｜服务商：{ed.provider}｜模型：{ed.model}｜endpoint：{ed.endpoint}")
-            except Exception as exc:  # noqa: BLE001
-                self.var_llm_status.set(f"检测失败：{exc}")
-
-        self.var_llm_status.set("检测中…")
-        threading.Thread(target=work, daemon=True).start()
+    def _ai_config(self):
+        return dict(
+            llm_enabled=self.var_llm.get(),
+            llm_provider="" if self.var_llm_provider.get() == "auto" else self.var_llm_provider.get(),
+            llm_model=self.var_llm_model.get().strip(),
+            llm_local_url=self.local_url.get().strip(),
+            llm_local_model=self.local_model.get().strip(),
+            llm_timeout=int(self.var_llm_timeout.get()),
+            llm_prompt_custom=self.txt_custom.get("1.0", "end").strip(),
+        )
 
     # -- 调试与语料页 --------------------------------------------------
     def _page_debug(self, nb, cfg) -> None:
@@ -358,7 +402,40 @@ class SettingsWindow:
         self.controller.open_dict()
 
     # -- 保存 ----------------------------------------------------------
-    def _save(self) -> None:
+    def _save(self, close: bool = True) -> None:
+        try:
+            if not self._apply():
+                return
+        except (ValueError, OSError, tk.TclError) as exc:
+            messagebox.showerror("保存失败", str(exc), parent=self.win)
+            return
+        if close:
+            self._close()
+        else:
+            self.apply_status.set("已应用")
+            self.win.after(1800, lambda: self.apply_status.set(""))
+
+    def _confirm_merge(self, target: Path):
+        plan = DictionaryMerge(self.controller.lexicon_path, target)
+        current_count, target_count = map(len, plan.additions)
+        if not (current_count or target_count):
+            if plan.conflicts:
+                messagebox.showinfo("切换词库", f"有 {plan.conflicts} 组冲突规则，各自保留。", parent=self.win)
+            return None
+        answer = messagebox.askyesnocancel(
+            "切换个人词库",
+            f"是否将两份词库合并一次？\n\n"
+            f"当前词库将新增 {current_count} 条\n{self.controller.lexicon_path}\n\n"
+            f"目标词库将新增 {target_count} 条\n{target}\n\n"
+            f"跳过 {plan.conflicts} 组冲突，各自保留原规则。\n"
+            "是：双方补齐缺少的词条，便携词库会随目录一起带走。\n"
+            "否：只切换，不复制词条。\n取消：不应用本次设置。",
+            default=messagebox.NO, parent=self.win)
+        if answer is None:
+            return False
+        return plan if answer else None
+
+    def _apply(self) -> bool:
         lang_label = self.var_lang.get()
         lang = next((v for n, v in LANGUAGES if lang_label.startswith(n)), "auto")
         device = None
@@ -381,31 +458,47 @@ class SettingsWindow:
             debug_capture=bool(self.var_debug.get()),
             debug_keep=int(self.var_keep.get()),
             log_transcript=bool(self.var_logtext.get()),
-            llm_enabled=bool(self.var_llm.get()),
-            llm_provider="" if self.var_llm_provider.get() == "auto" else self.var_llm_provider.get(),
-            llm_model=self.var_llm_model.get().strip(),
-            llm_timeout=int(self.var_llm_timeout.get()),
-            llm_prompt_custom=self.txt_custom.get("1.0", "end").strip(),
+            stream_preview=self.stream_preview.get(),
+            normalize_numbers=self.numbers.get(),
+            qwen_final=self.use_qwen.get(),
+            qwen_hotwords=",".join(t.strip() for t in self.hotwords.get().replace("，", ",").replace("、", ",").split(",") if t.strip()),
+            dict_location=self.var_location.get(),
+            homophones=self.homophones.get(),
+            **self._ai_config(),
         )
-        try:
-            self.controller.apply_settings(new_cfg)
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("保存失败", str(exc), parent=self.win)
-            return
-        self._close()
+        if len(new_cfg["qwen_hotwords"].encode("utf-8")) > 256:
+            raise ValueError("热词过多，请精选少量词条（合计不超过 256 字节）。")
+        if new_cfg["llm_enabled"] and new_cfg["llm_provider"] == "local":
+            from .llm import PostEditor
+            if not PostEditor(new_cfg).available():
+                raise ValueError("请填写本地模型名称。")
+        target = paths.dict_path(new_cfg["dict_location"])
+        plan = None
+        if target != self.controller.lexicon_path:
+            plan = self._confirm_merge(target)
+            if plan is False:
+                return False
+        self.controller.apply_settings(new_cfg, merge=plan)
+        return True
 
     # -- 热键录制 / 自检（轮询方式，不依赖钩子）-------------------------
     def _record_hotkey(self) -> None:
         from . import hotkeys
+        if self.controller.capturing_key or self.controller.state != "idle":
+            return
+        self.controller.capturing_key = True
 
         self.var_hotkey_status.set("请按下要用的键（组合键请一起按住，最长 4 秒）…")
 
         def work() -> None:
             name = hotkeys.capture(4.0)
             def apply() -> None:
+                self.controller.capturing_key = False
+                if not self.win:
+                    return
                 if name:
                     self.var_hotkey.set(name)
-                    self.var_hotkey_status.set(f"已录制：{name}（保存后生效）")
+                    self.var_hotkey_status.set(f"已录制：{name}（应用后生效）")
                 else:
                     self.var_hotkey_status.set("没录到按键，请再试一次")
             self.root.after(0, apply)
@@ -414,12 +507,18 @@ class SettingsWindow:
 
     def _hotkey_selftest(self) -> None:
         from . import hotkeys
+        if self.controller.capturing_key or self.controller.state != "idle":
+            return
+        self.controller.capturing_key = True
 
         self.var_hotkey_status.set("自检中：随便按几个键（3 秒）…")
 
         def work() -> None:
             seen = hotkeys.introspect(3.0)
             def apply() -> None:
+                self.controller.capturing_key = False
+                if not self.win:
+                    return
                 if seen:
                     self.var_hotkey_status.set("收到按键：" + "、".join(seen) + "（轮询热键可正常工作）")
                 else:
@@ -493,11 +592,12 @@ PRIVACY_TEXT = """cetoura 的隐私行为（默认配置）
 【录音】
 · 录音只存在于内存里，识别完立即丢弃。
 · 默认不写任何音频文件；只有你在「调试与语料」页手动开启后会存到程序目录的 debug-sessions\\ 下。
-· 不经过任何服务器，识别在本机 CPU 上完成（sherpa-onnx + SenseVoice 模型）。
+· 语音识别在本机 CPU 上完成，不上传音频。
 
 【识别结果】
+· 最近一次成功听写的文字保留在内存中，供手动整理，退出时释放。
 · 默认只在日志里记录时长、字数，不记录文本内容（可在本页打开"日志记录识别文本"）。
-· 粘贴时会把文本写进剪贴板，约 0.3 秒后恢复你原来的剪贴板内容。
+· 粘贴时会把文本写进剪贴板，默认保留本次听写，方便手动粘贴。
 · 开启「调试与语料」后，文本才会和录音一起存到 debug-sessions\\。
 
 【落盘清单（默认）】
@@ -507,11 +607,12 @@ PRIVACY_TEXT = """cetoura 的隐私行为（默认配置）
 
 【网络】
 · 默认零网络请求：不遥测、不上传、不需要账号。
-· 只有你想换机器时点「下载模型」才会访问 HuggingFace / hf-mirror。
-· 「AI 整理」默认关闭：开启后识别文本会发往你配置的大模型接口
-  （key 复用 DSH 已注册的，不额外保存明文）。关闭后完全不出网。
+· 下载模型时会访问 Hugging Face 或 hf-mirror。
+· 手动整理默认关闭。点击生成预览后，文字会发送给选择的服务。
+  本机模式只连接本机地址。在线模式可从环境变量、.env 或 DSH 读取凭据。
+· 诊断报告仅在本机生成，含设备名和本地路径，分享前请检查。
 
 【清理】
 · 关掉调试开关后，已存的历史不会自动删除；请点「立即清空全部归档」。
-· 直接删除整个程序文件夹即可完全清除（不写注册表、不写用户目录）。
+· 删除程序不会删除 %APPDATA%\\jksword\\cetoura 下的用户词库。
 """

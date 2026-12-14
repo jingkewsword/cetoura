@@ -1,14 +1,16 @@
 <#
-打包脚本：生成图标，打出【目录版】程序（dist\cetoura\cetoura.exe）。
+打包脚本：使用仓库图标，打出【目录版】程序（dist\cetoura\cetoura.exe）。
 
 刻意不用 --onefile：单文件版启动时要把自身解包到 %TEMP%\_MEIxxxx，
 在临时目录被策略/安全软件限制、或 TEMP 被会话替换的机器上会直接报
 "Could not create temporary directory!"。目录版不需要解包、不写 TEMP，稳定得多。
 
-如果旧版本正在运行导致 dist\cetoura 被占用，会自动改输出到
-dist\cetoura-<时分>，避免整个构建失败。
+总是新建输出目录，避免清除上次便携包里的个人数据。
+可选 -ModelRoot 指向备好的本机模型目录，仅用于个人离线测试。
 #>
 
+param([string]$ModelRoot, [string]$Name = "cetoura", [switch]$Trial)
+if ($Name -notmatch '^[A-Za-z0-9_-]+$') { throw "Invalid name" }
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -20,19 +22,10 @@ if (-not (Test-Path $python)) {
     exit 1
 }
 
-Write-Host "[1/3] 生成图标..."
-& $python -c "from app.icon import write_ico; from pathlib import Path; write_ico(Path('assets/icon.ico')); print('icon ok')"
-
-$appName = "cetoura"
-$target = Join-Path $PSScriptRoot "dist\$appName"
-if (Test-Path $target) {
-    try {
-        Remove-Item $target -Recurse -Force -ErrorAction Stop
-    }
-    catch {
-        $appName = "cetoura-" + (Get-Date -Format "HHmm")
-        Write-Host "[!] dist\cetoura 正被占用（旧版本还在运行？），本次输出到 dist\$appName" -ForegroundColor Yellow
-    }
+Write-Host "[1/3] 准备便携目录..."
+$appName = $Name
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "dist\$appName")) {
+    $appName += "-" + (Get-Date -Format "yyyyMMdd-HHmmss-fff")
 }
 
 Write-Host "[2/3] PyInstaller 打包（目录版）..."
@@ -44,8 +37,10 @@ $iconPath = Join-Path $PSScriptRoot "assets\icon.ico"
     --collect-all sherpa_onnx `
     --collect-all sounddevice `
     --collect-all pystray `
-    --add-data "LICENSE;." `
-    --add-data "THIRD_PARTY.md;." `
+    --collect-all pypinyin `
+    --copy-metadata pystray `
+    --add-data "$PSScriptRoot\LICENSE;." `
+    --add-data "$PSScriptRoot\THIRD_PARTY.md;." `
     --hidden-import pystray._win32 `
     --hidden-import pyperclip `
     --workpath "build" --specpath "build" --distpath "dist" `
@@ -59,8 +54,53 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "[3/3] 整理产物..."
 $out = Join-Path $PSScriptRoot "dist\$appName"
-Remove-Item (Join-Path $out "logs") -Recurse -Force -ErrorAction SilentlyContinue
-Copy-Item (Join-Path $PSScriptRoot "dict.txt") (Join-Path $out "dict.txt") -Force
+# 不分发 dict.txt，防止解压升级时覆盖便携词库。首次启动按所选位置创建。
+if ($ModelRoot) {
+    $models = Join-Path $out "models"
+    New-Item -ItemType Directory -Path $models | Out-Null
+    foreach ($file in @("model.int8.onnx", "tokens.txt", "silero_vad.onnx")) {
+        Copy-Item -LiteralPath (Join-Path $ModelRoot $file) -Destination $models
+    }
+    $preview = Join-Path $ModelRoot "x-asr"
+    if (Test-Path -LiteralPath $preview) {
+        $to = Join-Path $models "x-asr"
+        New-Item -ItemType Directory -Path $to | Out-Null
+        foreach ($file in @("encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt")) {
+            Copy-Item -LiteralPath (Join-Path $preview $file) -Destination $to
+        }
+    }
+    $qwen = Join-Path $ModelRoot "qwen3-asr"
+    if (Test-Path -LiteralPath $qwen) {
+        $to = Join-Path $models "qwen3-asr"
+        New-Item -ItemType Directory -Path (Join-Path $to "tokenizer") -Force | Out-Null
+        foreach ($file in @("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+                            "tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json")) {
+            Copy-Item -LiteralPath (Join-Path $qwen $file) -Destination (Join-Path $to $file)
+        }
+    }
+}
+if ($Trial) {
+    $cfg = [ordered]@{
+        hotkey = 'right alt'
+        mode = 'hybrid'
+        num_threads = 4
+        qwen_final = Test-Path -LiteralPath (Join-Path $out 'models\qwen3-asr\decoder.int8.onnx')
+        stream_preview = Test-Path -LiteralPath (Join-Path $out 'models\x-asr\decoder.onnx')
+        qwen_hotwords = ''
+        normalize_numbers = $false
+        dict_location = 'portable'
+        llm_enabled = $false
+        llm_provider = 'deepseek'
+        debug_capture = $false
+        log_transcript = $false
+    }
+    $cfg | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'config.json') -Encoding utf8NoBOM
+}
 Copy-Item (Join-Path $PSScriptRoot "使用说明.txt") (Join-Path $out "使用说明.txt") -Force
+$privateFiles = Get-ChildItem -LiteralPath $out -Recurse -Force | Where-Object {
+    $_.Name -in @('dict.txt', 'dict.example.txt', 'debug-sessions', 'logs', 'manifest.jsonl') -or
+    $_.Name -like '.env*' -or $_.Name -like 'diag-*.txt' -or $_.Name -like '*.wav'
+}
+if ($privateFiles) { throw "打包目录含词库、凭据或运行数据，请检查构建输入。" }
 Get-Item (Join-Path $out "$appName.exe") | Select-Object Name, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }
 Write-Host "完成：dist\$appName\$appName.exe（整个文件夹一起拷走即可用）" -ForegroundColor Green

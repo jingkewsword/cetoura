@@ -1,14 +1,37 @@
 # -*- coding: utf-8 -*-
-"""sherpa-onnx 推理封装（SenseVoiceSmall）。"""
+"""快速预览和离线分段定稿。"""
 
 from __future__ import annotations
 
+import logging
 import threading
 from pathlib import Path
 
 import numpy as np
 
+from . import paths
+from .segments import chunks
+from .postprocess import has_content
+
 SAMPLE_RATE = 16000
+
+
+STREAM_FILES = ("tokens.txt", "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx")
+
+
+def streaming_ready() -> bool:
+    directory = paths.models_dir() / "x-asr"
+    return all((directory / name).is_file() for name in STREAM_FILES)
+
+
+def qwen_dir() -> Path:
+    return paths.models_dir() / "qwen3-asr"
+
+
+def qwen_ready() -> bool:
+    return all((qwen_dir() / name).is_file() for name in (
+        "conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+        "tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json"))
 
 
 class ModelMissing(RuntimeError):
@@ -19,23 +42,28 @@ class AsrEngine:
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self._rec = None
-        self._vad = None
+        self._final = None
+        self._online = None
         self._lock = threading.Lock()
+        self._preview_lock = threading.Lock()
+        self._ready = False
 
     # -- 生命周期 ------------------------------------------------------
     @property
     def loaded(self) -> bool:
-        return self._rec is not None
+        return self._ready
 
     def close(self) -> None:
-        with self._lock:
+        with self._lock, self._preview_lock:
+            self._ready = False
             self._rec = None
-            self._vad = None
+            self._final = None
+            self._online = None
 
     def load(self) -> None:
         import sherpa_onnx
 
-        if self._rec is not None:
+        if self.loaded:
             return
         model_dir = Path(self.cfg["model_dir"])
         model = model_dir / self.cfg.get("model_file", "model.int8.onnx")
@@ -51,6 +79,8 @@ class AsrEngine:
             debug=False,
         )
         with self._lock:
+            if self.loaded:
+                return
             if engine == "paraformer":
                 self._rec = sherpa_onnx.OfflineRecognizer.from_paraformer(
                     paraformer=str(model), tokens=str(tokens), **common
@@ -63,69 +93,88 @@ class AsrEngine:
                     use_itn=bool(self.cfg.get("use_itn", True)),
                     **common,
                 )
-            self._vad = None
+            self._online = None
+            if self.cfg.get("qwen_final"):
+                try:
+                    if not qwen_ready():
+                        raise ModelMissing("缺少 Qwen3-ASR 文件")
+                    d = qwen_dir()
+                    self._final = sherpa_onnx.OfflineRecognizer.from_qwen3_asr(
+                        conv_frontend=str(d / "conv_frontend.onnx"),
+                        encoder=str(d / "encoder.int8.onnx"),
+                        decoder=str(d / "decoder.int8.onnx"),
+                        tokenizer=str(d / "tokenizer"),
+                        hotwords=self.cfg.get("qwen_hotwords", ""),
+                        max_total_len=1024, max_new_tokens=384, **common,
+                    )
+                except Exception:
+                    logging.getLogger("cetoura").exception("Qwen3-ASR 加载失败，继续使用本地快速模型")
+                    self._final = None
+
+            if self.cfg.get("stream_preview") and self.cfg.get("partial_enabled", True):
+                try:
+                    if not streaming_ready():
+                        raise ModelMissing("缺少 X-ASR 文件")
+                    folder = paths.models_dir() / "x-asr"
+                    tokens, encoder, decoder, joiner = (str(folder / name) for name in STREAM_FILES)
+                    self._online = sherpa_onnx.OnlineRecognizer.from_transducer(
+                        tokens=tokens, encoder=encoder, decoder=decoder, joiner=joiner,
+                        num_threads=min(2, common["num_threads"]), provider="cpu",
+                    )
+                except Exception:
+                    logging.getLogger("cetoura").exception("流式预览不可用，改用快速模型")
+            self._ready = True
+
+    @property
+    def streaming(self):
+        return self._online is not None
+
+    def new_preview(self):
+        """每次按下都创建新流。释放时不追加静音，最终结果由离线模型独立生成。"""
+        model = self._online
+        if model is None:
+            return None
+        stream = model.create_stream()
+
+        def accept(frame):
+            with self._preview_lock:
+                stream.accept_waveform(SAMPLE_RATE, frame)
+                text = None
+                while model.is_ready(stream):
+                    model.decode_stream(stream)
+                    text = model.get_result(stream)
+                return text
+
+        return accept
 
     # -- 推理 ----------------------------------------------------------
-    def _ensure_vad(self):
-        import sherpa_onnx
-
-        if self._vad is not None:
-            return self._vad
-        path = Path(self.cfg.get("vad_model") or "")
-        if not path.exists():
-            self._vad = False
-            return False
-        config = sherpa_onnx.VadModelConfig()
-        config.silero_vad.model = str(path)
-        config.silero_vad.threshold = 0.5
-        config.silero_vad.min_silence_duration = 0.5
-        config.silero_vad.min_speech_duration = 0.25
-        config.silero_vad.max_speech_duration = float(self.cfg.get("segment_seconds", 30))
-        config.silero_vad.window_size = 512
-        config.sample_rate = SAMPLE_RATE
-        config.num_threads = 1
-        config.provider = "cpu"
-        self._vad = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=120)
-        return self._vad
-
-    def _decode_once(self, samples: np.ndarray) -> str:
-        stream = self._rec.create_stream()
+    def _decode_once(self, samples: np.ndarray, partial: bool = False) -> str:
+        recognizer = self._rec if partial or self._final is None else self._final
+        stream = recognizer.create_stream()
         stream.accept_waveform(SAMPLE_RATE, samples)
-        self._rec.decode_stream(stream)
+        recognizer.decode_stream(stream)
         return (stream.result.text or "").strip()
 
-    def decode(self, samples: np.ndarray) -> str:
-        """整段识别；超过 segment_seconds 时用 VAD 切段。"""
-        if samples.size == 0:
+    def decode_segment(self, samples: np.ndarray) -> str:
+        """定稿为空或模型异常时，只用快速模型重试同一段，不取预览尾窗。"""
+        if not samples.size or np.max(np.abs(samples)) < 1e-5:
             return ""
+        if not self.loaded:
+            self.load()
         with self._lock:
-            rec = self._rec
-        if rec is None:
-            raise RuntimeError("模型未加载")
-        seg = float(self.cfg.get("segment_seconds", 30)) * SAMPLE_RATE
-        if samples.size <= seg:
-            with self._lock:
-                return self._decode_once(samples)
-        with self._lock:
-            vad = self._ensure_vad()
-            if not vad:
-                texts = []
-                for start in range(0, samples.size, int(seg)):
-                    texts.append(self._decode_once(samples[start:start + int(seg)]))
-                return " ".join(t for t in texts if t)
-            vad.reset()
-            texts = []
-            step = 512
-            for start in range(0, samples.size - step + 1, step):
-                vad.accept_waveform(samples[start:start + step])
-                while not vad.empty():
-                    texts.append(self._decode_once(np.asarray(vad.front.samples, dtype=np.float32)))
-                    vad.pop()
-            vad.flush()
-            while not vad.empty():
-                texts.append(self._decode_once(np.asarray(vad.front.samples, dtype=np.float32)))
-                vad.pop()
-            return " ".join(t for t in texts if t)
+            if self._final is not None:
+                try:
+                    text = self._decode_once(samples)
+                    if has_content(text):
+                        return text
+                except Exception:
+                    logging.getLogger("cetoura").exception("本段千问定稿失败，改用快速模型")
+            text = self._decode_once(samples, partial=True)
+            return text if has_content(text) else ""
+
+    def decode(self, samples: np.ndarray) -> str:
+        """文件输入与麦克风共用同一个切点规则，含末尾不足一帧的采样。"""
+        return " ".join(filter(None, (self.decode_segment(block) for block in chunks(samples))))
 
     def decode_partial(self, samples: np.ndarray) -> str:
         """准实时：只解最近 partial_window 秒，控制 CPU 开销。"""
@@ -134,4 +183,4 @@ class AsrEngine:
         window = float(self.cfg.get("partial_window", 12.0)) * SAMPLE_RATE
         chunk = samples[-int(window):] if samples.size > window else samples
         with self._lock:
-            return self._decode_once(chunk)
+            return self._decode_once(chunk, partial=True)

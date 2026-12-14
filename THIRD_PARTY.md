@@ -28,6 +28,8 @@
 | --- | --- | --- |
 | SenseVoiceSmall（INT8） | [FunAudioLLM/SenseVoice](https://github.com/FunAudioLLM/SenseVoice) | 本仓库**不包含**模型文件，首次运行由用户自行下载；许可证以模型仓库为准 |
 | Silero VAD | [snakers4/silero-vad](https://github.com/snakers4/silero-vad) | 同上，不随仓库分发 |
+| [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | [sherpa-onnx INT8](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) | 本机试用包可选定稿，权重不进仓库 |
+| [X-ASR](https://github.com/Gilgamesh-J/X-ASR) | [sherpa-onnx 480 ms INT8](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | 本机试用包可选流式预览，权重不进仓库 |
 
 ## 需要注意的两项
 

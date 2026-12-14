@@ -19,13 +19,17 @@ class Recorder:
         self.recording = False
         self.started_at = 0.0
         self._lock = threading.Lock()
+        self._on_frame = None
 
     def _callback(self, indata, _frames, _time, _status):  # noqa: ANN001
         with self._lock:
             if self.recording:
-                self.frames.append(indata[:, 0].copy())
+                frame = indata[:, 0].copy()
+                self.frames.append(frame)
+                if self._on_frame is not None:
+                    self._on_frame(frame)
 
-    def start(self) -> None:
+    def start(self, on_frame=None) -> None:
         import sounddevice as sd
 
         if self.recording:
@@ -36,38 +40,59 @@ class Recorder:
             samplerate=SAMPLE_RATE,
             channels=1,
             dtype="float32",
-            blocksize=1024,
+            blocksize=512,
             device=self.cfg.get("device"),
             callback=self._callback,
         )
-        self.stream.start()
-        self.started_at = time.time()
-        self.recording = True
+        with self._lock:
+            self._on_frame = on_frame
+            self.started_at = time.monotonic()
+            self.recording = True
+        try:
+            self.stream.start()
+        except Exception:
+            self.recording = False
+            self._on_frame = None
+            self.stream.close()
+            self.stream = None
+            raise
 
     def stop(self) -> np.ndarray:
         if not self.recording:
             return np.zeros(0, dtype=np.float32)
-        self.recording = False
+        # 先让设备交付正在处理的块。没有额外的松键后录音计时器。
+        stream, self.stream = self.stream, None
         try:
-            if self.stream is not None:
-                self.stream.stop()
-                self.stream.close()
+            if stream is not None:
+                try:
+                    stream.stop()
+                finally:
+                    stream.close()
         except Exception:
-            pass
-        self.stream = None
+            import logging
+            logging.getLogger("cetoura").exception("关闭录音设备失败，保留已收到的音频")
         with self._lock:
+            self.recording = False
+            self._on_frame = None
             frames, self.frames = self.frames, []
         if not frames:
             return np.zeros(0, dtype=np.float32)
         return np.concatenate(frames)
 
-    def snapshot(self) -> np.ndarray:
+    def snapshot(self, limit: int) -> np.ndarray:
+        """只复制实时音量或预览所需的尾部，完整录音留待停止时拼接。"""
         with self._lock:
-            frames = list(self.frames)
-        return np.concatenate(frames) if frames else np.zeros(0, dtype=np.float32)
+            frames = []
+            size = 0
+            for frame in reversed(self.frames):
+                frames.append(frame)
+                size += frame.size
+                if size >= limit:
+                    break
+        return np.concatenate(frames[::-1])[-limit:] if frames else np.zeros(0, dtype=np.float32)
 
     def seconds(self) -> float:
-        return time.time() - self.started_at if self.recording else 0.0
+        return time.monotonic() - self.started_at if self.recording else 0.0
 
     @staticmethod
     def rms(samples: np.ndarray) -> float:
