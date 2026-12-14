@@ -473,6 +473,7 @@ class Controller:
             lines.append(f"热键：{self.cfg.get('hotkey')} ({self.cfg.get('mode')})"
                          f" → {getattr(self, 'hotkey_status', '?')}")
             lines.append(f"模型：{self.cfg.get('model_dir')}")
+            lines.append(f"定稿：{self.engine.final_status}")
             lines.append(f"浮窗：{type(self.overlay).__name__} 可见={getattr(self.overlay, 'is_visible', lambda: '?')()}")
             try:
                 import sounddevice as sd
@@ -586,6 +587,7 @@ class Controller:
         reload_model = any(self.cfg.get(k) != new_cfg.get(k) for k in
                            ("model_dir", "language", "num_threads", "vad_model", "engine",
                             "qwen_final", "qwen_hotwords", "stream_preview", "partial_enabled"))
+        switch_backend = self.cfg.get("final_backend") != new_cfg.get("final_backend")
         cfg_mod.save(new_cfg)
         if target != self.lexicon_path and self.words_win:
             self.words_win._close()
@@ -604,6 +606,8 @@ class Controller:
             self.tray.update_menu()
         if reload_model:
             self.reload_model()
+        elif switch_backend:
+            self.engine.switch_backend()
         log.info("设置已保存")
 
     def reload_dict(self) -> None:
@@ -613,7 +617,7 @@ class Controller:
     def _safe_load(self) -> None:
         try:
             self.engine.load()
-            if self.cfg.get("qwen_final") and self.engine._final is None:
+            if self.cfg.get("qwen_final") and self.engine._final is None and self.engine.gpu is None:
                 self.post("notice", "千问模型加载失败，暂用快速模型")
             if self.cfg.get("partial_enabled") and self.cfg.get("stream_preview") and not self.engine.streaming:
                 self.post("notice", "流式预览加载失败，暂用快速模型")
@@ -679,6 +683,7 @@ class Controller:
 
     # -- 退出 ----------------------------------------------------------
     def quit(self) -> None:
+        self.engine.stop_gpu()
         if self._live:
             self.recorder.stop()
             self._live.cancel()
@@ -770,12 +775,17 @@ def main(argv: list[str] | None = None) -> int:
         cfg = cfg_mod.load()
         engine = AsrEngine(cfg)
         engine.load()
-        samples = read_wav(args.wav)
-        t0 = time.time()
-        raw = engine.decode(samples)
-        cost = time.time() - t0
-        log.info("离线验证完成，千问定稿=%s，流式预览已加载=%s，耗时 %.2fs，%d 字",
-                 engine._final is not None, engine.streaming, cost, len(raw))
+        try:
+            if engine.gpu:
+                engine.gpu.started.wait(95)
+            samples = read_wav(args.wav)
+            t0 = time.perf_counter()
+            raw = engine.decode(samples)
+            cost = time.perf_counter() - t0
+            log.info("离线验证完成，末段引擎=%s，流式预览已加载=%s，耗时 %.2fs，%d 字",
+                     engine.last_backend, engine.streaming, cost, len(raw))
+        finally:
+            engine.close()
         rules = postprocess.load_lexicon(paths.dict_path(cfg["dict_location"]))
         print(f"[{samples.size / audio.SAMPLE_RATE:.1f}s 音频 / {cost:.2f}s]")
         print("原始：", raw)

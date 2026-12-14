@@ -72,7 +72,7 @@ class AboutWindow(tk.Toplevel):
         ).pack(anchor="w")
         ttk.Label(
             body,
-            text="本地快捷键听写 · 识别在本机 CPU 完成，不上传音频",
+            text="本地快捷键听写 · 在本机识别，不上传音频",
             foreground="#555",
         ).pack(anchor="w", pady=(2, 12))
         ttk.Label(

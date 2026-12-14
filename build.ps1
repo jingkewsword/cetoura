@@ -9,12 +9,15 @@
 可选 -ModelRoot 指向备好的本机模型目录，仅用于个人离线测试。
 #>
 
-param([string]$ModelRoot, [string]$Name = "cetoura", [switch]$Trial)
+param([string]$ModelRoot, [string]$Name = "cetoura", [switch]$Trial,
+      [string]$BuildPython, [string]$CudaPython)
 if ($Name -notmatch '^[A-Za-z0-9_-]+$') { throw "Invalid name" }
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
 $python = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+if ($BuildPython) { $python = $BuildPython }
+if ($CudaPython -and -not $Trial) { throw "CUDA is an optional trial component. Use -Trial." }
 if (-not (Test-Path $python)) {
     Write-Host "[!] 找不到 .venv，先执行：" -ForegroundColor Red
     Write-Host "    uv venv .venv --python 3.13"
@@ -79,12 +82,17 @@ if ($ModelRoot) {
         }
     }
 }
+if ($CudaPython) {
+    & $CudaPython -I -B -u tools\stage_cuda.py (Join-Path $out "cuda")
+    if ($LASTEXITCODE) { throw "CUDA component build failed" }
+}
 if ($Trial) {
     $cfg = [ordered]@{
         hotkey = 'right alt'
         mode = 'hybrid'
+        final_backend = if ($CudaPython) { 'cuda06' } else { 'cpu' }
         num_threads = 4
-        qwen_final = Test-Path -LiteralPath (Join-Path $out 'models\qwen3-asr\decoder.int8.onnx')
+        qwen_final = [bool]$CudaPython -or (Test-Path -LiteralPath (Join-Path $out 'models\qwen3-asr\decoder.int8.onnx'))
         stream_preview = Test-Path -LiteralPath (Join-Path $out 'models\x-asr\decoder.onnx')
         qwen_hotwords = ''
         normalize_numbers = $false

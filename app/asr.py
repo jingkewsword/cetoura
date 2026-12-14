@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from . import paths
+from .gpu import BACKENDS, CudaWorker, FOLDERS, selection
 from .segments import chunks
 from .postprocess import has_content
 
@@ -44,6 +45,8 @@ class AsrEngine:
         self._rec = None
         self._final = None
         self._online = None
+        self.gpu = None
+        self.last_backend = None
         self._lock = threading.Lock()
         self._preview_lock = threading.Lock()
         self._ready = False
@@ -55,10 +58,44 @@ class AsrEngine:
 
     def close(self) -> None:
         with self._lock, self._preview_lock:
+            self.stop_gpu()
             self._ready = False
             self._rec = None
             self._final = None
             self._online = None
+
+    def stop_gpu(self):
+        worker, self.gpu = self.gpu, None
+        if worker is not None:
+            worker.close()
+
+    def switch_backend(self):
+        """切换千问时保留已加载的 CPU 模型与流式预览。"""
+        with self._lock:
+            self._select_gpu()
+
+    def _select_gpu(self):
+        backend = selection(self.cfg)
+        if self.gpu is not None and self.gpu.backend == backend:
+            return
+        self.stop_gpu()
+        if backend in FOLDERS:
+            self.gpu = CudaWorker(backend)
+            self.gpu.start()
+
+    @property
+    def final_status(self):
+        gpu = self.gpu
+        cpu = BACKENDS["cpu" if self._final else "fast"]
+        if not self.loaded:
+            return "正在加载本地模型…"
+        if gpu is None:
+            return "当前定稿  " + cpu
+        if gpu.ready:
+            return "已就绪  " + BACKENDS[gpu.backend]
+        if gpu.state == "loading":
+            return "CUDA 正在预热，暂用 " + cpu
+        return "CUDA 不可用，已回退到 " + cpu
 
     def load(self) -> None:
         import sherpa_onnx
@@ -81,6 +118,7 @@ class AsrEngine:
         with self._lock:
             if self.loaded:
                 return
+            self._select_gpu()
             if engine == "paraformer":
                 self._rec = sherpa_onnx.OfflineRecognizer.from_paraformer(
                     paraformer=str(model), tokens=str(tokens), **common
@@ -156,19 +194,27 @@ class AsrEngine:
         return (stream.result.text or "").strip()
 
     def decode_segment(self, samples: np.ndarray) -> str:
-        """定稿为空或模型异常时，只用快速模型重试同一段，不取预览尾窗。"""
+        """CUDA、CPU 千问、快速模型依次回退，每次都使用同一段原始音频。"""
         if not samples.size or np.max(np.abs(samples)) < 1e-5:
             return ""
         if not self.loaded:
             self.load()
         with self._lock:
+            gpu = self.gpu
+            if gpu is not None and gpu.ready:
+                text = gpu.decode(samples)
+                if text and has_content(text):
+                    self.last_backend = gpu.backend
+                    return text
             if self._final is not None:
                 try:
                     text = self._decode_once(samples)
                     if has_content(text):
+                        self.last_backend = "cpu"
                         return text
                 except Exception:
                     logging.getLogger("cetoura").exception("本段千问定稿失败，改用快速模型")
+            self.last_backend = "fast"
             text = self._decode_once(samples, partial=True)
             return text if has_content(text) else ""
 

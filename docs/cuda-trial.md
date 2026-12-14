@@ -1,0 +1,36 @@
+# 在 Windows 试用 CUDA 定稿
+
+## 使用
+
+1. 在托盘退出旧版，打开新目录中的程序。只运行一个实例。
+2. 在「设置 → 识别 → 定稿引擎」选择模型，点「应用」。查看页底的当前状态。切换时会结束旧 GPU 进程，显存释放后加载新模型。
+3. 启动时先加载本地 CPU 模型，同时预热 CUDA。CUDA 就绪前即可用 CPU 听写。首次启动可能需要数十秒。CPU 和 GPU 千问之间切换时会保留已经加载的 X-ASR 预览。
+4. CUDA 组件缺失、预热失败或推理进程中断时自动回退到 CPU。检查驱动和空闲显存后，在托盘选择「重新加载模型」重试。切回 CPU 可以释放定稿占用的显存。
+
+| 引擎 | 适用场景 |
+| --- | --- |
+| 快速模型 | 仅使用基础识别模型 |
+| 千问 0.6B CPU INT8 | 不需要独立显卡。支持少量热词 |
+| 千问 0.6B CUDA FP16 | 兼顾速度和显存。RTX 2060 12 GB 实测进程约 2 GiB |
+| 千问 1.7B CUDA FP16 | 对比中文和中英混输。相同机器约 4.3 GiB，速度较慢 |
+
+数字来自[单独测量](../experiments/README.md)，不能当作所有机器的显存下限。CUDA 试用版不加热词，现有热词只用于 CPU 千问。个人词典在定稿之后照常处理。键盘操作、预览和整理预设不随定稿引擎切换。
+
+## 从源码构建个人试用目录
+
+基础程序仍用 Python 3.13。另按[实验环境说明](../experiments/README.md)准备 Python 3.12 GPU 虚拟环境、两套官方原始权重和 CPU 模型。使用支持 CUDA 12.8 运行库的 NVIDIA 驱动。为便携目录另留约 14 GB 空间，构建缓存和原始环境另计。
+
+```powershell
+pwsh -NoProfile -File build.ps1 -Trial -Name cetoura-cuda-trial -ModelRoot .\models -CudaPython .\.tmp-run\torch-env\Scripts\python.exe
+```
+
+如程序的 PyInstaller 装在另一个环境，可用 `-BuildPython` 显式指定该解释器。省略 `-CudaPython` 就不会生成 GPU 运行库。试用组件包含独立的 Python、精简运行依赖和两套校验过的权重，仅供本机测试。只复制新生成的完整程序目录，别把已使用过的目录作为发布包。
+
+开发时可以只构建组件。目标目录必须不存在。先在仓库根目录运行以下命令，放入 `cuda/` 后源码版也能选择 GPU 定稿。脚本不会下载模型或修改注册表。
+
+```powershell
+.\.tmp-run\torch-env\Scripts\python.exe -I -B tools/stage_cuda.py cuda
+.\.venv\Scripts\python.exe -m tests.replay_cuda models cuda sample.wav
+```
+
+回放使用 12 秒以内的清晰单声道 PCM16 WAV。测试打开独立设置窗口，模拟话筒输入和粘贴，验证预热、两种 GPU 选择、故障回退和回收。只终止测试自己创建的子进程。测试不访问真实麦克风、剪贴板或在线整理。真实编辑器的粘贴、不同驱动和长时间运行仍需单独验证。

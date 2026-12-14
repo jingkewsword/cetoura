@@ -31,6 +31,7 @@ DEFAULTS: dict = {
     "use_itn": True,
     "engine": "sensevoice",
     "qwen_final": False,
+    "final_backend": "cpu",
     "qwen_hotwords": "",
     "model_dir": "",
     "model_file": "model.int8.onnx",

@@ -156,16 +156,42 @@ class SettingsWindow:
         ttk.Label(body, textvariable=self.progress_text, foreground="#666",
                   wraplength=560).grid(row=4, column=0, columnspan=2, sticky="w", padx=10)
         from .asr import qwen_ready, streaming_ready
-        self.use_qwen = tk.BooleanVar(value=bool(cfg.get("qwen_final") and qwen_ready()))
-        ttk.Checkbutton(body, text="用本地 Qwen3-ASR 0.6B 定稿（不影响实时预览）",
-                        variable=self.use_qwen, state="normal" if qwen_ready() else "disabled").grid(
-            row=5, column=0, columnspan=2, sticky="w", padx=10, pady=(14, 6))
+        from .gpu import BACKENDS, FOLDERS, installed, selection
+        self._label(body, "定稿引擎", 5)
+        self.backends = {name: key for key, name in BACKENDS.items()}
+        self.backend = tk.StringVar(value=BACKENDS[selection(cfg)])
+        ttk.Combobox(body, textvariable=self.backend, state="readonly", width=45,
+                     values=list(self.backends)).grid(row=5, column=1, sticky="w", **PAD)
         self._label(body, "千问热词", 6)
         self.hotwords = tk.StringVar(value=cfg.get("qwen_hotwords", ""))
-        ttk.Entry(body, textvariable=self.hotwords, width=48).grid(row=6, column=1, sticky="w", **PAD)
-        ttk.Label(body, text="用逗号分隔少量专名，如 Rust、GitHub。仅影响千问定稿，不会上传词库。"
-                             if qwen_ready() else "未检测到 models/qwen3-asr 中的本地模型。",
-                  wraplength=565, foreground="#666").grid(row=7, column=0, columnspan=2, sticky="w", padx=10)
+        hotwords = ttk.Entry(body, textvariable=self.hotwords, width=48)
+        hotwords.grid(row=6, column=1, sticky="w", **PAD)
+        hint = ttk.Label(body, wraplength=565, foreground="#666")
+        hint.grid(row=7, column=0, columnspan=2, sticky="w", padx=10)
+
+        def explain(*_):
+            choice = self.backends[self.backend.get()]
+            hotwords.configure(state="normal" if choice == "cpu" else "disabled")
+            if choice in FOLDERS:
+                note = ("CUDA 使用原始模型，热词仅用于 CPU 千问回退。"
+                        if installed(choice) else "未安装该 CUDA 组件，应用后将使用 CPU。")
+            elif choice == "cpu":
+                note = ("用逗号分隔少量专名，如 Rust、GitHub。默认留空。"
+                        if qwen_ready() else "未检测到 CPU 千问，应用后将使用快速模型。")
+            else:
+                note = "快速模型不使用千问热词。"
+            hint.configure(text=note)
+
+        self.backend.trace_add("write", explain)
+        explain()
+        status = ttk.Label(body, foreground="#186451")
+        status.grid(row=11, column=0, columnspan=2, sticky="w", padx=10, pady=5)
+
+        def refresh():
+            status.configure(text=self.controller.engine.final_status)
+            self._status_timer = self.root.after(500, refresh)
+
+        refresh()
 
         self.numbers = tk.BooleanVar(value=cfg.get("normalize_numbers", False))
         ttk.Checkbutton(body, text="转换明确的数字与单位（零点六B → 0.6B，百分之三十 → 30%）",
@@ -371,6 +397,9 @@ class SettingsWindow:
     # -- 交互 ----------------------------------------------------------
     def _close(self) -> None:
         if self.win is not None:
+            if getattr(self, "_status_timer", None):
+                self.root.after_cancel(self._status_timer)
+                self._status_timer = None
             self.win.destroy()
             self.win = None
 
@@ -460,7 +489,8 @@ class SettingsWindow:
             log_transcript=bool(self.var_logtext.get()),
             stream_preview=self.stream_preview.get(),
             normalize_numbers=self.numbers.get(),
-            qwen_final=self.use_qwen.get(),
+            qwen_final=self.backends[self.backend.get()] != "fast",
+            final_backend=self.backends[self.backend.get()],
             qwen_hotwords=",".join(t.strip() for t in self.hotwords.get().replace("，", ",").replace("、", ",").split(",") if t.strip()),
             dict_location=self.var_location.get(),
             homophones=self.homophones.get(),
@@ -592,7 +622,7 @@ PRIVACY_TEXT = """cetoura 的隐私行为（默认配置）
 【录音】
 · 录音只存在于内存里，识别完立即丢弃。
 · 默认不写任何音频文件；只有你在「调试与语料」页手动开启后会存到程序目录的 debug-sessions\\ 下。
-· 语音识别在本机 CPU 上完成，不上传音频。
+· 语音识别在本机 CPU 或 GPU 上完成，不上传音频。
 
 【识别结果】
 · 最近一次成功听写的文字保留在内存中，供手动整理，退出时释放。
