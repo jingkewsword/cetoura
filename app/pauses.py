@@ -1,11 +1,11 @@
-"""只处理听写中局部可辨认的停顿，保留原来的句界。"""
+"""在本机清理听写中的停顿和重复，不跨引文或换行改写。"""
 import re
 
 
 _COMMA = r"[，,][ \t]*"
-_QUOTES = re.compile(r'(“[^“”\n]*”|‘[^‘’\n]*’|"[^"\n]*"|`[^`\n]*`)')
+_QUOTES = re.compile(r'(“[^“”\n]*”|‘[^‘’\n]*’|「[^「」\n]*」|『[^『』\n]*』|"[^"\n]*"|`[^`\n]*`)')
 _OPENING = re.compile(rf"(^|[。！？；!?;\n])([ \t]*)(?:嗯{_COMMA})?(?:呃+{_COMMA})+(?!嗯|啊|呃)(?=\w)")
-_GAP = re.compile(rf"({_COMMA})((?:(?:嗯|啊|呃+){_COMMA})*)")
+_GAP = re.compile(r"([，,。][ \t]*)((?:(?:嗯|啊|呃+)[，,。][ \t]*)*)")
 _BREAK = re.compile(r"[，,。！？；：!?;:\n…]")
 # 只有前文明显尚缺宾语或后文时，才处理没有两侧逗号的填充音。
 _INLINE = re.compile(
@@ -20,24 +20,52 @@ _TIME = re.compile(r"(?:[我你他她咱]们?)?(?:今天|明天|现在|这次)")
 _AUX = re.compile(r"(?:[我你他她咱]们?)?(?:今天|明天|现在|还是)?(?:想|想要|需要|应该|可以|打算|准备|先|再)")
 _START = ("先", "再", "就", "要", "把", "可以", "应该", "需要", "得先")
 _OBJECT = ("这个", "那个", "这些", "那些", "一个", "一种")
+_QUESTION = ("能不能", "可不可以", "是不是", "要不要", "能否", "是否")
+_PARTICLES = r"[哦噢喔哈啊呀哎哇唉欸嘛呢吧啦哟呐嗯呃]+"
+_REPLY = ("是么", "是吗", "是啊", "是呀", "是的", "对啊", "对呀", "对了", "真的么", "真的吗",
+          "好", "好啊", "好呀", "好的", "好吧", "知道了", "我知道", "我知道了", "明白了", "我明白",
+          "我明白了", "收到", "谢谢")
+_TOOL = re.compile(r"(?:然后|再|先|可以|需要|直接)?(?:用|使用|通过)[ \t]*[A-Za-z][A-Za-z0-9 \t_-]*")
+_REQUEST = re.compile(r"(?:看|查|试|找|参考|检查|确认|考虑|处理|调整|修改|解释|对比)一下$")
 
 
-def _connected(left: str, right: str) -> bool:
+def _unfinished(left: str, right: str) -> bool:
+    """句号只在搭配明确时去掉，避免把相邻的两句短话拼起来。"""
+    if left in ("而且", "并且", "以及", "因为", "所以", "但是", "如果", "假如", "至少", "起码"):
+        return True
+    if left.endswith(("我觉得", "我认为", "我希望", "我们把", "先把", "想把", "需要把",
+                      "准备把", "然后把", "改成", "换成", "能不能", "可不可以")):
+        return True
+    if left.endswith(("我们在", "他们在", "需要在", "可以在", "先在", "放在")):
+        return right[0].isascii() or right.startswith(("这", "那", "第", "本地", "系统", "项目"))
+    if _TOOL.fullmatch(left):
+        return right.startswith(("来", "去", "做", "写", "实现", "构建", "复刻", "处理", "开发", "重写", "生成"))
+    return (2 <= len(left) <= 5 and left.endswith(("员", "人", "端", "器", "工具", "代理", "程序", "系统"))
+            and right.startswith(("正确使用", "正常运行", "正常工作", "自动处理", "自动执行")))
+
+
+def _connected(left: str, right: str, period: bool, filler: bool) -> bool:
     """只连接有明确搭配的两边。短词也可以组成列举或表达强调。"""
     if right.startswith(_BOUNDARY) or right.startswith(left):
         return False
+    if _unfinished(left, right):
+        return True
+    if period:
+        return False
+    if (_REQUEST.search(left) and (filler or right.startswith(_OBJECT))
+            and not right.startswith(("我", "你", "他", "她", "别", "不", "再", "等", "行吗", "好吗", "明天"))):
+        return True
     if left in ("我", "你", "他", "她", "我们", "咱们", "你们", "他们"):
         return right.startswith(("觉得", "认为", "想", "希望", "准备", "打算", "需要", "可以",
                                  "应该", "今天", "明天", "现在", "先", "再", "要", "把", "还"))
     if _TIME.fullmatch(left) or left in ("然后", "其实", "可能", "还是"):
         return right.startswith(_START)
-    if left.startswith(_OBJECT) and 2 < len(left) <= 6 and right.startswith(("应该", "可以", "需要", "还是")):
+    if left.startswith(_OBJECT) and 2 < len(left) <= 6 and right.startswith(_QUESTION + ("应该", "可以", "需要", "还是")):
         return True
     if left in _OBJECT or (left.endswith(_OBJECT) and left[:-2].endswith("把")):
         return not right.startswith(_START + ("这", "那", "哪", "一", "我", "你", "他", "她", "是", "有",
                                               "都", "也", "还", "真", "不", "别", "没", "今天", "明天"))
-    if left.endswith(("我觉得", "我认为", "我希望", "想把", "我们把", "先把", "需要把", "然后把",
-                      "准备把", "换成", "改成", "帮我", "先别", "如果", "假如")):
+    if left.endswith(("帮我", "先别", "如果", "假如")):
         return True
     if left in ("觉得", "认为", "把"):
         return True
@@ -56,19 +84,61 @@ def _close_gap(match: re.Match) -> str:
         return match[0]
     if right in ("不", "别", "没", "是", "对") or right.startswith(_THINK + ("嗯", "啊", "呃")):
         return match[0]
-    if _connected(left, right):
+    # “啊。”属于上一句，“啊，是吗？”可能是下一句的反应。
+    # 只有“把，啊，这个…”等缺宾语的搭配才把“啊”视作填充音。
+    if "。" in match[2] or re.fullmatch(_PARTICLES, right):
+        return match[0]
+    if "啊" in match[2] and not (match[1][0] != "。" and left.endswith(("把", "改成", "换成"))
+                               and right.startswith(_OBJECT)):
+        return match[0]
+    if right in _REPLY and (match[2] or match[1][0] == "。"):
+        return match[0]
+    period = "。" in match[0]
+    if _connected(left, right, period, bool(match[2])):
         return ""
-    # 分句之间有填充音时仍留一个逗号。孤立的“啊”可能是感叹。
-    if "呃" in match[2] and left not in ("嗯", "啊", "呃"):
+    # 句首的“嗯”可能是答复。分句之间只移除填充音，留下逗号。
+    if period or left in ("嗯", "啊", "呃"):
+        return match[0]
+    if "呃" in match[2] or ("嗯" in match[2] and len(left) > 1 and left not in _OBJECT):
         return match[1]
     return match[0]
 
 
-def clean_pauses(text: str) -> str:
-    """移除高置信度的填充音和把短语拆开的逗号。"""
+# 单字重复限于起句且后接谓语，避免把“我，我爸”视作口吃。
+_STUTTER = re.compile(r"(?<![\w、])([我你他她])(?:[，, \t]*\1)+(?=们?[想觉说还不没再要会得能先把希准])")
+_ADVERB = re.compile(r"也(?:[，, \t]*也)+(?=不|没|应该|可以|需要|要|能|会|得|想|希望)")
+_RESTART = re.compile(
+    r"(能不能|可不可以|要不要|(?<![\w、])(?:是不是|我觉得|我认为|我想说|我的意思是|我想(?=[，,])|我们|咱们|然后|就是|因为|但是))"
+    rf"(?:[，, \t]*\1)+(?=(?:{_COMMA})?(?!{_PARTICLES}(?!\w))\w)"
+)
+# 长段重复要求整段完全一致，不猜测相似句、数字、专名或改口。
+_DUPLICATE = re.compile(r"(?<!\w)([\u4e00-\u9fff]{8,64}?)(?:[，,。 \t]*\1)+(?=$|[，,。\r\n])")
+
+
+def _deduplicate(chunk: str) -> str:
+    chunk = _DUPLICATE.sub(r"\1", chunk)
+    chunk = _STUTTER.sub(r"\1", chunk)
+    chunk = _ADVERB.sub("也", chunk)
+    return _RESTART.sub(r"\1", chunk)
+
+
+def clean_repeats(text: str) -> str:
+    """单独清理口吃、重复起句和成段重复的识别结果。"""
+    parts = _QUOTES.split(text)
+    for i in range(0, len(parts), 2):
+        parts[i] = _deduplicate(parts[i])
+    return "".join(parts)
+
+
+def clean_pauses(text: str, *, repeats: bool = False) -> str:
+    """清理停顿，可选择同时移除重复。"""
     parts = _QUOTES.split(text)
     for i in range(0, len(parts), 2):
         chunk = _OPENING.sub(r"\1\2", parts[i])
         chunk = _INLINE.sub(r"\1", chunk)
-        parts[i] = _GAP.sub(_close_gap, chunk)
+        # 连句前先处理起句，免得“我觉得，我们，我们…”失去起句边界。
+        if repeats:
+            chunk = _deduplicate(chunk)
+        chunk = _GAP.sub(_close_gap, chunk)
+        parts[i] = _deduplicate(chunk) if repeats else chunk
     return "".join(parts)

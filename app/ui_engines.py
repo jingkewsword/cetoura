@@ -8,17 +8,22 @@ from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 
-from . import online_asr as api
+from . import cleanup, online_asr as api
 from .llm import PostEditor
+
 
 KINDS = {"local": "本地模型", "qwen": "千问 3.1 Flash", "openai": "OpenAI 兼容转写"}
 
+CLEANUP = ("关闭", "本机规则", "API 清理")
 
-CLEANUP = ("不处理", "只清理句中停顿（本机）", "模型润色（向所选服务发送文字）")
 
-
-def cleanup_index(profile):
-    return 1 if profile.get("clean_pauses") else (2 if profile.get("polish") else 0)
+def validate_cleanup(cfg, pending_llm=None):
+    p = api.active(cfg)
+    if p.get("polish"):
+        if cfg.get("llm_provider") in (None, "", "auto"):
+            raise ValueError("请在文字整理的服务设置里明确选择 API。")
+        if not pending_llm and not PostEditor(dict(cfg, llm_enabled=True, llm_task="polish")).available():
+            raise ValueError("请先在服务设置里填写模型名称或密钥。")
 
 
 class EnginePage:
@@ -29,11 +34,10 @@ class EnginePage:
         self.current = api.active(cfg)["id"]
         ttk.Label(body, text="选择一套听写配置，点击「应用」或「保存」后生效。").pack(anchor="w")
         box = ttk.Frame(body)
-        box.pack(fill="both", expand=True, pady=10)
-        self.table = t = ttk.Treeview(box, columns=("name", "kind", "edit"), show="headings",
-                                      selectmode="browse", height=6)
-        for col, label, width in (("name", "配置名称", 210), ("kind", "定稿引擎", 180),
-                                  ("edit", "上屏前", 95)):
+        box.pack(fill="x", pady=10)
+        self.table = t = ttk.Treeview(box, columns=("name", "kind"), show="headings",
+                                      selectmode="browse", height=4)
+        for col, label, width in (("name", "配置名称", 210), ("kind", "定稿引擎", 180)):
             t.heading(col, text=label, anchor="w")
             t.column(col, width=width)
         scroll = ttk.Scrollbar(box, command=t.yview)
@@ -49,34 +53,50 @@ class EnginePage:
         self.remove = ttk.Button(bar, text="删除", command=self.delete)
         self.remove.pack(side="left")
         ttk.Button(bar, text="测试连接", command=self.test).pack(side="right")
-        row = ttk.Frame(body)
-        row.pack(fill="x", pady=(12, 0))
-        ttk.Label(row, text="上屏前处理").pack(side="left", padx=(0, 8))
-        self.cleanup = ttk.Combobox(row, state="readonly", width=36, values=CLEANUP)
-        self.cleanup.pack(side="left")
-        self.cleanup.bind("<<ComboboxSelected>>", self.change_cleanup)
+        self.cleanup = None
         self.info = ttk.Label(body, wraplength=545, justify="left", foreground="#175b70")
         self.info.pack(fill="x", pady=(12, 5))
         self.status = ttk.Label(body, wraplength=545, foreground="#955000")
         self.status.pack(fill="x")
-        ttk.Label(body, wraplength=550, text="实时预览使用「识别」页的本地模型。服务定稿只在录音结束后发送整段音频。"
-                  "停顿清理不调用模型。模型润色会把文字发给「AI 整理」所选服务，可能产生费用。").pack(side="bottom", anchor="w", pady=8)
         self.refresh()
+
+    def build_cleanup(self, body):
+        row = ttk.Frame(body)
+        row.pack(fill="x", pady=(4, 8))
+        self.profile_name = ttk.Label(row)
+        self.profile_name.pack(side="left")
+        self.cleanup = ttk.Combobox(row, state="readonly", width=18, values=CLEANUP)
+        self.cleanup.pack(side="right")
+        self.cleanup.bind("<<ComboboxSelected>>", self.change_cleanup)
+        self.pauses = tk.BooleanVar(body)
+        self.repeats = tk.BooleanVar(body)
+        self.checks = []
+        for var, title in ((self.pauses, "清理句中填充音和断句　我觉得，嗯，应该 → 我觉得应该"),
+                           (self.repeats, "去掉明显口吃和重复　能不能，能不能试试 → 能不能试试")):
+            check = ttk.Checkbutton(body, text=title, variable=var, command=self.change_cleanup)
+            check.pack(anchor="w", pady=3)
+            self.checks.append(check)
+        self.detail = ttk.Label(body, wraplength=570, foreground="#175b70")
+        self.detail.pack(anchor="w", pady=(6, 4))
+        self.select()
 
     def change_cleanup(self, *_):
         p = self.items[self.current]
-        p.update(clean_pauses=self.cleanup.current() == 1, polish=self.cleanup.current() == 2)
-        self.table.set(self.current, "edit", self._summary(p))
-
-    @staticmethod
-    def _summary(p):
-        return ("关闭", "本机停顿清理", "模型润色")[cleanup_index(p)]
+        index = self.cleanup.current()
+        cleanup.select(p, cleanup.MODES[index], self.pauses.get(), self.repeats.get())
+        for widget in self.checks:
+            widget.configure(state="normal" if index == 1 else "disabled")
+        self.detail.configure(text=(
+            "保留听写原话。数字、空格和末尾句号可以单独设置。",
+            "仅在本机处理。保留独立答复、语气和强调，无法确定的停顿可能会留下。",
+            "把每段文字发给所选 API 清理停顿和重复，可能计费。返回内容改写原话时保留原文。",
+        )[index])
 
     def refresh(self):
         t = self.table
         t.delete(*t.get_children())
         for i, p in self.items.items():
-            t.insert("", "end", iid=i, values=(p["name"], KINDS[p["kind"]], self._summary(p)))
+            t.insert("", "end", iid=i, values=(p["name"], KINDS[p["kind"]]))
         t.selection_set(self.current)
         t.see(self.current)
         self.select()
@@ -87,7 +107,13 @@ class EnginePage:
         self.current = self.table.selection()[0]
         self.remove.configure(state="disabled" if self.current == "local" else "normal")
         p = self.items[self.current]
-        self.cleanup.current(cleanup_index(p))
+        if self.cleanup is not None:
+            selected = cleanup.options(p)
+            self.profile_name.configure(text=f"上屏前处理  ·  {p['name'][:28]}")
+            self.pauses.set(selected["pauses"])
+            self.repeats.set(selected["repeats"])
+            self.cleanup.current(cleanup.MODES.index(selected["cleanup"]))
+            self.change_cleanup()
         if p["kind"] == "local":
             detail = "音频留在本机  ·  " + (p.get("folder") or "使用「识别」页的模型目录")
         else:
@@ -149,7 +175,6 @@ class EnginePage:
         fallback = tk.BooleanVar(win, value=old.get("fallback", True))
         check = ttk.Checkbutton(form, text="服务失败时，用本地模型重新识别整段", variable=fallback)
         check.grid(row=10, sticky="w")
-        ttk.Label(form, text="上屏前处理可在听写引擎列表下方单独设置。").grid(row=11, sticky="w", pady=6)
 
         def provider():
             return next(k for k, label in KINDS.items() if label == kind.get())
@@ -173,8 +198,8 @@ class EnginePage:
 
         def save():
             i = ident or uuid.uuid4().hex
-            p = dict(id=i, name=name.get().strip(), kind=provider(),
-                     polish=cleanup_index(old) == 2, clean_pauses=cleanup_index(old) == 1)
+            p = dict(id=i, name=name.get().strip(), kind=provider())
+            cleanup.select(p, **cleanup.options(old))
             if not p["name"] or any(j != i and a["name"] == p["name"] for j, a in self.items.items()):
                 return messagebox.showerror("配置名称", "请输入未被使用的名称。", parent=win)
             try:
@@ -215,10 +240,10 @@ class EnginePage:
         cfg.update(asr_profiles=list(self.items.values()), asr_active=self.current)
         if p["kind"] == "local" and p.get("folder") and not api.local_files(cfg):
             raise ValueError("本地目录缺少模型文件或 tokens.txt。")
-        if p.get("polish") and cfg.get("llm_provider") in (None, "", "auto"):
-            raise ValueError("请先在「AI 整理」中明确选择自动润色要使用的服务。")
-        if p.get("polish") and not pending_llm and not PostEditor(dict(cfg, llm_enabled=True, llm_task="polish")).available():
-            raise ValueError("自动润色需要先在「AI 整理」配置可用的服务和凭据。")
+        if (getattr(self, "cleanup", None) is not None and self.cleanup.current() == 1
+                and not (self.pauses.get() or self.repeats.get())):
+            raise ValueError("请至少选择一项本机规则，或将上屏前处理设为关闭。")
+        validate_cleanup(cfg, pending_llm)
         return {p["key_ref"]: self.keys[p["key_ref"]] for p in self.items.values()
                 if p.get("key_ref") in self.keys}
 

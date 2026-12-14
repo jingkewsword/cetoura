@@ -118,7 +118,8 @@ class OnlineTests(unittest.TestCase):
             self.assertEqual(e.edit("这是原文。"), "这是原文。")
         reply = {"choices": [{"message": {"content": "这是原文。"}}]}
         with patch.object(e, "_complete", return_value=json.dumps(reply)):
-            self.assertEqual(e.edit("嗯，这是原文。"), "这是原文。")
+            self.assertEqual(e.edit("嗯，这是原文。"), "嗯，这是原文。")
+            self.assertEqual(e.edit("这是，嗯，原文。"), "这是原文。")
 
 
 class SettingsTests(unittest.TestCase):
@@ -144,6 +145,23 @@ class SettingsTests(unittest.TestCase):
         page.table.selection_set("local")
         root.update()
         self.assertEqual(page.cleanup.current(), 1)
+        settings._close()
+
+    def test_service_key_only_for_chosen_provider(self):
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        c = Mock(root=root, cfg=dict(config.DEFAULTS))
+        settings = SettingsWindow(c)
+        settings.open("service")
+        self.assertEqual(settings.edit_tabs.index("current"), 1)
+        settings.var_llm_provider.set("deepseek")
+        settings.service_key.set("example-secret")
+        cfg = settings._ai_config()
+        self.assertEqual(settings._service_credentials(cfg), {"DEEPSEEK_API_KEY": "example-secret"})
+        self.assertNotIn("example-secret", json.dumps(cfg))
+        settings.var_llm_provider.set("opencode-go")
+        self.assertFalse(settings._service_credentials(settings._ai_config()))
         settings._close()
 
     def test_bailian_text_credentials(self):

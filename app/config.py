@@ -45,6 +45,7 @@ DEFAULTS: dict = {
     "partial_interval": 0.7,
     "partial_window": 12.0,
     "overlay_enabled": True,
+    "trim_period": False,
     "normalize_cjk_spaces": True,
     "apply_dict": True,
     "paste": True,

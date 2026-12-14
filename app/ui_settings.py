@@ -26,12 +26,12 @@ class SettingsWindow:
         self.progress_text = tk.StringVar(value="")
 
     # -- 窗口 ----------------------------------------------------------
-    def open(self) -> None:
+    def open(self, page='dictate', draft=None) -> None:
         if self.win is not None and self.win.winfo_exists():
             self.win.deiconify()
             self.win.lift()
             return
-        cfg = dict(self.controller.cfg)
+        cfg = dict(self.controller.cfg if draft is None else draft)
         win = tk.Toplevel(self.root)
         win.title("cetoura 设置")
         win.configure(bg="#f5f6f8")
@@ -44,10 +44,14 @@ class SettingsWindow:
         from .ui_engines import EnginePage
         self.engines = EnginePage(self._tab(nb, "听写引擎"), cfg)
         self._page_asr(nb, cfg)
-        self._page_overlay(nb, cfg)
         self._page_ai(nb, cfg)
+        self._page_overlay(nb, cfg)
         self._page_debug(nb, cfg)
         self._page_privacy(nb, cfg)
+        pages = ("dictate", "engine", "asr", "cleanup", "overlay", "debug", "privacy")
+        nb.select(pages.index("cleanup" if page == "service" else page))
+        if page == "service":
+            self.edit_tabs.select(1)
 
         btns = tk.Frame(win, bg="#f5f6f8")
         btns.pack(fill="x", padx=14, pady=10)
@@ -206,10 +210,6 @@ class SettingsWindow:
 
         refresh()
 
-        self.numbers = tk.BooleanVar(value=cfg.get("normalize_numbers", False))
-        ttk.Checkbutton(body, text="转换数字、单位和编号（零点六B → 0.6B，幺二幺四 → 1214）",
-                        variable=self.numbers).grid(row=8, column=0, columnspan=2, sticky="w", padx=10, pady=8)
-
         self.stream_preview = tk.BooleanVar(value=cfg.get("stream_preview", False) and streaming_ready())
         ttk.Checkbutton(body, text="使用 X-ASR 流式预览（480 毫秒分块，关闭后用 SenseVoice）",
                         variable=self.stream_preview, state="normal" if streaming_ready() else "disabled").grid(
@@ -227,9 +227,6 @@ class SettingsWindow:
         self.var_partial = tk.BooleanVar(value=bool(cfg.get("partial_enabled", True)))
         ttk.Checkbutton(body, text="实时显示已听写内容（预览模型可在识别页切换）",
                         variable=self.var_partial).grid(row=1, column=0, columnspan=2, sticky="w", padx=10)
-        self.var_norm = tk.BooleanVar(value=bool(cfg.get("normalize_cjk_spaces", True)))
-        ttk.Checkbutton(body, text="规整中文里多余的空格", variable=self.var_norm).grid(
-            row=3, column=0, columnspan=2, sticky="w", padx=10)
         self.var_location = tk.StringVar(value=cfg.get("dict_location", "portable"))
         ttk.Label(body, text="个人词库位置").grid(row=4, column=0, sticky="w", padx=10, pady=(16, 4))
         for i, (value, label) in enumerate((("portable", "随程序携带"), ("user", "当前 Windows 用户"))):
@@ -247,15 +244,28 @@ class SettingsWindow:
         ttk.Checkbutton(body, text="普通中文词也按同音替换（可能误改常用词）", variable=self.homophones).grid(
             row=11, column=0, columnspan=2, sticky="w", padx=10, pady=6)
 
-    # -- AI 整理页 ------------------------------------------------------
+    # -- 文字整理页 ------------------------------------------------------
     def _page_ai(self, nb, cfg) -> None:
         from .llm import PRESETS, preset_key
         from tkinter.scrolledtext import ScrolledText
 
-        body = self._tab(nb, "AI 整理")
-        ttk.Label(body, text="托盘 → 整理上一段 → 生成预览。自动处理在「听写引擎」中单独设置。\n"
-                             "模型档会把文字发给所选服务，local 只连接本机。",
-                  wraplength=565, justify="left").grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=4)
+        outer = self._tab(nb, "文字整理")
+        self.edit_tabs = tabs = ttk.Notebook(outer)
+        tabs.pack(fill="both", expand=True)
+        page = self._tab(tabs, "上屏与手动整理")
+        auto = ttk.LabelFrame(page, text="每次听写", padding=10)
+        auto.pack(fill="x")
+        if hasattr(self, "engines"):
+            self.engines.build_cleanup(auto)
+        self.trim_period = tk.BooleanVar(value=cfg.get("trim_period", False))
+        self.numbers = tk.BooleanVar(value=cfg.get("normalize_numbers", False))
+        self.var_norm = tk.BooleanVar(value=cfg.get("normalize_cjk_spaces", True))
+        for title, var in (("去掉整段末尾的中文句号，保留问号和感叹号", self.trim_period),
+                           ("转换数字、单位和编号　零点六B → 0.6B", self.numbers),
+                           ("规整中文里多余的空格", self.var_norm)):
+            ttk.Checkbutton(page, text=title, variable=var).pack(anchor="w", pady=3)
+        body = ttk.LabelFrame(page, text="托盘 · 整理上一段", padding=8)
+        body.pack(fill="x", pady=10)
         self._label(body, "默认档位", 1)
         self.preset = ttk.Combobox(body, width=22, state="readonly", values=list(PRESETS.values()))
         self.preset.set(PRESETS[preset_key(cfg.get("llm_task"))])
@@ -265,6 +275,10 @@ class SettingsWindow:
         ttk.Checkbutton(body, text="手动整理允许模型服务（只分段、严格分条、提取要点）",
                         variable=self.var_llm).grid(row=2, column=0, columnspan=2,
                                                     sticky="w", padx=10)
+        ttk.Button(page, text="配置 API 和查看档位说明…", command=lambda: tabs.select(1)).pack(anchor="w")
+        body = self._tab(tabs, "服务设置与档位说明")
+        ttk.Label(body, text="上屏前的 API 清理和手动整理共用这个服务。local 只连接本机。", wraplength=550).grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=10, pady=6)
         self._label(body, "服务商", 3)
         self.var_llm_provider = tk.StringVar(value=cfg.get("llm_provider") or "auto")
         ttk.Combobox(body, textvariable=self.var_llm_provider, width=22, state="readonly",
@@ -295,19 +309,25 @@ class SettingsWindow:
         url = ttk.Entry(body, textvariable=self.local_url, width=42)
         url.grid(row=5, column=1, sticky="w", **PAD)
 
+        self.service_key = tk.StringVar()
+        secret = ttk.Entry(body, textvariable=self.service_key, width=42, show="•")
+        secret.grid(row=5, column=1, sticky="w", **PAD)
+        key_note = ttk.Label(body, text="留空沿用现有密钥。填写后保存在本机 .env，分享目录前请移除。",
+                             foreground="#666")
+        key_note.grid(row=2, column=0, columnspan=2, sticky="w", padx=10)
+
         def show_provider(*_):
+            self.service_key.set("")
+            self.qwen_key.set("")
             local = self.var_llm_provider.get() == "local"
             model_label.configure(text="模型（必填）" if local else "模型（可选）")
             qwen = self.var_llm_provider.get() == "qwen"
             model.configure(textvariable=self.qwen_model if qwen else self.local_model if local else self.var_llm_model)
-            label.configure(text="地域 / 工作空间 ID" if qwen else "本机接口")
-            if qwen:
-                url.grid_remove()
-                cloud.grid()
-            else:
-                cloud.grid_remove()
-                url.grid()
-            url.configure(state="normal" if local else "disabled")
+            keyed = self.var_llm_provider.get() in ("deepseek", "opencode-go")
+            label.configure(text="地域 / 工作空间 ID" if qwen else "本机接口" if local else "API Key")
+            for widget, visible in ((url, local), (cloud, qwen), (secret, keyed),
+                                    (label, keyed or local or qwen), (key_note, keyed or qwen)):
+                widget.grid() if visible else widget.grid_remove()
 
         self.var_llm_provider.trace_add("write", show_provider)
         show_provider()
@@ -371,13 +391,25 @@ class SettingsWindow:
         from .llm import PostEditor
         try:
             cfg = dict(self.controller.cfg, **self._ai_config())
-            pending = self._qwen_credentials(cfg)
+            pending = self._service_credentials(cfg)
             cfg["llm_enabled"] = True
             ed = PostEditor(dict(cfg, llm_task="format"))
             status = "参数已配置，未发请求" if pending or ed.available() else "检查模型名称或 API Key"
             self.var_llm_status.set(f"{status} · {ed.provider} / {ed.model}")
         except (ValueError, tk.TclError) as exc:
             self.var_llm_status.set(str(exc))
+
+    def _service_credentials(self, cfg):
+        from .llm import PROVIDERS
+        provider = cfg.get("llm_provider")
+        key = self.service_key.get().strip()
+        if provider in ("deepseek", "opencode-go") and key:
+            if cfg.get("llm_key_ref") or cfg.get("llm_endpoint"):
+                raise ValueError("使用自定义服务时，请直接在 .env 中配置密钥。")
+            if not key.isascii() or not key.isprintable() or " " in key:
+                raise ValueError("请检查服务密钥。")
+            return {PROVIDERS[provider]["key_ref"]: key}
+        return self._qwen_credentials(cfg)
 
     def _qwen_credentials(self, cfg):
         if cfg.get("llm_provider") != "qwen":
@@ -464,6 +496,7 @@ class SettingsWindow:
                 self.root.after_cancel(self._status_timer)
                 self._status_timer = None
             self.engines.keys.clear()
+            self.service_key.set("")
             self.qwen_key.set("")
             self.win.destroy()
             self.win = None
@@ -554,6 +587,7 @@ class SettingsWindow:
             log_transcript=bool(self.var_logtext.get()),
             stream_preview=self.stream_preview.get(),
             normalize_numbers=self.numbers.get(),
+            trim_period=self.trim_period.get(),
             qwen_final=self.backends[self.backend.get()] != "fast",
             final_backend=self.backends[self.backend.get()],
             qwen_hotwords=",".join(t.strip() for t in self.hotwords.get().replace("，", ",").replace("、", ",").split(",") if t.strip()),
@@ -573,10 +607,11 @@ class SettingsWindow:
             plan = self._confirm_merge(target)
             if plan is False:
                 return False
-        pending = self._qwen_credentials(new_cfg)
+        pending = self._service_credentials(new_cfg)
         keys = self.engines.apply(new_cfg, pending) | pending
         self.controller.apply_settings(new_cfg, merge=plan, asr_keys=keys)
         self.engines.keys.clear()
+        self.service_key.set("")
         self.qwen_key.set("")
         return True
 
@@ -707,7 +742,7 @@ PRIVACY_TEXT = """cetoura 的隐私行为（默认配置）
 【网络】
 · 默认本机听写不联网，不需要账号。
 · 下载模型时会访问 Hugging Face 或 hf-mirror。
-· 手动轻度整理和句中停顿清理完全离线。自动模型润色会将每段文字发给所选服务，默认关闭。
+· 手动轻度整理和句中停顿清理完全离线。上屏前的 API 清理会将每段文字发给所选服务，默认关闭。
 · 手动整理中的模型档位需单独开启模型服务，
   点击生成预览后，才会把本段文字发送给所选服务。
   本机模式只连接本机地址。在线模式可从环境变量、.env 或 DSH 读取凭据。

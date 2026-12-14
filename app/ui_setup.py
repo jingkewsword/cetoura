@@ -18,7 +18,7 @@ log = logging.getLogger("cetoura.setup")
 PROVIDERS: list[tuple[str, str, str]] = [
     ("auto", "自动（有 key 就用）", ""),
     ("local", "本机服务", ""),
-    ("qwen", "千问（在 AI 整理页配置）", ""),
+    ("qwen", "千问（在「文字整理」中配置）", ""),
     ("opencode-go", "OpenCode Go", "OPENCODE_GO_API_KEY"),
     ("deepseek", "DeepSeek 官方", "DEEPSEEK_API_KEY"),
 ]
@@ -103,7 +103,7 @@ class SetupDialog(tk.Toplevel):
 
         ttk.Label(
             self,
-            text="AI 整理可选。填写密钥不会自动启用。手动生成预览或单独开启自动润色后，文字会发给所选服务。",
+            text="AI 整理可选。填写密钥不会自动启用。手动生成预览或单独开启API 清理后，文字会发给所选服务。",
             wraplength=440,
             justify="left",
         ).grid(row=row, column=0, columnspan=3, sticky="w", **pad)
@@ -159,7 +159,7 @@ class SetupDialog(tk.Toplevel):
 
     def _sync_key_hint(self) -> None:
         if self.provider_var.get() == self._provider_label("qwen"):
-            self.hint.configure(text="此处密钥留空。请在「AI 整理」配置千问工作空间和密钥。")
+            self.hint.configure(text="此处密钥留空。请在「文字整理 → 服务设置」中填写千问工作空间和密钥。")
             return
         if self.provider_var.get() == self._provider_label("local"):
             self.hint.configure(text="本机服务无需密钥。请在设置中填写本机接口和模型名称。")

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio, online_asr, envfile
+from . import audio, cleanup, online_asr, envfile
 from . import config as cfg_mod
 from . import hotkeys
 from . import paths
@@ -31,7 +31,6 @@ from .archive import Archive
 from .asr import AsrEngine, ModelMissing
 from .segments import LiveTranscript
 from .llm import PostEditor
-from .pauses import clean_pauses
 from .overlay import Overlay
 from .pillwin import PillWindow
 from .ui_settings import SettingsWindow
@@ -393,14 +392,17 @@ class Controller:
             original = text
             if not current():
                 return
-            if text and profile.get("clean_pauses"):
-                text = clean_pauses(text)
+            if text and (profile.get("clean_pauses") or profile.get("clean_repeats")):
+                text = cleanup.local_edit(text, profile)
             elif text and profile.get("polish") and self.cfg.get("llm_provider") not in (None, "", "auto"):
                 try:
                     editor = PostEditor(dict(self.cfg, llm_enabled=True, llm_task="polish"))
                     text = editor.edit(text)
                 except Exception:
-                    log.warning("自动润色失败，使用原文")
+                    log.warning("接口清理失败，使用原文")
+            service_changed = bool(profile.get("polish") and text != original)
+            if self.cfg.get("trim_period"):
+                text = cleanup.trim_ending(text)
             if not current():
                 return
             if text and self.cfg.get("debug_capture", False):
@@ -410,8 +412,10 @@ class Controller:
                     "mode": self.cfg.get("mode"),
                     "language": self.cfg.get("language"),
                     "raw": raw,
-                    "llm": bool(profile.get("polish") and text != original),
+                    "llm": service_changed,
+                    "trim_period": bool(self.cfg.get("trim_period")),
                     "clean_pauses": bool(profile.get("clean_pauses")),
+                    "clean_repeats": bool(profile.get("clean_repeats")),
                 })
             if current():
                 self.post("final", (session, (original, text)))

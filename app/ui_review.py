@@ -65,7 +65,7 @@ class ReviewWindow:
         self.run.configure(state="disabled")
         self.status.set("生成会替换下方预览，原输入框保持不变。")
         if task in MODEL_TASKS and not self.cfg.get("llm_enabled"):
-            self.route.set("此档需要模型。请在设置 → AI 整理中允许使用模型服务。")
+            self.route.set("此档需要模型。请在设置 → 文字整理中允许使用模型服务。")
             return
         try:
             editor = PostEditor(dict(self.cfg, llm_task=task))
