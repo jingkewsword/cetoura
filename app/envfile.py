@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""本地密钥与环境变量：读写仓库根目录的 ``.env``（不进版本控制）。
+"""本地密钥与环境变量：读写设置目录中的 ``.env``（不进版本控制）。
 
 **存储原则**：密钥只落本地文件或系统环境变量，绝不写进 ``config.json``，
 也绝不进 git。``.env.example`` 是提交用的模板，``.env`` 被 .gitignore 排除。
@@ -27,10 +27,10 @@ _ENV_NAME = ".env"
 
 
 def env_path() -> Path:
-    """``.env`` 位置：与 config.json 同目录（开发态=工程根，打包后=exe 同目录）。"""
+    """凭据与 config.json 使用同一目录。"""
     from . import paths
 
-    return paths.base_dir() / _ENV_NAME
+    return paths.settings_dir() / _ENV_NAME
 
 
 def parse(text: str) -> dict[str, str]:
@@ -72,7 +72,7 @@ def upsert(updates: dict[str, str], path: Path | None = None) -> Path:
     target = Path(path) if path is not None else env_path()
     try:
         lines = target.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except FileNotFoundError:
         lines = ["# cetoura 本地配置（不提交到 git）", ""]
 
     written: set[str] = set()
@@ -91,6 +91,7 @@ def upsert(updates: dict[str, str], path: Path | None = None) -> Path:
         if key not in written:
             out.append(f"{key}={value}")
 
+    target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
     for key, value in updates.items():
         os.environ[key] = value

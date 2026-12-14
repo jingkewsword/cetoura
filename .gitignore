@@ -16,6 +16,8 @@ __pycache__/
 
 # ---- 本机数据（便携程序的运行时数据，不进仓库）----
 config.json
+/defaults.json
+/portable.flag
 /dict.txt
 dict.txt.orig
 diag-*.txt

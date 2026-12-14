@@ -106,21 +106,16 @@ if ($Trial) {
         num_threads = 4
         qwen_final = [bool]$CudaPython -or (Test-Path -LiteralPath (Join-Path $out 'models\qwen3-asr\decoder.int8.onnx'))
         stream_preview = Test-Path -LiteralPath (Join-Path $out 'models\x-asr\decoder.onnx')
-        qwen_hotwords = ''
-        normalize_numbers = $false
-        dict_location = 'portable'
-        llm_enabled = $false
-        llm_provider = ''
-        debug_capture = $false
-        log_transcript = $false
     }
-    $cfg | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'config.json') -Encoding utf8NoBOM
+    $cfg | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'defaults.json') -Encoding utf8NoBOM
 }
 Copy-Item (Join-Path $PSScriptRoot "使用说明.txt") (Join-Path $out "使用说明.txt") -Force
 $privateFiles = Get-ChildItem -LiteralPath $out -Recurse -Force | Where-Object {
     $_.Name -in @('dict.txt', 'dict.example.txt', 'debug-sessions', 'logs', 'manifest.jsonl') -or
     $_.Name -like '.env*' -or $_.Name -like 'diag-*.txt' -or $_.Name -like '*.wav'
 }
-if ($privateFiles) { throw "打包目录含词库、凭据或运行数据，请检查构建输入。" }
+if ($privateFiles -or (Test-Path -LiteralPath (Join-Path $out 'config.json'))) {
+    throw "打包目录含个人配置、词库、凭据或运行数据，请检查构建输入。"
+}
 Get-Item (Join-Path $out "$appName.exe") | Select-Object Name, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }
 Write-Host "完成：dist\$appName\$appName.exe（整个文件夹一起拷走即可用）" -ForegroundColor Green
