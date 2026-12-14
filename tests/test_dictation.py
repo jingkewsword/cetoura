@@ -35,15 +35,20 @@ class DictationTests(unittest.TestCase):
                     c._handle_key("release", 3)
                     self.assertEqual(c.state, "idle")
 
-    def test_paste_checks_windows_result(self):
+    def test_unicode_input_checks_windows_result(self):
         self.assertEqual(ctypes.sizeof(hotkeys.INPUT), 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
         with patch.object(hotkeys.user32, "SendInput", return_value=0) as send:
+            with self.assertRaises(ValueError):
+                hotkeys.send_text("不要发送\n下一行")
+            send.assert_not_called()
             with self.assertRaises(OSError):
-                hotkeys.send_paste()
-            _, events, size = send.call_args.args
+                hotkeys.send_text("好R🐳")
+            count, events, size = send.call_args.args
             self.assertEqual(size, ctypes.sizeof(hotkeys.INPUT))
-            self.assertEqual([(e.u.ki.wVk, e.u.ki.dwFlags) for e in events],
-                             [(17, 0), (86, 0), (86, 2), (17, 2)])
+            self.assertEqual(count, 8)
+            self.assertEqual([(e.u.ki.wVk, e.u.ki.wScan, e.u.ki.dwFlags) for e in events],
+                             [(0, unit, flag) for unit in (ord("好"), 82, 0xD83D, 0xDC33)
+                              for flag in (4, 6)])
 
     def test_tail_and_cancelled_preview(self):
         recorder = Recorder({})

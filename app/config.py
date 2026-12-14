@@ -45,11 +45,9 @@ DEFAULTS: dict = {
     "partial_interval": 0.7,
     "partial_window": 12.0,
     "overlay_enabled": True,
-    "overlay_hold_seconds": 3.0,
     "normalize_cjk_spaces": True,
     "apply_dict": True,
     "paste": True,
-    "restore_clipboard": False,
     "beep": True,
     "start_minimized": True,
     # 调试归档与日志原文分别控制，默认均关闭。

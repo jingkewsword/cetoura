@@ -62,7 +62,7 @@ class Overlay:
         self._area = winutil.active_work_area()
         self.win: tk.Toplevel | None = None
         self.canvas: tk.Canvas | None = None
-        self.state = "idle"       # idle / listening / busy / confirm
+        self.state = "idle"       # idle / listening / busy / confirm / flash
         self.text = ""
         self._display_text = ""
         self._display_w = 0
@@ -152,7 +152,10 @@ class Overlay:
         x_text = PAD + 2 * BTN_R + 12
         shown, shown_w = self._display_text, self._display_w
         if shown:
-            cv.create_text(x_text, cy, text=shown, anchor="w", fill=TEXT, font=self._font)
+            wrap = self.state == "flash" and shown_w < self._font.measure(shown)
+            cv.create_text(x_text, cy, text=shown, anchor="w", fill=TEXT,
+                           font=self._font_small if wrap else self._font,
+                           width=shown_w if wrap else 0)
 
         # 音量条（跟着文字右侧走）
         tx = x_text + (shown_w + 12 if shown else 0)
@@ -245,9 +248,11 @@ class Overlay:
         """提示一句话然后自动消失。"""
         if self.win is None:
             self._build()
-        self.state = "idle"
+        self.state = "flash"
         self.text = text
-        self._display_text, self._display_w = self._prepare_text(text)
+        self._display_text = " ".join(text.splitlines())
+        room = max(120, self._area[2] - self._area[0] - 240)
+        self._display_w = min(room, self._font.measure(self._display_text))
         self._show_window()
         self._draw()
         self.hide_after(1.6)

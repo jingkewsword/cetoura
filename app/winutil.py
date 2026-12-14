@@ -27,6 +27,21 @@ TokenElevation = 20
 SW_SHOWNORMAL = 1
 
 
+def blocked_input(hwnd: int) -> bool:
+    """检查已知非编辑控件和只读样式，不读取输入框中的文字。"""
+    name = ctypes.create_unicode_buffer(256)
+    handle = wintypes.HWND(hwnd)
+    if not user32.GetClassNameW(handle, name, len(name)) or not user32.IsWindowEnabled(handle):
+        return True
+    kind = name.value.lower()
+    if kind in {"button", "static", "systreeview32", "syslistview32", "listbox",
+                "shell_traywnd", "progman", "workerw", "#32770"}:
+        return True
+    if kind == "edit" or kind.startswith("richedit"):
+        return bool(user32.GetWindowLongW(handle, -16) & 0x800)  # ES_READONLY
+    return False
+
+
 class MONITORINFO(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
                 ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]

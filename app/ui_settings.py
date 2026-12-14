@@ -128,9 +128,15 @@ class SettingsWindow:
                  font=("Microsoft YaHei UI", 9)).pack(side="left")
         ttk.Button(perm_row, text="以管理员身份重启",
                    command=self.controller.restart_as_admin).pack(side="left", padx=6)
-        ttk.Label(body, text="普通权限下，向管理员窗口自动粘贴可能受限。此时可手动按 Ctrl+V。",
+        ttk.Label(body, text="普通权限下，向管理员窗口自动上屏可能受限。此时可手动按 Ctrl+V。",
                   foreground="#888", wraplength=580, justify="left").grid(
             row=8, column=0, columnspan=2, sticky="w", padx=10)
+
+        self.var_paste = tk.BooleanVar(value=bool(cfg.get("paste", True)))
+        ttk.Checkbutton(body, text="识别完成后自动上屏，关闭后需点浮窗确认", variable=self.var_paste).grid(
+            row=9, column=0, columnspan=2, sticky="w", padx=10, pady=(16, 4))
+        ttk.Label(body, text="直接输入文字，不占用剪贴板。无法输入时自动复制并提示。").grid(
+            row=10, column=0, columnspan=2, sticky="w", padx=10)
 
     # -- 识别页 --------------------------------------------------------
     def _page_asr(self, nb, cfg) -> None:
@@ -221,9 +227,6 @@ class SettingsWindow:
         self.var_partial = tk.BooleanVar(value=bool(cfg.get("partial_enabled", True)))
         ttk.Checkbutton(body, text="实时显示已听写内容（预览模型可在识别页切换）",
                         variable=self.var_partial).grid(row=1, column=0, columnspan=2, sticky="w", padx=10)
-        self.var_paste = tk.BooleanVar(value=bool(cfg.get("paste", True)))
-        ttk.Checkbutton(body, text="识别完成后自动粘贴到当前窗口", variable=self.var_paste).grid(
-            row=2, column=0, columnspan=2, sticky="w", padx=10)
         self.var_norm = tk.BooleanVar(value=bool(cfg.get("normalize_cjk_spaces", True)))
         ttk.Checkbutton(body, text="规整中文里多余的空格", variable=self.var_norm).grid(
             row=3, column=0, columnspan=2, sticky="w", padx=10)
@@ -693,7 +696,7 @@ PRIVACY_TEXT = """cetoura 的隐私行为（默认配置）
 【识别结果】
 · 最近一次成功听写的文字保留在内存中，供手动整理，退出时释放。
 · 默认只在日志里记录时长、字数，不记录文本内容（可在本页打开"日志记录识别文本"）。
-· 回填前先复制。无法确认原输入目标时只复制。默认不恢复旧剪贴板。
+· 直接上屏不会改剪贴板。无法安全输入时复制全文并提示。
 · 开启「调试与语料」后，有文字结果的录音才会和文本一起存到 debug-sessions\\。
 
 【落盘清单（默认）】

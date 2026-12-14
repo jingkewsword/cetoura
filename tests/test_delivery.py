@@ -58,7 +58,8 @@ class DeliveryTests(unittest.TestCase):
 
     @patch("app.hotkeys.user32.GetAsyncKeyState", return_value=0)
     @patch("app.winutil.needs_admin_for_foreground", return_value=False)
-    @patch("app.hotkeys.send_paste")
+    @patch("app.winutil.blocked_input", return_value=False)
+    @patch("app.hotkeys.send_text")
     @patch("pyperclip.copy")
     def test_recheck_focus_and_send_result(self, copy, send, *_):
         c = controller()
@@ -67,11 +68,28 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(c.paste("托盘", None))
         send.assert_not_called()
         with patch("app.winutil.input_target", return_value=TARGET):
+            copy.reset_mock()
             self.assertIsNone(c.paste("新内容", TARGET))
-            send.assert_called_once()
+            send.assert_called_once_with("新内容")
+            copy.assert_not_called()
             send.side_effect = OSError
             self.assertTrue(c.paste("新内容", TARGET))
         copy.assert_called_with("新内容")
+
+    @patch("app.main.tray_mod.set_state")
+    @patch("pyperclip.copy")
+    def test_success_and_failure_visibility(self, copy, _):
+        for reason, duration in ((None, .15), ("无法编辑", 3.5)):
+            c = controller()
+            with patch.object(c, "_type_text", return_value=reason):
+                c.deliver("内容")
+            c.overlay.hide_after.assert_called_once_with(duration)
+            if reason:
+                copy.assert_called_once_with("内容")
+                self.assertIn("已复制", c.overlay.flash.call_args.args[0])
+            else:
+                copy.assert_not_called()
+                c.overlay.flash.assert_not_called()
 
     @patch("app.main.tray_mod.set_state")
     def test_retry_after_copy_failure(self, _):

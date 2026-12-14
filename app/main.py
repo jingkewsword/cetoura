@@ -460,11 +460,12 @@ class Controller:
         self._clear_capture()
         if reason:
             self.overlay.flash(reason)
+            self.overlay.hide_after(3.5)
             self._log_result("仅复制", text)
         else:
             self.overlay.set_text(text, state="idle")
-            self.overlay.hide_after(float(self.cfg.get("overlay_hold_seconds", 3.0)))
-            self._log_result("已发送粘贴按键", text)
+            self.overlay.hide_after(0.15)
+            self._log_result("已发送文字", text)
 
     def _log_result(self, stage: str, text: str) -> None:
         """隐私：默认只记字数，不把识别文本写进日志。"""
@@ -594,52 +595,45 @@ class Controller:
 
         threading.Thread(target=work, daemon=True).start()
 
-    # -- 粘贴 ----------------------------------------------------------
+    # -- 上屏 ----------------------------------------------------------
     def paste(self, text: str, target) -> str | None:
-        """先复制，再仅向仍匹配的原输入目标发送 Ctrl+V。"""
-        import pyperclip
-
-        old = None
-        if self.cfg.get("restore_clipboard", False):
-            try:
-                old = pyperclip.paste()
-            except Exception:  # noqa: BLE001
-                pass
+        """正常路径不读写剪贴板。仅在无法安全输入时复制整段。"""
+        reason = self._type_text(text, target)
+        if not reason:
+            return None
         try:
+            import pyperclip
             pyperclip.copy(text)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("剪贴板不可用：%s", exc)
+        except Exception as exc:
+            log.warning("无法复制听写结果：%s", type(exc).__name__)
             return "clipboard"
+        return f"{reason}，已复制，请按 Ctrl+V 粘贴"
 
+    @staticmethod
+    def _type_text(text, target):
+        if not target:
+            return "找不到输入框"
         for _ in range(30):
             if not any(hotkeys.user32.GetAsyncKeyState(vk) & hotkeys.DOWN
                        for vk in (0x12, 0x10, 0x11, 0x5B, 0x5C)):
                 break
             time.sleep(0.01)
         else:
-            return "已复制，请松开组合键后按 Ctrl+V"
-
-        fallback = "已复制：输入目标已变化或无法确认，请手动粘贴"
-        if target is None or winutil.input_target() != target:
-            return fallback
-        if winutil.needs_admin_for_foreground():
-            return "已复制：目标窗口是管理员权限，请手动粘贴"
-        # 权限查询后再核对一次，不抢回原窗口的焦点。
+            return "组合键未松开"
         if winutil.input_target() != target:
-            return fallback
+            return "焦点已变"
+        if winutil.needs_admin_for_foreground():
+            return "权限不足"
+        if winutil.blocked_input(target[1]):
+            return "无法编辑"
+        if winutil.input_target() != target:
+            return "焦点已变"
         try:
-            hotkeys.send_paste()
-        except Exception as exc:  # noqa: BLE001
-            log.warning("发送粘贴按键失败：%s", exc)
-            return "已复制：未能发送全部粘贴按键，请手动粘贴"
-        if old is not None:
-            def restore() -> None:
-                try:
-                    if pyperclip.paste() == text:
-                        pyperclip.copy(old)
-                except Exception:  # noqa: BLE001
-                    pass
-            self.root.after(300, restore)
+            hotkeys.send_text(text)
+        except ValueError:
+            return "包含特殊字符"
+        except OSError:
+            return "输入未完成"
         return None
 
     # -- 设置 ----------------------------------------------------------
