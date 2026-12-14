@@ -10,7 +10,7 @@ from app import config, gpu, paths
 from app.main import Controller, read_wav
 
 
-def run(models, component, sample, directory):
+def run(models, component, sample, directory, backends=("cuda06", "cuda17")):
     audio = read_wav(sample)
     if not 0 < len(audio) <= 12 * 16000:
         raise ValueError("Choose a non-silent short test sentence")
@@ -30,12 +30,15 @@ def run(models, component, sample, directory):
             c.open_settings()
             settings = c.settings_win
             preview = c.engine._online
-            for name in ("cuda06", "cuda17"):
+            for name in backends:
                 settings.backend.set(gpu.BACKENDS[name])
                 settings.preset.current(1)
+                settings.engines.cleanup.current(1)
+                settings.engines.change_cleanup()
                 assert settings._apply()
                 assert config.load()["final_backend"] == name
                 assert config.load()["llm_task"] == "light"
+                assert config.load()["asr_profiles"][0]["clean_pauses"]
                 assert c.engine._online is preview
                 worker = c.engine.gpu
                 assert worker is not None
@@ -60,7 +63,7 @@ def run(models, component, sample, directory):
                         time.sleep(.01)
                     assert len(delivered) == 1 and c.engine.last_backend == name
                     print(name, "mock delivery ms", round((time.perf_counter()-t0)*1000), flush=True)
-                if name == "cuda17":
+                if name == backends[-1]:
                     worker._process.kill()
                     worker._process.wait(5)
                     assert c.engine.decode_segment(audio) and c.engine.last_backend == "cpu"
@@ -77,6 +80,9 @@ if __name__ == "__main__":
     parser.add_argument("models", type=Path)
     parser.add_argument("component", type=Path)
     parser.add_argument("sample", type=Path)
+    parser.add_argument("--backend", choices=("cuda06", "cuda17"),
+                        help="Only test this worker if there is limited free VRAM")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        run(args.models.resolve(), args.component.resolve(), args.sample, Path(tmp))
+        run(args.models.resolve(), args.component.resolve(), args.sample, Path(tmp),
+            [args.backend] if args.backend else ["cuda06", "cuda17"])
