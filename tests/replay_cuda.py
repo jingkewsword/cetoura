@@ -47,7 +47,7 @@ def run(models, component, sample, directory):
                 assert worker.ready, c.engine.final_status
                 print(name, "warmup seconds", round(time.perf_counter()-t0, 2), flush=True)
                 delivered = []
-                c.paste = lambda text, target: delivered.append(text) or True
+                c.paste = lambda text, target: delivered.append(text)
                 with patch("sounddevice.InputStream") as mic, patch("app.main.tray_mod.set_state"):
                     c.start_recording()
                     send = mic.call_args.kwargs["callback"]

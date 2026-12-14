@@ -59,6 +59,39 @@ class TOKEN_ELEVATION(ctypes.Structure):
     _fields_ = [("TokenIsElevated", wintypes.DWORD)]
 
 
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND), ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
+
+
+user32.GetForegroundWindow.argtypes = ()
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetGUIThreadInfo.argtypes = (wintypes.DWORD, ctypes.POINTER(GUITHREADINFO))
+user32.GetGUIThreadInfo.restype = wintypes.BOOL
+
+
+def input_target() -> tuple[int, int, int, int] | None:
+    """返回前台窗口、焦点 HWND、线程和进程；未知时不允许自动回填。"""
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = wintypes.DWORD()
+    tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    if (not tid or not pid.value or not user32.GetGUIThreadInfo(tid, ctypes.byref(info))
+            or info.hwndActive != hwnd or not info.hwndFocus
+            or user32.GetForegroundWindow() != hwnd):
+        return None
+    return hwnd, info.hwndFocus, tid, pid.value
+
+
 def _process_elevated(pid: int) -> bool | None:
     """True/False=明确；None=查询被拒（通常对方是管理员进程）。"""
     hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)

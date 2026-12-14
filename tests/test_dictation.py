@@ -85,8 +85,9 @@ class DictationTests(unittest.TestCase):
         events = []
         c.post = lambda *args: events.append(args)
         with patch.object(PostEditor, "edit", side_effect=AssertionError):
-            c._decode_worker(np.zeros(10))
-        self.assertEqual(events, [("final", "嗯，我觉得还是先等等。")])
+            c.state, c.session = "decoding", 5
+            c._decode_worker(np.zeros(10), None, 5)
+        self.assertEqual(events, [("final", (5, ("嗯，我觉得还是先等等。", "嗯，我觉得还是先等等。")))])
 
     def test_format_does_not_rewrite(self):
         source = "嗯，先别改。等 Rust 跑完。"

@@ -88,15 +88,16 @@ class OnlineTests(unittest.TestCase):
             c.start_recording()
             self.assertIsNone(c._live.decode)
             send.return_value = "你好。"
-            c._decode_worker(SAMPLES, c._live)
+            c.state = "decoding"
+            c._decode_worker(SAMPLES, c._live, c.session)
             send.assert_called_once_with(c.cfg["asr_profiles"][0], SAMPLES)
-            c.post.assert_called_with("final", "你好。")
+            c.post.assert_called_with("final", (c.session, ("你好。", "你好。")))
             send.side_effect = api.RecognitionError("服务失败")
             c.engine.decode.return_value = "完整原文"
             with patch.object(api, "local_files", return_value=True):
-                c._decode_worker(SAMPLES, LiveTranscript(None))
+                c._decode_worker(SAMPLES, LiveTranscript(None), c.session)
             c.engine.decode.assert_called_once_with(SAMPLES)
-            c.post.assert_called_with("final", "完整原文")
+            c.post.assert_called_with("final", (c.session, ("完整原文", "完整原文")))
 
     def test_polish_pipeline_returns_original_for_review(self):
         c = Controller.__new__(Controller)
@@ -105,8 +106,9 @@ class OnlineTests(unittest.TestCase):
         c.post, c.engine, c.lexicon = Mock(), Mock(), None
         c.engine.decode.return_value = "嗯，这是原文。"
         with patch.object(PostEditor, "edit", return_value="这是原文。"):
-            c._decode_worker(SAMPLES)
-        c.post.assert_called_once_with("dictation", ("嗯，这是原文。", "这是原文。"))
+            c.state, c.session = "decoding", 5
+            c._decode_worker(SAMPLES, None, 5)
+        c.post.assert_called_once_with("final", (5, ("嗯，这是原文。", "这是原文。")))
 
     def test_polish(self):
         cfg = dict(llm_enabled=True, llm_provider="local", llm_local_model="example", llm_task="polish")
