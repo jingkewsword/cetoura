@@ -201,7 +201,7 @@ class SettingsWindow:
         refresh()
 
         self.numbers = tk.BooleanVar(value=cfg.get("normalize_numbers", False))
-        ttk.Checkbutton(body, text="转换明确的数字与单位（零点六B → 0.6B，百分之三十 → 30%）",
+        ttk.Checkbutton(body, text="转换数字、单位和编号（零点六B → 0.6B，幺二幺四 → 1214）",
                         variable=self.numbers).grid(row=8, column=0, columnspan=2, sticky="w", padx=10, pady=8)
 
         self.stream_preview = tk.BooleanVar(value=cfg.get("stream_preview", False) and streaming_ready())
@@ -702,9 +702,9 @@ PRIVACY_TEXT = """cetoura 的隐私行为（默认配置）
 · logs\\app.log  运行日志（时长、错误；不含识别文本）
 
 【网络】
-· 默认零网络请求：不遥测、不上传、不需要账号。
+· 默认本机听写不联网，不需要账号。
 · 下载模型时会访问 Hugging Face 或 hf-mirror。
-· 自动模型润色会将每段文字发给所选服务，默认关闭。轻度整理完全离线。
+· 手动轻度整理和句中停顿清理完全离线。自动模型润色会将每段文字发给所选服务，默认关闭。
 · 手动整理中的模型档位需单独开启模型服务，
   点击生成预览后，才会把本段文字发送给所选服务。
   本机模式只连接本机地址。在线模式可从环境变量、.env 或 DSH 读取凭据。

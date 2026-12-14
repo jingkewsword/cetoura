@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 import uuid
 from pathlib import Path
 
+from .pauses import clean_pauses
+
 log = logging.getLogger("cetoura.llm")
 
 # ---------------------------------------------------------------------------
@@ -73,7 +75,6 @@ def preset_key(value) -> str:
 
 # 只匹配有清楚边界的停顿和起句。单独的“嗯”可能是答复，“那个”可能是指代。
 _CLAUSE = r"(?:^|(?<=[，,。！？；!?;\n]))[ \t]*"
-_PAUSE = re.compile(rf"({_CLAUSE})(?:(?:嗯[，,][ \t]*)?呃+[，,][ \t]*)+(?=\w)")
 _RESTART = re.compile(
     rf"({_CLAUSE})(我觉得|我想说|我的意思是|我们|咱们|我想(?=[，,]))"
     r"(?:[，, \t]*\2)+(?=(?:[，,][ \t]*)?\w)"
@@ -90,7 +91,7 @@ _CORRECTION = re.compile(
 
 def light_edit(source: str) -> str:
     """仅删除匹配到的停顿、重复起句和明确改口，保留其余字符。"""
-    text = _PAUSE.sub(r"\1", source)
+    text = clean_pauses(source)
     text = _STUTTER.sub(r"\1", text)
     text = _RESTART.sub(r"\1\2", text)
     return _CORRECTION.sub(r"\1", text)

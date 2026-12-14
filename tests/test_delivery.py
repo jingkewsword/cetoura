@@ -25,6 +25,25 @@ def controller():
 
 
 class DeliveryTests(unittest.TestCase):
+    def test_local_pauses_preserve_original_and_never_call_service(self):
+        c = controller()
+        c.cfg.update(asr_active="local", normalize_numbers=True, llm_enabled=True,
+                     asr_profiles=[dict(online_asr.LOCAL, clean_pauses=True)])
+        c.engine.decode.return_value = "我觉得，嗯，应该先看小鱼幺二幺四吧。"
+        with patch("app.main.PostEditor") as editor, patch("app.online_asr.transcribe") as send:
+            c._decode_worker(np.ones(16000), None, 3)
+            c.post.assert_called_once_with("final", (3, (
+                "我觉得，嗯，应该先看小鱼1214吧。", "我觉得应该先看小鱼1214吧。")))
+            editor.assert_not_called()
+            send.assert_not_called()
+
+    def test_no_implicit_pause_or_number_cleanup(self):
+        c = controller()
+        raw = "我觉得，嗯，应该先看小鱼幺二幺四吧。"
+        c.engine.decode.return_value = raw
+        c._decode_worker(np.ones(16000), None, 3)
+        c.post.assert_called_once_with("final", (3, (raw, raw)))
+
     def test_press_keeps_original_target(self):
         c = controller()
         c.capturing_key = False

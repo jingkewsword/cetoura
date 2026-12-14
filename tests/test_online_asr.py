@@ -122,6 +122,30 @@ class OnlineTests(unittest.TestCase):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_cleanup_switch_is_per_profile(self):
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        cfg = dict(config.DEFAULTS, asr_profiles=[QWEN])
+        settings = SettingsWindow(Mock(root=root, cfg=cfg))
+        settings.open()
+        page = settings.engines
+        self.assertEqual(page.cleanup.current(), 0)
+        page.cleanup.current(1)
+        page.cleanup.event_generate("<<ComboboxSelected>>")
+        root.update()
+        saved = dict(cfg)
+        page.apply(saved)
+        self.assertTrue(api.active(saved)["clean_pauses"])
+        self.assertFalse(api.active(saved)["polish"])
+        page.table.selection_set("one")
+        root.update()
+        self.assertEqual(page.cleanup.current(), 0)
+        page.table.selection_set("local")
+        root.update()
+        self.assertEqual(page.cleanup.current(), 1)
+        settings._close()
+
     def test_bailian_text_credentials(self):
         root = tk.Tk()
         self.addCleanup(root.destroy)

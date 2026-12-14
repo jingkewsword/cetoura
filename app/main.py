@@ -31,6 +31,7 @@ from .archive import Archive
 from .asr import AsrEngine, ModelMissing
 from .segments import LiveTranscript
 from .llm import PostEditor
+from .pauses import clean_pauses
 from .overlay import Overlay
 from .pillwin import PillWindow
 from .ui_settings import SettingsWindow
@@ -392,7 +393,9 @@ class Controller:
             original = text
             if not current():
                 return
-            if text and profile.get("polish") and self.cfg.get("llm_provider") not in (None, "", "auto"):
+            if text and profile.get("clean_pauses"):
+                text = clean_pauses(text)
+            elif text and profile.get("polish") and self.cfg.get("llm_provider") not in (None, "", "auto"):
                 try:
                     editor = PostEditor(dict(self.cfg, llm_enabled=True, llm_task="polish"))
                     text = editor.edit(text)
@@ -407,7 +410,8 @@ class Controller:
                     "mode": self.cfg.get("mode"),
                     "language": self.cfg.get("language"),
                     "raw": raw,
-                    "llm": text != original,
+                    "llm": bool(profile.get("polish") and text != original),
+                    "clean_pauses": bool(profile.get("clean_pauses")),
                 })
             if current():
                 self.post("final", (session, (original, text)))
@@ -659,7 +663,10 @@ class Controller:
                            ("model_dir", "language", "num_threads", "vad_model", "engine",
                             "qwen_final", "qwen_hotwords", "stream_preview", "partial_enabled"))
         switch_backend = self.cfg.get("final_backend") != new_cfg.get("final_backend")
-        reload_model |= online_asr.active(self.cfg) != online_asr.active(new_cfg)
+        # Changing only text cleanup must not unload the resident speech model.
+        reload_model |= (online_asr.remote(self.cfg) != online_asr.remote(new_cfg) or
+                         online_asr.local_config(self.cfg).get("model_dir") !=
+                         online_asr.local_config(new_cfg).get("model_dir"))
         if asr_keys:
             envfile.upsert(asr_keys)
         cfg_mod.save(new_cfg)

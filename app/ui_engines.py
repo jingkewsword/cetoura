@@ -14,6 +14,13 @@ from .llm import PostEditor
 KINDS = {"local": "本地模型", "qwen": "千问 3.1 Flash", "openai": "OpenAI 兼容转写"}
 
 
+CLEANUP = ("不处理", "只清理句中停顿（本机）", "模型润色（向所选服务发送文字）")
+
+
+def cleanup_index(profile):
+    return 1 if profile.get("clean_pauses") else (2 if profile.get("polish") else 0)
+
+
 class EnginePage:
     def __init__(self, body, cfg):
         self.body = body
@@ -24,9 +31,9 @@ class EnginePage:
         box = ttk.Frame(body)
         box.pack(fill="both", expand=True, pady=10)
         self.table = t = ttk.Treeview(box, columns=("name", "kind", "edit"), show="headings",
-                                      selectmode="browse", height=7)
+                                      selectmode="browse", height=6)
         for col, label, width in (("name", "配置名称", 210), ("kind", "定稿引擎", 180),
-                                  ("edit", "自动润色", 90)):
+                                  ("edit", "上屏前", 95)):
             t.heading(col, text=label, anchor="w")
             t.column(col, width=width)
         scroll = ttk.Scrollbar(box, command=t.yview)
@@ -42,19 +49,34 @@ class EnginePage:
         self.remove = ttk.Button(bar, text="删除", command=self.delete)
         self.remove.pack(side="left")
         ttk.Button(bar, text="测试连接", command=self.test).pack(side="right")
+        row = ttk.Frame(body)
+        row.pack(fill="x", pady=(12, 0))
+        ttk.Label(row, text="上屏前处理").pack(side="left", padx=(0, 8))
+        self.cleanup = ttk.Combobox(row, state="readonly", width=36, values=CLEANUP)
+        self.cleanup.pack(side="left")
+        self.cleanup.bind("<<ComboboxSelected>>", self.change_cleanup)
         self.info = ttk.Label(body, wraplength=545, justify="left", foreground="#175b70")
         self.info.pack(fill="x", pady=(12, 5))
         self.status = ttk.Label(body, wraplength=545, foreground="#955000")
         self.status.pack(fill="x")
         ttk.Label(body, wraplength=550, text="实时预览使用「识别」页的本地模型。服务定稿只在录音结束后发送整段音频。"
-                  "自动润色会把文字发给「AI 整理」所选服务，可能产生费用。").pack(side="bottom", anchor="w", pady=8)
+                  "停顿清理不调用模型。模型润色会把文字发给「AI 整理」所选服务，可能产生费用。").pack(side="bottom", anchor="w", pady=8)
         self.refresh()
+
+    def change_cleanup(self, *_):
+        p = self.items[self.current]
+        p.update(clean_pauses=self.cleanup.current() == 1, polish=self.cleanup.current() == 2)
+        self.table.set(self.current, "edit", self._summary(p))
+
+    @staticmethod
+    def _summary(p):
+        return ("关闭", "本机停顿清理", "模型润色")[cleanup_index(p)]
 
     def refresh(self):
         t = self.table
         t.delete(*t.get_children())
         for i, p in self.items.items():
-            t.insert("", "end", iid=i, values=(p["name"], KINDS[p["kind"]], "开启" if p.get("polish") else "关闭"))
+            t.insert("", "end", iid=i, values=(p["name"], KINDS[p["kind"]], self._summary(p)))
         t.selection_set(self.current)
         t.see(self.current)
         self.select()
@@ -65,6 +87,7 @@ class EnginePage:
         self.current = self.table.selection()[0]
         self.remove.configure(state="disabled" if self.current == "local" else "normal")
         p = self.items[self.current]
+        self.cleanup.current(cleanup_index(p))
         if p["kind"] == "local":
             detail = "音频留在本机  ·  " + (p.get("folder") or "使用「识别」页的模型目录")
         else:
@@ -126,9 +149,7 @@ class EnginePage:
         fallback = tk.BooleanVar(win, value=old.get("fallback", True))
         check = ttk.Checkbutton(form, text="服务失败时，用本地模型重新识别整段", variable=fallback)
         check.grid(row=10, sticky="w")
-        polish = tk.BooleanVar(win, value=old.get("polish", False))
-        ttk.Checkbutton(form, text="定稿后自动润色（向 AI 整理服务发送文字）",
-                        variable=polish).grid(row=11, sticky="w", pady=6)
+        ttk.Label(form, text="上屏前处理可在听写引擎列表下方单独设置。").grid(row=11, sticky="w", pady=6)
 
         def provider():
             return next(k for k, label in KINDS.items() if label == kind.get())
@@ -152,7 +173,8 @@ class EnginePage:
 
         def save():
             i = ident or uuid.uuid4().hex
-            p = dict(id=i, name=name.get().strip(), kind=provider(), polish=polish.get())
+            p = dict(id=i, name=name.get().strip(), kind=provider(),
+                     polish=cleanup_index(old) == 2, clean_pauses=cleanup_index(old) == 1)
             if not p["name"] or any(j != i and a["name"] == p["name"] for j, a in self.items.items()):
                 return messagebox.showerror("配置名称", "请输入未被使用的名称。", parent=win)
             try:

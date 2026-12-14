@@ -1,11 +1,52 @@
-"""只转换有明确单位或百分号语境的中文数字。"""
+"""转换明确的计量、百分比及逐位口述的编号，保留口语中的约数。"""
 
 from __future__ import annotations
 
 import re
 
 
-_DIGITS = str.maketrans("零〇一二三四五六七八九", "00123456789")
+_DIGITS = str.maketrans("零〇一二三四五六七八九幺壹", "0012345678911")
+_SERIAL = re.compile(r"[0-9零〇一二三四五六七八九幺壹么]{2,}")
+_LABEL = re.compile(
+    r"(?:编号|尾号|号码|工号|房间号|手机号|电话|验证码|订单号|账号|端口|邮编|"
+    r"代码|型号|版本号|显卡|RTX|GTX|RX|PR|issue)[ \t]*(?:是|为|[:：#])?[ \t]*$",
+    re.I,
+)
+_DEVICE = re.compile(r"[ \t]*(?:[KMGTP]i?B|[kMG]?Hz|fps|[Ww]|[Gg]|XT|Ti)(?![a-zA-Z0-9_])")
+_VERSION = re.compile(
+    r"(?P<name>版本(?:号)?|Python|Rust|(?<![A-Za-z])v)[ \t]*(?:是|为)?[ \t]*"
+    r"(?P<value>[零〇一二三四五六七八九0-9]+(?:点[零〇一二三四五六七八九0-9]+){1,3})"
+    r"(?![零〇一二三四五六七八九0-9十百千万亿点])", re.I,
+)
+
+
+def _serial(match: re.Match[str]) -> str:
+    raw = match[0]
+    before = match.string[max(0, match.start()-16):match.start()]
+    after = match.string[match.end():match.end()+12]
+    if before.endswith(("十", "百", "千", "万", "亿", "几", "点", "百分之")) or after.startswith(
+        ("十", "百", "千", "万", "亿", "点", "俩", "两", "个", "分钟", "天")
+    ):
+        return raw
+    # “么”通常是助词，只有重复出现在交替读数中才当作“幺”的误写。
+    if "么" in raw:
+        if before.endswith(("什", "怎", "这", "那", "多", "要", "为什")) or not re.fullmatch(
+            r"(?:么[0-9零〇一二三四五六七八九]){2,}", raw
+        ):
+            return raw
+        raw = raw.replace("么", "幺")
+    explicit = "幺" in raw or "壹" in raw or _DEVICE.match(after)
+    long_code = len(raw) >= 5 and ("零" in raw or "〇" in raw)
+    if _LABEL.search(before) or long_code or (len(raw) >= 3 and explicit):
+        return raw.translate(_DIGITS)
+    return match[0]
+
+
+def _version(match: re.Match[str]) -> str:
+    prefix = match[0][:-len(match["value"])]
+    return prefix + match["value"].translate(_DIGITS).replace("点", ".")
+
+
 _PLACES = {"千": 1000, "百": 100, "十": 10}
 _CHARS = "零〇一二两三四五六七八九十百千万亿点"
 # 先取完整数字串，再校验语法，避免只改写“三四分钟”的后半截。
@@ -13,8 +54,8 @@ _CANDIDATE = re.compile(
     rf"(?<![{_CHARS}0-9A-Za-z_几])"
     rf"(?:百分之(?P<percent>[{_CHARS}]+)(?![{_CHARS}0-9%％])"
     rf"|(?P<number>[{_CHARS}]+)(?P<unit>"
-    r"[ \t]*(?:[KMGT]i?B|B|[kMG]?Hz|ms|fps)(?![A-Za-z0-9_])"
-    r"|毫秒|秒钟?|分钟|个?小时|个月|年(?!级)|月|日|天(?!下)"
+    r"[ \t]*(?:[KMGTP]i?B|B|[kMG]?Hz|ms|fps|[Gg]|[Ww])(?![A-Za-z0-9_])"
+    r"|毫秒|秒钟?|分钟|个?小时|个月|年(?!级)|月|日|天(?!下)|帧|像素|瓦(?!片)|兆赫|赫兹"
     r"|美元|欧元|港元|元(?!素|旦|组|次)|块钱|公里|厘米|毫米|米|公斤|千克|毫升|摄氏度))"
 )
 
@@ -71,4 +112,5 @@ def _replace(match: re.Match[str]) -> str:
 
 
 def normalize_numbers(text: str) -> str:
-    return _CANDIDATE.sub(_replace, text)
+    text = _VERSION.sub(_version, text)
+    return _CANDIDATE.sub(_replace, _SERIAL.sub(_serial, text))
