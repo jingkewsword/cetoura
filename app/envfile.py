@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 _ENV_NAME = ".env"
@@ -94,3 +95,31 @@ def upsert(updates: dict[str, str], path: Path | None = None) -> Path:
     for key, value in updates.items():
         os.environ[key] = value
     return target
+
+
+REGIONS = {"北京": "cn-beijing", "新加坡": "ap-southeast-1"}
+
+
+def bailian_host(workspace, region):
+    if not re.fullmatch(r"[a-zA-Z0-9-]+", workspace) or region not in REGIONS:
+        raise ValueError("请填写百炼工作空间 ID 并选择地域。")
+    return f"https://{workspace}.{REGIONS[region]}.maas.aliyuncs.com"
+
+
+def remove_asr_keys(before, after):
+    def refs(cfg):
+        llm = cfg.get("llm_qwen_ref", "")
+        llm_refs = {llm} if re.fullmatch(r"CETOURA_LLM_[0-9A-F]{32}", llm) else set()
+        return llm_refs | {p["key_ref"] for p in cfg.get("asr_profiles", [])
+                if re.fullmatch(r"CETOURA_ASR_[0-9A-F]{32}", p.get("key_ref", ""))}
+
+    obsolete = refs(before) - refs(after)
+    if not obsolete:
+        return
+    for ref in obsolete:
+        os.environ.pop(ref, None)
+    target = env_path()
+    if target.exists():
+        lines = target.read_text(encoding="utf-8").splitlines(keepends=True)
+        target.write_text("".join(line for line in lines if line.partition("=")[0].strip()
+                                  not in obsolete), encoding="utf-8")

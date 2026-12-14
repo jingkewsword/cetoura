@@ -1,0 +1,29 @@
+[package]
+name = "cetoura-gpui-overlay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+default-run = "cetoura-gpui-overlay"
+
+[[bin]]
+name = "cetoura-settings"
+path = "src/bin/settings/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+async-channel = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false }
+raw-window-handle = "0.6.2"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.dev]
+debug = 0

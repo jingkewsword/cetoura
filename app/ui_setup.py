@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-"""首次运行 / 缺件时的最小配置向导。
-
-只解决「不配就跑不起来」的那一件事，不做成常驻设置页：
-
-- **ASR 模型**：选已有目录 / 复用 DSH 已下载的 / 打开下载页
-- **LLM（可选）**：填 key，存进 ``.env``（不写 config.json、不进 git）
-
-触发条件见 :func:`missing_requirements`——只有模型真的缺了才弹，
-填一次就够，之后不再打扰。
-"""
+"""缺少识别模型时选择模型目录。可选的在线服务密钥只写入 .env。"""
 
 from __future__ import annotations
 
@@ -26,6 +17,8 @@ log = logging.getLogger("cetoura.setup")
 # provider -> (显示名, 对应的 .env 变量名)
 PROVIDERS: list[tuple[str, str, str]] = [
     ("auto", "自动（有 key 就用）", ""),
+    ("local", "本机服务", ""),
+    ("qwen", "千问（在「文字整理」中配置）", ""),
     ("opencode-go", "OpenCode Go", "OPENCODE_GO_API_KEY"),
     ("deepseek", "DeepSeek 官方", "DEEPSEEK_API_KEY"),
 ]
@@ -61,7 +54,8 @@ class SetupDialog(tk.Toplevel):
         self.saved = False
         self.title("cetoura 首次设置")
         self.resizable(False, False)
-        self.transient(parent)
+        if parent is not None and parent.winfo_viewable():
+            self.transient(parent)
         self.grab_set()
 
         pad = {"padx": 12, "pady": 6}
@@ -69,13 +63,13 @@ class SetupDialog(tk.Toplevel):
 
         ttk.Label(
             self,
-            text="还差一样东西：语音模型",
+            text="设置本地语音模型",
             font=("Microsoft YaHei UI", 11, "bold"),
         ).grid(row=row, column=0, columnspan=3, sticky="w", padx=12, pady=(12, 2))
         row += 1
         ttk.Label(
             self,
-            text="模型是约 239 MB 的 onnx 文件。如果你装过 DSH 的语音插件，可以直接复用，不用重新下。",
+            text="可复用 DSH 的本地模型。只使用在线听写时，选「稍后再说」，从托盘设置进入「听写引擎」。",
             wraplength=440,
             justify="left",
         ).grid(row=row, column=0, columnspan=3, sticky="w", **pad)
@@ -109,7 +103,7 @@ class SetupDialog(tk.Toplevel):
 
         ttk.Label(
             self,
-            text="AI 整理（可选）：填了 key 之后，识别结果会自动去口头语、补标点。",
+            text="AI 整理可选。填写密钥不会自动启用。手动生成预览或单独开启API 清理后，文字会发给所选服务。",
             wraplength=440,
             justify="left",
         ).grid(row=row, column=0, columnspan=3, sticky="w", **pad)
@@ -164,6 +158,12 @@ class SetupDialog(tk.Toplevel):
         return PROVIDERS[0][1]
 
     def _sync_key_hint(self) -> None:
+        if self.provider_var.get() == self._provider_label("qwen"):
+            self.hint.configure(text="此处密钥留空。请在「文字整理 → 服务设置」中填写千问工作空间和密钥。")
+            return
+        if self.provider_var.get() == self._provider_label("local"):
+            self.hint.configure(text="本机服务无需密钥。请在设置中填写本机接口和模型名称。")
+            return
         key = self._provider_key()
         existing = envfile.read()
         if not key:
@@ -216,7 +216,7 @@ class SetupDialog(tk.Toplevel):
         if key:
             env_key = self._provider_key()
             if not env_key:
-                self.hint.configure(text="自动模式下请先选具体服务，再填 key。")
+                self.hint.configure(text="请清空密钥，或选择对应的在线服务。")
                 return
             envfile.upsert({env_key: key})
             log.info("API key 已写入 .env（%s）", env_key)

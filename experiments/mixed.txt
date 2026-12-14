@@ -1,0 +1,20 @@
+用 Rust 重写这个仓库的浮窗。
+我说的是 Rust，不是 Rest。
+把这个 PR 提交到 GitHub 上。
+先在 GitHub 开一个 issue，等会儿再合并。
+今天的工作是调整 workplace 的设置。
+把 workspace 里的文件复制到新目录。
+这个浮窗用 GPUI 写起来怎么样？
+用 Tauri 来做设置窗口可以吗？
+我想试一下 PyTorch 和 CUDA Graph。
+用 PowerShell 跑一遍 Python 脚本。
+显卡推理要用到 KV 缓存。
+请在 Windows Terminal 里打开这个仓库。
+切换分支以前先看一下 git status。
+这个 API 能同时支持中文和 English 吗？
+我说的浮窗就是那个显示文字的小窗口。
+这家服装店就在仓库旁边。
+我的衣服装在箱子里。
+我刚才说错了，先别提交，等我确认。
+给仓库增加一个可选的流式预览。
+帮我记一下今天的会议要点。

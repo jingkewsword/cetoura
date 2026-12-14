@@ -27,8 +27,84 @@ TokenElevation = 20
 SW_SHOWNORMAL = 1
 
 
+def blocked_input(hwnd: int) -> bool:
+    """检查已知非编辑控件和只读样式，不读取输入框中的文字。"""
+    name = ctypes.create_unicode_buffer(256)
+    handle = wintypes.HWND(hwnd)
+    if not user32.GetClassNameW(handle, name, len(name)) or not user32.IsWindowEnabled(handle):
+        return True
+    kind = name.value.lower()
+    if kind in {"button", "static", "systreeview32", "syslistview32", "listbox",
+                "shell_traywnd", "progman", "workerw", "#32770"}:
+        return True
+    if kind == "edit" or kind.startswith("richedit"):
+        return bool(user32.GetWindowLongW(handle, -16) & 0x800)  # ES_READONLY
+    return False
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+user32.MonitorFromWindow.restype = wintypes.HANDLE
+user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+user32.MonitorFromPoint.restype = wintypes.HANDLE
+user32.GetMonitorInfoW.argtypes = (wintypes.HANDLE, ctypes.POINTER(MONITORINFO))
+
+
+def active_work_area() -> tuple[int, int, int, int]:
+    """按听写开始时的前台窗口选屏，没有前台窗口时使用鼠标所在屏。"""
+    hwnd = user32.GetForegroundWindow()
+    monitor = user32.MonitorFromWindow(hwnd, 2) if hwnd else None
+    if not monitor:
+        point = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(point))
+        monitor = user32.MonitorFromPoint(point, 2)
+    info = MONITORINFO(ctypes.sizeof(MONITORINFO))
+    if user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        r = info.rcWork
+        return r.left, r.top, r.right, r.bottom
+    return 0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+
 class TOKEN_ELEVATION(ctypes.Structure):
     _fields_ = [("TokenIsElevated", wintypes.DWORD)]
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND), ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND),
+        ("rcCaret", wintypes.RECT),
+    ]
+
+
+user32.GetForegroundWindow.argtypes = ()
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetGUIThreadInfo.argtypes = (wintypes.DWORD, ctypes.POINTER(GUITHREADINFO))
+user32.GetGUIThreadInfo.restype = wintypes.BOOL
+
+
+def input_target() -> tuple[int, int, int, int] | None:
+    """返回前台窗口、焦点 HWND、线程和进程；未知时不允许自动回填。"""
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = wintypes.DWORD()
+    tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    if (not tid or not pid.value or not user32.GetGUIThreadInfo(tid, ctypes.byref(info))
+            or info.hwndActive != hwnd or not info.hwndFocus
+            or user32.GetForegroundWindow() != hwnd):
+        return None
+    return hwnd, info.hwndFocus, tid, pid.value
 
 
 def _process_elevated(pid: int) -> bool | None:

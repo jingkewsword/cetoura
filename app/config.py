@@ -23,36 +23,41 @@ MODEL_ASSETS: dict[str, tuple[int, list[str]]] = {
 
 DEFAULTS: dict = {
     "hotkey": "right ctrl",
-    "mode": "hold",
+    "mode": "hybrid",
+    "dict_location": "portable",
     "device": None,
     "language": "auto",
     "num_threads": 2,
     "use_itn": True,
     "engine": "sensevoice",
+    "qwen_final": False,
+    "final_backend": "cpu",
+    "qwen_hotwords": "",
     "model_dir": "",
     "model_file": "model.int8.onnx",
     "tokens_file": "tokens.txt",
     "vad_model": "",
     "max_seconds": 120,
-    "segment_seconds": 30,
+    "normalize_numbers": False,
+    "stream_preview": False,
     "min_rms": 0.0015,
     "partial_enabled": True,
     "partial_interval": 0.7,
     "partial_window": 12.0,
     "overlay_enabled": True,
-    "overlay_hold_seconds": 3.0,
+    "trim_period": False,
     "normalize_cjk_spaces": True,
     "apply_dict": True,
     "paste": True,
-    "restore_clipboard": False,
     "beep": True,
     "start_minimized": True,
-    # 调试：save 最近 N 条录音与识别结果（默认关闭）
+    # 调试归档与日志原文分别控制，默认均关闭。
     "debug_capture": False,
     "debug_keep": 100,
     "log_transcript": False,
     # LLM 后处理（默认关闭；key 复用 DSH）
     "llm_enabled": False,
+    "llm_task": "none",
     "llm_provider": "",      # 空 = 自动探测（deepseek 官方 / opencode-go）
     "llm_model": "",
     "llm_timeout": 8,
@@ -62,10 +67,12 @@ DEFAULTS: dict = {
 
 
 def default_model_dir() -> str:
+    local = paths.models_dir()
+    if (local / "model.int8.onnx").is_file() and (local / "tokens.txt").is_file():
+        return str(local)
     sd, silero = paths.dsh_model_candidates()
     if (sd / "model.int8.onnx").exists():
         return str(sd)
-    local = paths.models_dir()
     return str(local)
 
 
@@ -77,12 +84,18 @@ def load() -> dict:
             cfg.update(json.loads(path.read_text(encoding="utf-8")))
         except Exception:
             pass
+    if cfg.get("dict_location") not in ("user", "portable"):
+        cfg["dict_location"] = "portable"
+    if paths.base_dir() != paths.dict_path("portable").parent:
+        # 程序目录只读时，配置和词库都使用当前 Windows 用户的数据目录。
+        cfg["dict_location"] = "user"
     if not cfg.get("model_dir") or not Path(cfg["model_dir"]).exists():
         cfg["model_dir"] = default_model_dir()
-    if not cfg.get("vad_model"):
+    if not cfg.get("vad_model") or not Path(cfg["vad_model"]).is_file():
         _, silero = paths.dsh_model_candidates()
+        local = Path(cfg["model_dir"]) / "silero_vad.onnx"
         candidate = silero / "silero_vad.onnx"
-        cfg["vad_model"] = str(candidate) if candidate.exists() else str(paths.models_dir() / "silero_vad.onnx")
+        cfg["vad_model"] = str(local if local.is_file() or not candidate.is_file() else candidate)
     return cfg
 
 

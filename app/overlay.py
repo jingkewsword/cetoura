@@ -10,6 +10,8 @@ import ctypes
 import tkinter as tk
 from tkinter import font as tkfont
 
+from . import winutil
+
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x0800_0000
 WS_EX_TOOLWINDOW = 0x0000_0080
@@ -57,9 +59,10 @@ class Overlay:
     def __init__(self, root: tk.Tk, cfg: dict):
         self.root = root
         self.cfg = cfg
+        self._area = winutil.active_work_area()
         self.win: tk.Toplevel | None = None
         self.canvas: tk.Canvas | None = None
-        self.state = "idle"       # idle / listening / busy / confirm
+        self.state = "idle"       # idle / listening / busy / confirm / flash
         self.text = ""
         self._display_text = ""
         self._display_w = 0
@@ -99,10 +102,7 @@ class Overlay:
         _nofocus(win)
 
     def _max_text_width(self) -> int:
-        try:
-            sw = self.win.winfo_screenwidth() if self.win else self.root.winfo_screenwidth()
-        except Exception:
-            sw = 1920
+        sw = self._area[2] - self._area[0]
         return min(640, max(240, sw - 320))
 
     def _prepare_text(self, text: str) -> tuple[str, int]:
@@ -152,7 +152,10 @@ class Overlay:
         x_text = PAD + 2 * BTN_R + 12
         shown, shown_w = self._display_text, self._display_w
         if shown:
-            cv.create_text(x_text, cy, text=shown, anchor="w", fill=TEXT, font=self._font)
+            wrap = self.state == "flash" and shown_w < self._font.measure(shown)
+            cv.create_text(x_text, cy, text=shown, anchor="w", fill=TEXT,
+                           font=self._font_small if wrap else self._font,
+                           width=shown_w if wrap else 0)
 
         # 音量条（跟着文字右侧走）
         tx = x_text + (shown_w + 12 if shown else 0)
@@ -182,12 +185,12 @@ class Overlay:
     # -- 布局 ----------------------------------------------------------
     def _place(self, width: int) -> None:
         assert self.win is not None
-        sw = self.win.winfo_screenwidth()
-        sh = self.win.winfo_screenheight()
+        left, top, right, bottom = self._area
+        sw = right - left
         w = max(180, min(width, sw - 120))
         self._width = w
-        x = (sw - w) // 2
-        y = sh - H - 110
+        x = left + (sw - w) // 2
+        y = max(top, bottom - H - 70)
         self.win.geometry(f"{w}x{H}+{x}+{y}")
         self.canvas.configure(width=w, height=H)
 
@@ -202,6 +205,7 @@ class Overlay:
 
     # -- 对外状态 ------------------------------------------------------
     def start_listening(self) -> None:
+        self._area = winutil.active_work_area()
         if not self.cfg.get("overlay_enabled", True):
             return
         if self.win is None:
@@ -244,9 +248,11 @@ class Overlay:
         """提示一句话然后自动消失。"""
         if self.win is None:
             self._build()
-        self.state = "idle"
+        self.state = "flash"
         self.text = text
-        self._display_text, self._display_w = self._prepare_text(text)
+        self._display_text = " ".join(text.splitlines())
+        room = max(120, self._area[2] - self._area[0] - 240)
+        self._display_w = min(room, self._font.measure(self._display_text))
         self._show_window()
         self._draw()
         self.hide_after(1.6)

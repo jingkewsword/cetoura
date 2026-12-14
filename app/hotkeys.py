@@ -1,11 +1,5 @@
 # -*- coding: utf-8 -*-
-"""全局热键：直接轮询物理按键状态（GetAsyncKeyState），不依赖键盘钩子。
-
-为什么不用 keyboard 库的钩子：低级键盘钩子会被**后安装的钩子**截断
-（输入法、游戏工具常这么做），表现为"注册成功但永远收不到按键"。
-GetAsyncKeyState 读的是按键物理状态，不经过钩子链，因此更可靠，
-而且能拿到按下/抬起 → 支持"按住说话"。
-"""
+"""轮询 Windows 可见的按键状态。启动轮询不代表已经收到物理按键。"""
 
 from __future__ import annotations
 
@@ -19,6 +13,7 @@ user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 user32.GetAsyncKeyState.restype = ctypes.c_short
 
 DOWN = 0x8000
+HOLD_SECONDS = 0.35
 
 VK_NAMES: dict[int, str] = {
     0x08: "backspace", 0x09: "tab", 0x0D: "enter", 0x13: "pause",
@@ -121,8 +116,15 @@ class KEYBDINPUT(ctypes.Structure):
                 ("dwExtraInfo", ctypes.c_void_p)]
 
 
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long),
+                ("mouseData", ctypes.c_ulong), ("dwFlags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_void_p)]
+
+
 class _INPUTunion(ctypes.Union):
-    _fields_ = [("ki", KEYBDINPUT)]
+    # SendInput 校验整个 INPUT 联合体的大小，即使只发键盘事件。
+    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
 
 
 class INPUT(ctypes.Structure):
@@ -131,17 +133,25 @@ class INPUT(ctypes.Structure):
 
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
 
 
-def send_paste() -> None:
-    """直接发 Ctrl+V（SendInput），不依赖 keyboard 库。"""
-    seq = [(0x11, False), (0x56, False), (0x56, True), (0x11, True)]
-    arr = (INPUT * len(seq))()
-    for idx, (vk, up) in enumerate(seq):
-        arr[idx].type = INPUT_KEYBOARD
-        arr[idx].u.ki.wVk = vk
-        arr[idx].u.ki.dwFlags = KEYEVENTF_KEYUP if up else 0
-    user32.SendInput(len(seq), arr, ctypes.sizeof(INPUT))
+def send_text(text: str) -> None:
+    """一次提交 UTF-16 按下/释放事件，避免粘贴和输入法重组。"""
+    if not text or any(ord(ch) < 32 for ch in text):
+        # 聊天框可能把换行当成发送，不能模拟回车或 Tab。
+        raise ValueError("含换行或控制字符")
+    units = memoryview(text.encode("utf-16-le")).cast("H")
+    events = (INPUT * (2 * len(units)))()
+    for i, unit in enumerate(units):
+        for index, flag in ((2*i, 0), (2*i+1, KEYEVENTF_KEYUP)):
+            event = events[index]
+            event.type = INPUT_KEYBOARD
+            event.u.ki.wScan = unit
+            event.u.ki.dwFlags = KEYEVENTF_UNICODE | flag
+    sent = user32.SendInput(len(events), events, ctypes.sizeof(INPUT))
+    if sent != len(events):
+        raise OSError(f"Windows 仅接收 {sent}/{len(events)} 个输入事件")
 
 
 class HotkeyPoller:

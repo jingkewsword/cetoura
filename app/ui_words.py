@@ -4,8 +4,9 @@
 - 输入框回车 / 点「+ 添加」即加入
 - 词条以胶囊块展示，每块可单独删除
 - 「清空」二次确认
-- 数据仍是同一个 dict.txt：一行一个词条；支持两种写法
-      Acme            纯词条（用于 LLM 纠错词表 + 同音纠错）
+- 在当前选中的 dict.txt 中每行保存一个词条
+      Acme            英文大小写校正
+      Luna|lu na      自定义读音
       迪艾斯艾区=>DSH  错写=>正写（解码后直接替换）
 """
 
@@ -13,9 +14,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
-
-from . import paths
+from tkinter import filedialog, messagebox, ttk
 
 BG = "#f7f8fa"
 CARD = "#ffffff"
@@ -35,14 +34,14 @@ class WordListWindow:
 
     # -- 数据 ----------------------------------------------------------
     def _dict_path(self) -> Path:
-        return paths.dict_path()
+        return self.controller.lexicon_path
 
     def _load(self) -> None:
         self.entries = []
         path = self._dict_path()
         if not path.exists():
             return
-        for raw in path.read_text(encoding="utf-8").splitlines():
+        for raw in path.read_text(encoding="utf-8-sig").splitlines():
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
@@ -52,10 +51,19 @@ class WordListWindow:
         path = self._dict_path()
         header = ("# cetoura 词库\n"
                   "# 一行一个词条：\n"
-                  "#   Acme              纯词条（交给 AI 整理时作为专名表，也会做同音纠错）\n"
+                  "#   Acme              统一英文大小写，普通中文词同音匹配需单独启用\n"
+                  "#   Luna|lu na        自定义读音\n"
                   "#   迪艾斯艾区=>DSH   错写=>正写（识别后直接替换）\n")
         body = "\n".join(self.entries)
-        path.write_text(header + body + ("\n" if body else ""), encoding="utf-8")
+        temp = path.with_suffix(".txt.tmp")
+        try:
+            temp.write_text(header + body + ("\n" if body else ""), encoding="utf-8")
+            temp.replace(path)
+        except OSError as exc:
+            self._load()
+            self._render_chips()
+            messagebox.showerror("词库保存失败", str(exc), parent=self.win)
+            return
         self.controller.reload_dict()
 
     # -- 窗口 ----------------------------------------------------------
@@ -76,7 +84,7 @@ class WordListWindow:
         head.pack(fill="x", padx=24, pady=(20, 6))
         tk.Label(head, text="添加常用词典", bg=BG, fg=TEXT,
                  font=("Microsoft YaHei UI", 13, "bold")).pack(anchor="w")
-        tk.Label(head, text="添加常用的人名、产品名，用于提高语音输入准确率",
+        tk.Label(head, text=str(self._dict_path()), wraplength=500, justify="left",
                  bg=BG, fg=DIM, font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=(2, 0))
 
         row = tk.Frame(win, bg=BG)
@@ -97,6 +105,10 @@ class WordListWindow:
         clear.pack(side="right")
         clear.bind("<Button-1>", lambda _e: self._clear())
 
+        ttk.Button(bar, text="导入文本词典…", command=self._import).pack(side="right", padx=12)
+        self.page = 0
+        ttk.Button(bar, text="下一页", command=lambda: self._page(1)).pack(side="right")
+        ttk.Button(bar, text="上一页", command=lambda: self._page(-1)).pack(side="right")
         self._chips_frame = tk.Frame(win, bg=BG)
         self._chips_frame.pack(fill="both", expand=True, padx=24, pady=(4, 16))
 
@@ -113,6 +125,47 @@ class WordListWindow:
             self.win = None
 
     # -- 交互 ----------------------------------------------------------
+    def _page(self, delta):
+        self.page = max(0, min(self.page + delta, (len(self.entries) - 1) // 15))
+        self._render_chips()
+
+    def _import(self):
+        filename = filedialog.askopenfilename(parent=self.win, title="选择导出的纯文本词典",
+                                              filetypes=[("文本词典", "*.txt *.tsv")])
+        if not filename:
+            return
+        try:
+            data = Path(filename).read_bytes()
+            text = data.decode("utf-16" if data.startswith((b"\\xff\\xfe", b"\\xfe\\xff")) else "utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            messagebox.showerror("请使用 UTF-8 或 UTF-16 文本", str(exc), parent=self.win)
+            return
+        # 只读首列词条。拼音、权重、自动替换规则都不从第三方文件隐式启用。
+        known = set(self.entries)
+        terms = []
+        skipped = 0
+        for raw in text.splitlines():
+            word = raw.split("\t", 1)[0].strip()
+            if not word or word.startswith("#"):
+                continue
+            if (len(word) > 64 or "|" in word or "=>" in word or not word.isprintable()
+                    or word in known):
+                skipped += 1
+                continue
+            known.add(word)
+            terms.append(word)
+        if not terms:
+            messagebox.showinfo("导入词典", "没有新的可导入词条。请使用每行一词的文本。", parent=self.win)
+            return
+        preview = "、".join(terms[:10])[:180]
+        if not messagebox.askyesno("预览导入", f"首列新增 {len(terms)} 条，跳过 {skipped} 条。\n"
+                                    f"{preview}\n\n普通中文词默认不做同音替换。英文词会校正大小写。\n"
+                                    "确认追加到当前词库？", parent=self.win):
+            return
+        self.entries.extend(terms)
+        self._save()
+        self._page(len(self.entries))
+
     def _add(self) -> None:
         text = self.var_input.get().strip()
         if not text:
@@ -127,6 +180,7 @@ class WordListWindow:
             self.var_input.set("")
             return
         self.entries.append(text)
+        self.page = (len(self.entries) - 1) // 15
         self.var_input.set("")
         self._save()
         self._render_chips()
@@ -153,7 +207,9 @@ class WordListWindow:
             return
         for child in frame.winfo_children():
             child.destroy()
-        self.var_count.set(f"已添加：{len(self.entries)}")
+        pages = max(1, (len(self.entries) + 14) // 15)
+        self.page = min(self.page, pages - 1)
+        self.var_count.set(f"{len(self.entries)} 条 · {self.page + 1}/{pages} 页")
         if not self.entries:
             tk.Label(frame, text="还没有词条。在上面输入后按回车即可添加。", bg=BG, fg=DIM,
                      font=("Microsoft YaHei UI", 9)).pack(anchor="w", pady=12)
@@ -161,7 +217,7 @@ class WordListWindow:
         grid = tk.Frame(frame, bg=BG)
         grid.pack(fill="both", expand=True)
         per_row = 3
-        for idx, item in enumerate(self.entries):
+        for idx, item in enumerate(self.entries[self.page*15:self.page*15+15]):
             r, c = divmod(idx, per_row)
             cell = tk.Frame(grid, bg=CARD, highlightthickness=1,
                             highlightbackground=BORDER)

@@ -1,23 +1,17 @@
 # -*- coding: utf-8 -*-
-"""胶囊浮窗 v2：Windows 分层窗口 + PIL 超采样渲染。
-
-修复 v1 的三个问题：
-  1. 弹跳：v1 每帧调用 SetWindowPos 没带 SWP_NOMOVE，把窗口挪到了 (0,0)。
-     现在只用 UpdateLayeredWindow 定位，不再单独移动窗口。
-  2. 锯齿：v1 直接 1x 画圆角矩形（PIL 不做抗锯齿）。现在按 3 倍超采样绘制后
-     用 LANCZOS 缩回，边缘是真正的抗锯齿；另加柔和投影。
-  3. 帧率：只重画变化的部分（音量条），基础胶囊按尺寸缓存。
-"""
+"""不抢焦点的 Win32 分层浮窗。采集线程只更新目标，窗口线程负责插值和绘制。"""
 
 from __future__ import annotations
 
 import ctypes
+import math
 import threading
 import time
 from ctypes import wintypes
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from . import winutil
 
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
@@ -126,18 +120,33 @@ def _font(size: int):
 class PillWindow:
     def __init__(self, cfg: dict):
         self.cfg = cfg
+        self._area = winutil.active_work_area()
         self.on_cancel = lambda: None
         self.on_confirm = lambda: None
         self._lock = threading.Lock()
         self._state = "idle"
         self._text = ""
         self._level = 0.0
-        self._phase = 0
+        self._alpha = 0.0
+        self._shown = False
+        self._wake = threading.Event()
+        self._previous = None
+        self._frame_at = 0.0
+        self._text_at = 0.0
+        self._visual_level = 0.0
+        self._animated_width = 148.0
+        self._label = None
+        self._old_label = None
+        self._label_start = 0
+        self._old_origin = 0
+        self._scroll = self._destination = self._velocity = 0.
+        self._last_base = None
         self._visible = False
         self._dirty = True
         self._width = 0
         self._size = (200, H + 2 * MARGIN)
         self._hide_at = 0.0
+        self._fade_end = 0.0
         self._hwnd = None
         self._thread = None
         self._running = False
@@ -180,25 +189,23 @@ class PillWindow:
                 ready.set()
                 return
             ready.set()
-            last = 0.0
             while self._running:
                 msg = wintypes.MSG()
                 while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
                     user32.TranslateMessage(ctypes.byref(msg))
                     user32.DispatchMessageW(ctypes.byref(msg))
-                now = time.time()
-                if self._state == "listening" and now - last > 0.07:
-                    self._phase = (self._phase + 1) % 8
-                    last = now
-                    with self._lock:
-                        self._dirty = True
-                if self._hide_at and now >= self._hide_at:
-                    self._hide_at = 0.0
-                    self._apply_visible(False)
-                if self._dirty:
-                    self._dirty = False
-                    self._render_frame()
-                time.sleep(0.008)
+                now = time.monotonic()
+                with self._lock:
+                    active = self._visible or self._shown
+                    self._wake.clear()
+                if not active:
+                    self._wake.wait(0.15)
+                    continue
+                if (self._dirty or self._state == "listening" or not self._visible
+                        or (self._hide_at and now >= self._hide_at) or self._animating(now)):
+                    self._render_frame(now)
+                self._wake.wait(max(0, 1 / 60 - (time.monotonic() - now)))
+
         except Exception:
             import logging
 
@@ -213,6 +220,7 @@ class PillWindow:
 
     def destroy(self) -> None:
         self._running = False
+        self._wake.set()
         if self._thread is not None:
             self._thread.join(1.5)
             self._thread = None
@@ -231,7 +239,7 @@ class PillWindow:
                     self.on_cancel()
                 elif cx_r - r <= x <= cx_r + r:
                     self.on_confirm()
-                elif 0 <= x <= w and self._state == "idle":
+                elif 0 <= x <= w and self._state in ("idle", "flash"):
                     self.hide_now()
                 return 0
         except Exception:
@@ -241,83 +249,164 @@ class PillWindow:
     # -- 对外状态 ------------------------------------------------------
     def start_listening(self) -> None:
         with self._lock:
-            self._state, self._text, self._visible = "listening", "", True
-            self._hide_at, self._dirty = 0.0, True
-        self._apply_visible(True)
+            self._area = winutil.active_work_area()
+            self._level = 0
+        self.set_text("")
 
     def set_text(self, text: str, final: bool = False, state: str = "listening") -> None:
         with self._lock:
-            self._text, self._state, self._visible = (text or "").strip(), state, True
-            self._hide_at, self._dirty = 0.0, True
-        self._apply_visible(True)
+            self._text, self._state = (text or "").strip(), state
+            self._visible = self.cfg.get("overlay_enabled", True) or state == "confirm"
+            self._fade_end = self._hide_at = 0.0
+            self._dirty = True
+        self._wake.set()
 
     def set_level(self, level: float) -> None:
         self._level = max(0.0, min(1.0, float(level)))
 
     def show_busy(self) -> None:
-        with self._lock:
-            self._state, self._text, self._visible = "busy", "", True
-            self._hide_at, self._dirty = 0.0, True
-        self._apply_visible(True)
+        self.set_text("识别中…", state="busy")
 
     def show_confirm(self, text: str) -> None:
         self.set_text(text, state="confirm")
 
     def flash(self, text: str) -> None:
         with self._lock:
-            self._state, self._text, self._visible = "idle", (text or "").strip(), True
+            self._state, self._text, self._visible = "flash", text.strip(), True
+            self._hide_at = time.monotonic() + 1.6
+            self._fade_end = 0.0
             self._dirty = True
-        self._apply_visible(True)
-        self.hide_after(1.6)
+        self._wake.set()
 
     def hide_after(self, seconds: float | None = None) -> None:
         delay = float(seconds if seconds is not None else self.cfg.get("overlay_hold_seconds", 3.0))
-        self._hide_at = time.time() + max(0.2, delay)
+        with self._lock:
+            self._hide_at = time.monotonic() + max(0., delay)
+            # 短提示按总时长计，淡出也必须在截止时间内完成。
+            self._fade_end = self._hide_at if delay <= .2 else 0.
+            if self._fade_end:
+                self._hide_at -= min(.08, max(0., delay) / 2)
+        self._wake.set()
 
     def hide_now(self) -> None:
-        self._hide_at = 0.0
-        self._apply_visible(False)
+        with self._lock:
+            self._fade_end = self._hide_at = 0.0
+            self._visible = False
+        self._wake.set()
 
     def is_visible(self) -> bool:
-        return self._visible
+        return self._shown
 
-    # -- 几何 ----------------------------------------------------------
-    def _apply_visible(self, visible: bool) -> None:
-        self._visible = visible
-        if self._hwnd:
-            user32.ShowWindow(self._hwnd, 8 if visible else 0)
+    def _animating(self, now: float) -> bool:
+        return (self._alpha < 1 or now - self._text_at < .32
+                or self._scroll != self._destination
+                or abs(self._animated_width - self._target_width) > .5)
 
     def _position(self, w: int, h: int) -> tuple[int, int]:
-        sw = user32.GetSystemMetrics(0)
-        sh = user32.GetSystemMetrics(1)
-        return (sw - w) // 2, sh - h - 96
+        left, top, right, bottom = self._area
+        return (left + right - w) // 2, max(top, bottom - h - 56)
 
     def _max_text_width(self) -> int:
-        return min(620, max(240, user32.GetSystemMetrics(0) - 340))
+        return min(620, max(240, self._area[2] - self._area[0] - 340))
 
-    def _prepare(self, text: str) -> tuple[str, float]:
-        text = (text or "").strip()
-        if not text:
-            return "", 0.0
-        max_w = self._max_text_width()
-        width = self._font.getlength(text)
-        if width <= max_w:
-            return text, width
-        s = text
-        while s and self._font.getlength("…" + s) > max_w:
-            s = s[1:]
-        s = "…" + s
-        return s, self._font.getlength(s)
+    def _notice(self, text: str) -> Image.Image:
+        # 提示要同时看见原因和操作。窄屏时允许两行，避免按听写内容截尾。
+        room = min(800, max(176, self._area[2] - self._area[0] - 160))
+        for font in (self._font, self._small):
+            if font.getlength(text) <= room:
+                lines = [text]
+                break
+            mid = len(text) // 2
+            lines = [text[:mid], text[mid:]]
+            if max(map(font.getlength, lines)) <= room:
+                break
+        width = math.ceil(max(map(font.getlength, lines))) + 2
+        label = Image.new("L", (width, H))
+        draw = ImageDraw.Draw(label)
+        for i, line in enumerate(lines):
+            y = H // 2 if len(lines) == 1 else H // 2 - 11 + 22 * i
+            draw.text((0, y), line, font=font, fill=255, anchor="lm")
+        return label if width <= room else label.resize((room, H), Image.Resampling.LANCZOS)
+
+    def _layout_text(self, state: str, text: str, now: float) -> None:
+        previous = self._previous
+        self._previous = state, text
+        self._text_at = now
+        self._old_label = None
+        text = " ".join(text.splitlines())
+        if state == "flash":
+            self._label = self._notice(text)
+            self._target_width = max(176, self._width_for(self._label.width, state))
+            self._scroll = self._destination = self._velocity = 0.
+            return
+
+        # 缓存至少两个视口的字形，长听写不用反复测量、栅格化整篇内容。
+        room = self._max_text_width()
+        count = math.ceil(2 * room / self._font.size) + 4
+        while True:
+            tail = text[-count:]
+            length = math.ceil(self._font.getlength(tail))
+            if length >= room * 2 or count >= len(text):
+                break
+            count *= 2
+        start = len(text) - len(tail)
+        self._target_width = max(176, self._width_for(min(room, length), state))
+        self._destination = max(0, length - room)
+        if previous and previous[0] == state == "listening" and text and previous[1]:
+            # 新缓存可能丢掉了左端若干字，也可能因修订而补回。让仍然可见
+            # 的字形保持原屏幕坐标，旧图也跟随同一视口移动。
+            old = " ".join(previous[1].splitlines())
+            shift = (self._font.getlength(old[self._label_start:start])
+                     - self._font.getlength(text[start:self._label_start]))
+            self._scroll -= shift
+            if abs(self._scroll - self._destination) <= room:
+                self._old_label = self._label
+                self._old_origin = round(shift)
+        if self._old_label is None:
+            self._scroll, self._velocity = self._destination, 0.
+        self._label_start = start
+        self._label = Image.new("L", (length + 2, H))
+        if tail:
+            ImageDraw.Draw(self._label).text((0, H//2), tail, font=self._font, fill=255, anchor="lm")
+
+    def _advance_scroll(self, dt: float) -> None:
+        # 临界阻尼的解析解。更新目标时保留速度，避免连续追加时反复从静止起步。
+        delta = self._scroll - self._destination
+        if abs(delta) < .25:
+            self._scroll, self._velocity = self._destination, 0.
+            return
+        if delta * self._velocity > 0:
+            self._velocity = 0.
+        rate = 23.
+        decay = math.exp(-rate * dt)
+        step = (self._velocity + rate * delta) * dt
+        if (delta + step) * delta <= 0:
+            self._scroll, self._velocity = self._destination, 0.
+            return
+        self._scroll = self._destination + (delta + step) * decay
+        self._velocity = (self._velocity - rate * step) * decay
 
     def _width_for(self, text_w: float, state: str) -> int:
         text_x = PAD + 2 * BTN_R + 10
-        bars = (10 + BARS_W) if state in ("listening", "busy") else 0
-        return int(text_x + text_w + bars + 10 + 2 * BTN_R + PAD)
+        bars = (10 + BARS_W) if state == "listening" else 0
+        return math.ceil(text_x + text_w + bars + 10 + 2 * BTN_R + PAD) + 2
 
     # -- 渲染 ----------------------------------------------------------
     def _base(self, w: int, state: str) -> Image.Image:
         """超采样绘制胶囊本体（含投影、按钮），返回 1x 图。"""
-        key = (w, state)
+        # 过渡帧只拉伸无文字的中段。圆角、阴影和两边按钮保持原始比例。
+        if w != 176:
+            template = self._base(176, state)
+            edge = MARGIN + 64
+            width = w + 2 * MARGIN
+            out = Image.new("RGBA", (width, template.height))
+            out.paste(template.crop((0, 0, edge, template.height)))
+            strip = template.crop((edge, 0, edge + 1, template.height))
+            out.paste(strip.resize((width - 2 * edge, template.height)), (edge, 0))
+            out.paste(template.crop((template.width - edge, 0, template.width, template.height)),
+                      (width - edge, 0))
+            return out
+        key = (w, state == "confirm")
         cached = self._cache.get(key)
         if cached is not None:
             return cached
@@ -368,41 +457,84 @@ class PillWindow:
             self._cache[key] = img
         return img
 
-    def _render_frame(self) -> None:
+    def _render_frame(self, now=None) -> Image.Image:
+        now = time.monotonic() if now is None else now
         with self._lock:
-            state, text, phase, level = self._state, self._text, self._phase, self._level
-        shown, shown_w = self._prepare(text)
-        w = max(176, self._width_for(shown_w, state))
-        img = self._base(w, state).copy()
-        d = ImageDraw.Draw(img)
-        x_text = PAD + 2 * BTN_R + 10 + MARGIN
-        cy = H // 2 + MARGIN
-        if shown:
-            d.text((x_text, cy), shown, font=self._font, fill=TEXT, anchor="lm")
-        tx = x_text + (shown_w + 10 if shown else 0)
+            if self._hide_at and now >= self._hide_at:
+                self._visible = False
+                self._hide_at = 0.
+            fade_end = self._fade_end
+            state, text, level = self._state, self._text, self._level
+            visible = self._visible
+            self._dirty = False
+        elapsed = max(0, now - self._frame_at) if self._frame_at else 1/60
+        dt = min(.05, elapsed)
+        self._frame_at = now
+        self._alpha = min(1., self._alpha + dt/.13) if visible else max(0., self._alpha - dt/.14)
+        if fade_end and not visible:
+            self._alpha = min(self._alpha, max(0., (fade_end - now) / .08))
+        self._advance_scroll(elapsed)
+        if self._previous != (state, text):
+            self._layout_text(state, text, now)
+        goal = self._target_width if visible else max(148, self._target_width - 30)
+        self._animated_width += (goal - self._animated_width) * (1 - math.exp(-dt / .052))
+        w = round(self._animated_width)
+        if not self._last_base or self._last_base[:2] != (w, state):
+            self._last_base = w, state, self._base(w, state)
+        img = self._last_base[2].copy()
+        x = PAD + 2 * BTN_R + 10 + MARGIN
+        bars = BARS_W + 10 if state == "listening" else 0
+        room = max(0, w - 2 * (x - MARGIN) - bars)
+        if room:
+            left = round(self._scroll)
+            if state in ("idle", "confirm"):
+                # 定稿可能只显示 150 ms，胶囊展开过程中也应能看到最后几个字。
+                left = max(left, self._label.width - room)
+            mask = self._label.crop((left, 0, left + room, H))
+            ratio = min(1., (now - self._text_at) / .12)
+            if ratio < 1 and self._old_label is not None:
+                origin = left + self._old_origin
+                old = self._old_label.crop((origin, 0, origin + room, H))
+                mask = Image.blend(old, mask, ratio)
+            else:
+                self._old_label = None
+            img.paste(TEXT, (x, MARGIN, x+room, MARGIN+H), mask)
         if state == "listening":
-            wobble = [0.30, 0.65, 1.0, 0.55, 0.30, 0.5, 0.8, 0.4]
+            self._visual_level += (level-self._visual_level) * (1-math.exp(-dt/.065))
+            d = ImageDraw.Draw(img)
+            cy = H // 2 + MARGIN
             for i in range(4):
-                amp = 0.30 + (level * 1.5) * wobble[(phase + i * 2) % 8]
-                bh = max(3, min(17, int(12 * amp)))
-                bx = tx + i * 6
-                d.rounded_rectangle([bx, cy - bh // 2, bx + 3, cy + bh // 2],
-                                    radius=1, fill=ACCENT)
-        elif state == "busy":
-            d.text((tx, cy), "识别中…", font=self._small, fill=DIM, anchor="lm")
-
+                amp = .6 + .4 * math.sin(now*12 - i*1.35)
+                bh = round(3 + amp * (4 + 13*min(1., self._visual_level*6)))
+                bx = w + MARGIN - PAD - 2*BTN_R - 10 - BARS_W + i*6
+                d.rounded_rectangle([bx, cy-bh//2, bx+3, cy+bh//2], radius=1.5, fill=ACCENT)
         self._width = w
-        self._size = (w + 2 * MARGIN, H + 2 * MARGIN)
-        self._blit(img)
+        self._size = img.size
+        if self._alpha > 0:
+            self._blit(img)
+            if not self._shown and self._hwnd:
+                user32.ShowWindow(self._hwnd, 8)
+            self._shown = True
+        elif self._shown:
+            if self._hwnd:
+                user32.ShowWindow(self._hwnd, 0)
+            self._shown = False
+            self._animated_width = 148.
+            self._previous = self._label = self._old_label = None
+            self._scroll = self._destination = self._velocity = 0.
+            self._visual_level = 0.
+            self._frame_at = 0.
         return img
+
+    @staticmethod
+    def _pixels(img: Image.Image) -> bytes:
+        # Pillow 在 C 层完成 alpha 预乘和 BGRA 排列，省去每帧的浮点数组。
+        return img.convert("RGBa").tobytes("raw", "BGRa")
 
     def _blit(self, img: Image.Image) -> None:
         if not self._hwnd:
             return
-        arr = np.array(img, dtype=np.uint8, copy=True)
-        alpha = arr[:, :, 3:4].astype(np.float32) / 255.0
-        arr[:, :, :3] = (arr[:, :, :3].astype(np.float32) * alpha).astype(np.uint8)
-        data = arr.tobytes()
+        data = self._pixels(img)
         w, h = img.size
 
         screen = user32.GetDC(0)
@@ -421,8 +553,8 @@ class PillWindow:
             pos = POINT(*self._position(w, h))
             size = SIZE(w, h)
             src = POINT(0, 0)
-            blend = BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)
-            # 只更新内容与位置；不要再单独 SetWindowPos（v1 的弹跳就是这么来的）
+            blend = BLENDFUNCTION(AC_SRC_OVER, 0, round(255*self._alpha), AC_SRC_ALPHA)
+            # 同时更新内容和位置，避免单独移动窗口造成跳动。
             user32.UpdateLayeredWindow(self._hwnd, screen, ctypes.byref(pos),
                                        ctypes.byref(size), mem, ctypes.byref(src),
                                        0, ctypes.byref(blend), ULW_ALPHA)
