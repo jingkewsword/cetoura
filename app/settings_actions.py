@@ -1,10 +1,12 @@
 """由托盘进程执行的设置操作。读取配置不会触发网络请求。"""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import time
 from tkinter import filedialog, messagebox
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -74,6 +76,64 @@ def _confirmed(title, explanation):
         raise ValueError("已取消。")
 
 
+def prepare_test(cfg, action, values, cancelled):
+    """在后台冻结待测地址和凭据。只有设置窗口确认后才调用返回的函数。"""
+    if action == "test_asr":
+        profile, key = settings_profiles.prepare_probe(cfg, values)
+        if profile["kind"] == "local":
+            return "本地模型无需网络连接。", None
+        endpoint = online_asr.endpoint(profile)
+        key = key or online_asr.credential(profile)
+
+        def probe():
+            start = time.monotonic()
+            online_asr.transcribe(profile, np.zeros(audio.SAMPLE_RATE, dtype=np.float32), key,
+                                  probe=True, cancel_event=cancelled)
+            return f"转写服务已响应，用时 {time.monotonic() - start:.2f} 秒。静音测试未验证识别准确率。", {}
+
+        return f"将发送 1 秒合成静音，可能计费。不读取录音。\n{endpoint}", probe
+
+    service, keys = settings_profiles.prepare_service(cfg, values)
+    editor = PostEditor(dict(service, llm_enabled=True, llm_task="format"))
+    key = keys.get(editor.key_ref) or (editor._resolve_key() if editor.provider != "local" else "")
+    if not editor.model or (editor.provider != "local" and not key):
+        raise ValueError("请检查模型名称和 API Key。")
+    if key and (not key.isascii() or not key.isprintable() or " " in key):
+        raise ValueError("请检查整理服务 API Key 中是否有空格、换行或非英文字符。")
+    editor.timeout = min(editor.timeout, 8)
+    # 手写地址的路径或查询参数可能携带凭据，确认时仅显示目标主机。
+    target = urlsplit(editor.endpoint)
+    if not target.hostname or target.username is not None:
+        raise ValueError("请检查整理服务地址。")
+    sample = "这是一条连接测试。"
+
+    def probe_service():
+        start = time.monotonic()
+        body = json.dumps(editor._payload(sample), ensure_ascii=False).encode("utf-8")
+        if cancelled.is_set():
+            raise ValueError("已取消测试。")
+        try:
+            raw = editor._request(body, key)
+        except ValueError:
+            # 底层异常可能带有请求头或地址中的凭据。
+            raise ValueError("请检查整理服务的地址和 API Key。") from None
+        except RuntimeError as exc:
+            # PostEditor._post 仅保留 HTTP 状态码。
+            if str(exc).startswith("HTTP ") and str(exc)[5:].isdigit():
+                raise ValueError(f"整理服务返回 {exc}，请检查模型、密钥和额度。") from None
+            raise
+        except OSError as exc:
+            if isinstance(getattr(exc, "reason", exc), TimeoutError):
+                raise ValueError("整理服务连接超时，请检查网络或服务状态。") from None
+            raise ValueError("整理服务连接失败，请检查网络和服务地址。") from None
+        if not (editor._extract_text(raw) or "").strip():
+            raise ValueError("整理服务没有返回有效的文字结果，请检查模型和接口。")
+        return f"整理服务已响应，用时 {time.monotonic() - start:.2f} 秒。", {}
+
+    return (f"将发送固定短句“{sample}”，可能计费。不读取听写内容。\n"
+            f"{target.scheme}://{target.netloc} · {editor.model}"), probe_service
+
+
 def run_action(controller, action, values, background, progress):
     """同步操作返回消息与局部更新。耗时操作交给工作线程，完成后回到事件队列。"""
     if action in ("record_hotkey", "selftest"):
@@ -119,19 +179,6 @@ def run_action(controller, action, values, background, progress):
             return "模型已就绪，点击应用加载。", {"model_dir": str(directory)}
 
         return background(fetch)
-    if action == "test_asr":
-        profile, key = settings_profiles.prepare_probe(controller.cfg, values)
-        if profile["kind"] == "local":
-            return "本地模型无需网络连接。", {}
-        _confirmed("测试转写服务",
-                   f"将向以下地址发送 1 秒合成静音，可能计费。\n{online_asr.endpoint(profile)}\n不读取麦克风或历史录音。")
-
-        def probe():
-            start = time.monotonic()
-            online_asr.transcribe(profile, np.zeros(audio.SAMPLE_RATE, dtype=np.float32), key, probe=True)
-            return f"服务已响应，用时 {time.monotonic() - start:.2f} 秒。静音测试未验证识别准确率。", {}
-
-        return background(probe)
     if action == "check_service":
         cfg, keys = settings_profiles.prepare_service(controller.cfg, values)
         editor = PostEditor(dict(cfg, llm_enabled=True, llm_task="format"))

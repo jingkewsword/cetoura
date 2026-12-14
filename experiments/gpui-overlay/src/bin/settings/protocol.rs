@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 
+pub const ASR_ENGINES: &[(&str, &str)] = &[
+    ("qwen", "千问 3.1 Flash · 录完上传"),
+    ("qwen_stream", "千问 3.1 Flash · 流式 · 可能更贵"),
+    ("funasr", "阿里云 FunASR · 流式 · 可能更贵"),
+    ("openai", "OpenAI 兼容转写"),
+    ("local", "本地模型"),
+];
+
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Profile {
@@ -24,11 +32,22 @@ pub struct Profile {
 
 impl Profile {
     pub fn label(&self) -> &'static str {
-        match self.kind.as_str() {
-            "qwen" => "千问 3.1 Flash",
-            "openai" => "OpenAI 兼容转写",
-            _ => "本地模型",
-        }
+        ASR_ENGINES
+            .iter()
+            .find(|(kind, _)| *kind == self.kind)
+            .map_or("请选择识别引擎", |(_, label)| *label)
+    }
+
+    pub fn streaming(&self) -> bool {
+        matches!(self.kind.as_str(), "qwen_stream" | "funasr")
+    }
+
+    pub fn bailian(&self) -> bool {
+        self.kind == "qwen" || self.streaming()
+    }
+
+    pub fn supports_dialect(&self) -> bool {
+        matches!(self.kind.as_str(), "qwen" | "qwen_stream")
     }
 
     pub fn forget_key(&mut self) {
@@ -98,6 +117,26 @@ pub struct Settings {
 }
 
 impl Settings {
+    // A key may follow the same profile between Bailian models at the same address.
+    // Return whether the editor also needs to discard its masked input.
+    pub fn change_engine(&mut self, kind: &str) -> bool {
+        let profile = self.active_mut();
+        if profile.kind == kind {
+            return false;
+        }
+        let was_bailian = profile.bailian();
+        profile.kind = kind.into();
+        let forget_key = !was_bailian || !profile.bailian();
+        if forget_key {
+            profile.forget_key();
+        }
+        if !profile.supports_dialect() {
+            profile.keep_dialect = false;
+        }
+        self.remote = kind != "local";
+        forget_key
+    }
+
     pub fn valid_cleanup(&self) -> bool {
         self.cleanup != "local" || self.pauses || self.repeats
     }
@@ -197,7 +236,10 @@ pub struct Request<'a> {
     pub protocol: u8,
     pub action: &'static str,
     pub page: &'static str,
-    pub settings: &'a Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<&'a Settings>,
 }
 
 impl Request<'_> {
@@ -210,6 +252,9 @@ impl Request<'_> {
 
 #[derive(Deserialize)]
 pub struct Reply {
+    pub probe_id: Option<u64>,
+    #[serde(default)]
+    pub confirm: bool,
     #[serde(default)]
     pub progress: bool,
     #[serde(default)]
@@ -232,6 +277,8 @@ pub fn connect() -> io::Result<(Settings, async_channel::Receiver<Reply>)> {
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             let reply = serde_json::from_str(&line).unwrap_or_else(|_| Reply {
+                probe_id: None,
+                confirm: false,
                 progress: false,
                 ok: false,
                 message: "无法读取确认信息，请重新打开设置核对结果。".into(),
@@ -274,6 +321,41 @@ mod tests {
     }
 
     #[test]
+    fn streaming_engines_warn_about_cost_and_share_only_bailian_keys() {
+        let mut s = sample();
+        s.select("test");
+        let p = s.active_mut();
+        p.has_key = true;
+        p.key = "typed".into();
+        p.keep_dialect = true;
+        p.region = "北京".into();
+        p.fallback = true;
+        for kind in ["qwen_stream", "funasr"] {
+            assert!(!s.change_engine(kind));
+            let p = s.active();
+            assert!(s.remote && p.streaming() && p.bailian());
+            assert!(p.label().contains("流式") && p.label().contains("可能更贵"));
+            assert!(p.has_key && p.key == "typed");
+            assert!(p.region == "北京" && p.workspace.is_empty());
+            assert!(p.fallback);
+            assert_eq!(p.keep_dialect, kind == "qwen_stream");
+            let wire = serde_json::to_value(p).unwrap();
+            assert_eq!(wire["kind"], kind);
+        }
+        assert!(!s.change_engine("qwen"));
+        assert!(!s.active().streaming() && s.active().has_key);
+        assert!(s.change_engine("openai"));
+        assert!(!s.active().has_key && s.active().key.is_empty());
+        s.active_mut().key = "other".into();
+        assert!(!s.change_engine("openai"));
+        assert_eq!(s.active().key, "other");
+        assert!(s.change_engine("funasr"));
+        assert!(s.active().key.is_empty());
+        assert!(s.change_engine("local"));
+        assert!(!s.remote);
+    }
+
+    #[test]
     fn preserves_rules_across_switches() {
         let mut s = sample();
         s.cleanup = "local".into();
@@ -299,7 +381,8 @@ mod tests {
             protocol: 3,
             action: "apply",
             page: "engine",
-            settings: &draft,
+            probe_id: None,
+            settings: Some(&draft),
         }
         .send(&mut out)
         .unwrap();

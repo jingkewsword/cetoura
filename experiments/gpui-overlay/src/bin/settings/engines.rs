@@ -1,4 +1,13 @@
 use super::*;
+use gpui_kit::component::{
+    Disableable,
+    button::Button,
+    menu::{DropdownMenu, PopupMenuItem},
+};
+use protocol::ASR_ENGINES;
+
+pub(super) const STREAMING_NOTICE: &str =
+    "开始录音就会联网，边录边上传音频，可能产生费用。取消录音无法撤回已上传的音频。";
 
 impl Editor {
     fn select_profile(&mut self, id: &str) {
@@ -116,6 +125,55 @@ impl Editor {
         )
     }
 
+    fn engine_picker(&self, cx: &mut Context<Self>) -> Div {
+        let editor = cx.weak_entity();
+        let profile = self.draft.active();
+        let id = profile.id.clone();
+        let kind = profile.kind.clone();
+        let button = Button::new("engine-picker")
+            .w_full()
+            .h(px(35.))
+            .label(profile.label())
+            .accessibility_label(format!("识别引擎，{}", profile.label()))
+            .dropdown_caret(true)
+            .outline()
+            .disabled(self.pending.is_some())
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.min_w(px(300.));
+                for &(value, label) in ASR_ENGINES {
+                    let editor = editor.clone();
+                    let id = id.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(value == kind).on_click(
+                        move |_, _, cx| {
+                            let _ = editor.update(cx, |s, cx| {
+                                if s.pending.is_some() || s.draft.asr_active != id {
+                                    return;
+                                }
+                                if s.draft.change_engine(value) {
+                                    s.inputs.remove("profile_key");
+                                }
+                                s.notice = None;
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                menu
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .w(px(114.))
+                    .flex_none()
+                    .text_size(px(14.))
+                    .child("识别引擎"),
+            )
+            .child(div().flex_1().min_w_0().child(button))
+    }
+
     pub(super) fn engine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let kind = self.draft.active().kind.clone();
         let selected = section("选择方案 · 应用或保存后生效").child(self.profile_picker(cx));
@@ -138,22 +196,15 @@ impl Editor {
                             )),
                     ),
                 )
-                .child(hint("使用千问 3.1 Flash 或其他在线服务时，请先新建方案。"));
+                .child(hint(
+                    "要使用千问、FunASR 或其他在线服务，请先新建方案，再选择识别引擎。",
+                ));
         }
         let mut form = panel()
             .py(px(15.))
             .gap(px(12.))
             .child(self.labeled_field("profile_name", "方案名称", "输入方案名称", window, cx))
-            .child(self.choices(
-                "kind",
-                |s| &mut s.active_mut().kind,
-                &[
-                    ("qwen", "千问 3.1 Flash"),
-                    ("openai", "OpenAI 兼容转写"),
-                    ("local", "本地模型"),
-                ],
-                cx,
-            ));
+            .child(self.engine_picker(cx));
         if kind == "local" {
             form = form
                 .child(
@@ -172,19 +223,16 @@ impl Editor {
                 )
                 .child(hint("此方案使用指定目录，其他参数沿用识别页的设置。"));
         } else {
-            if kind == "qwen" {
+            let bailian = self.draft.active().bailian();
+            if bailian {
                 form = form
-                    .child(hint(
-                        "松开热键后一次性上传整段录音，最长 5 分钟。模型自带润色。",
-                    ))
+                    .child(if self.draft.active().streaming() {
+                        warning(STREAMING_NOTICE)
+                    } else {
+                        hint("结束录音后一次性上传整段音频，最长 5 分钟。模型自带润色。")
+                    })
                     .child(self.choices("region", |s| &mut s.active_mut().region, REGIONS, cx))
-                    .child(self.labeled_field(
-                        "profile_workspace",
-                        "业务空间 ID",
-                        "百炼业务空间 ID",
-                        window,
-                        cx,
-                    ));
+                    .child(self.workspace_field("profile_workspace", window, cx));
             } else {
                 form = form
                     .child(self.labeled_field(
@@ -205,15 +253,15 @@ impl Editor {
             }
             let note = if self.draft.active().has_key {
                 "已配置，留空沿用"
-            } else if kind == "qwen" {
-                "填写该业务空间的 API Key"
+            } else if bailian {
+                "填写所选地域的百炼 API Key"
             } else {
                 "支持免密的服务可留空"
             };
             form = form
                 .child(self.labeled_field("profile_key", "API Key", note, window, cx))
                 .child(hint(
-                    "密钥保存在本机 .env 文件中。更换服务地址或业务空间后需重新填写。",
+                    "密钥保存在本机 .env 文件中。更换服务商、地址、地域或业务空间后需重新填写。",
                 ))
                 .child(divider())
                 .child(
@@ -226,7 +274,7 @@ impl Editor {
                             hint("确认后发送 1 秒合成静音，不读取麦克风，可能产生费用。").flex_1(),
                         ),
                 )
-                .when(kind == "qwen", |el| {
+                .when(self.draft.active().supports_dialect(), |el| {
                     el.child(self.switch(
                         "保留方言表达",
                         "关闭时将方言转为普通话。",
@@ -242,7 +290,7 @@ impl Editor {
                 ));
         }
         div().child(selected).child(
-            section(self.draft.active().label()).child(form).child(
+            section("编辑方案").child(form).child(
                 div()
                     .flex()
                     .justify_between()

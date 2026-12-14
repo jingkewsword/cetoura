@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 
 from . import __version__, asr, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .llm import PRESETS, preset_key
@@ -19,6 +20,7 @@ FLAGS = ("paste", "trim_period", "llm_enabled", "normalize_numbers", "normalize_
          "overlay_enabled", "partial_enabled", "stream_preview", "homophones",
          "debug_capture", "log_transcript")
 LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
+PROBE_TIMEOUT = 10
 
 
 def snapshot(cfg, status, devices=None, archive_status=""):
@@ -96,17 +98,33 @@ def _activate(pid):
     user.EnumWindows(visit, 0)
 
 
+class _Probe:
+    def __init__(self, ident):
+        self.ident = ident
+        self.cancelled = threading.Event()
+        self.confirm = None
+        self.timer = None
+        self.deadline = 0
+
+    def cancel(self):
+        self.cancelled.set()
+        if self.timer:
+            self.timer.cancel()
+
+
 class NativeSettings:
     def __init__(self, controller):
         self.controller = controller
         self.process = None
         self.devices = []
         self.busy = False
+        self.probe = None
 
     def _status(self):
         c = self.controller
         if online_asr.remote(c.cfg):
-            status = "松键后在线定稿 · " + online_asr.active(c.cfg)["name"]
+            mode = "实时在线听写" if online_asr.streaming(c.cfg) else "松键后在线定稿"
+            status = mode + " · " + online_asr.active(c.cfg)["name"]
             if not online_asr.local_files(c.cfg):
                 status += " · 无本地预览或回退"
         else:
@@ -144,6 +162,7 @@ class NativeSettings:
             if device is not None and not any(i == device for _, i in self.devices):
                 self.devices.append((f"{device} · 当前不可用", device))
             self.busy = False
+            self._stop_probe()
             self._send(proc, dict(self._snapshot(), initial_page=initial_page))
         except Exception as exc:
             log.warning("设置组件启动失败：%s", type(exc).__name__)
@@ -189,6 +208,58 @@ class NativeSettings:
             log.warning("后台设置操作失败：%s", type(exc).__name__)
             return dict(ok=False, message="操作未完成，请检查网络和文件访问权限。")
 
+    def _stop_probe(self):
+        if self.probe:
+            self.probe.cancel()
+            self.probe = None
+
+    def _start_probe(self, proc, action, ident, values):
+        if action == "confirm_probe":
+            probe = self.probe
+            if not probe or probe.ident != ident or not probe.confirm:
+                return
+            command, probe.confirm = probe.confirm, None
+        else:
+            self._stop_probe()
+            probe = self.probe = _Probe(ident)
+            cfg = self.controller.cfg.copy()
+
+            def command():
+                return settings_actions.prepare_test(cfg, action, values, probe.cancelled)
+
+        def done(result=None):
+            self.controller.post("settings_done", (proc, ("probe", (timer, result))))
+
+        def worker():
+            if not probe.cancelled.is_set():
+                result = self._result(command)
+                if not probe.cancelled.is_set():
+                    done(result)
+
+        # 准备和联网各自计时。等待用户确认期间不计时，也不占用普通设置操作。
+        probe.deadline = time.monotonic() + PROBE_TIMEOUT
+        timer = probe.timer = threading.Timer(PROBE_TIMEOUT, done)
+        timer.daemon = True
+        timer.start()
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _probe_done(self, timer, result):
+        probe = self.probe
+        if not probe or probe.timer is not timer:
+            return None
+        timer.cancel()
+        probe.timer = None
+        if result is None or time.monotonic() >= probe.deadline:
+            result = dict(ok=False, message=f"测试连接超时（{PROBE_TIMEOUT} 秒），请检查网络或服务状态。")
+        # 准备阶段返回的可调用对象仅保存在主进程，绝不通过管道发送。
+        command = result.pop("patch", None)
+        if callable(command):
+            probe.confirm = command
+            result["confirm"] = True
+        else:
+            self._stop_probe()
+        return dict(result, probe_id=probe.ident)
+
     def handle(self, event, proc, data):
         if event == "settings_done":
             action, reply = data
@@ -202,6 +273,14 @@ class NativeSettings:
                 self.controller.settings_unavailable()
             return
         if proc.poll() is not None:
+            return
+        if event == "settings_done" and action == "probe":
+            reply = self._probe_done(*reply)
+            if reply:
+                try:
+                    self._send(proc, reply)
+                except OSError:
+                    self._stop_probe()
             return
         if event == "settings_progress":
             try:
@@ -217,6 +296,23 @@ class NativeSettings:
                     raise ValueError("设置组件版本不匹配，请使用 0.0.3 随附的组件。")
                 action = data.get("action")
                 values = data.get("settings")
+                if action in ("test_asr", "test_service", "confirm_probe", "cancel_probe"):
+                    ident = data.get("probe_id")
+                    if type(ident) is not int or ident <= 0:
+                        raise ValueError("请使用配套版本的设置组件测试连接。")
+                    if action == "cancel_probe":
+                        if self.probe and self.probe.ident == ident:
+                            self._stop_probe()
+                        return
+                    if action != "confirm_probe" and not isinstance(values, dict):
+                        raise ValueError("设置请求无效。")
+                    try:
+                        self._start_probe(proc, action, ident, values)
+                    except Exception as exc:
+                        self._stop_probe()
+                        log.warning("无法启动连接测试：%s", type(exc).__name__)
+                        self._send(proc, dict(ok=False, probe_id=ident, message="无法启动测试，请稍后重试。"))
+                    return
                 if not isinstance(action, str) or not isinstance(values, dict):
                     raise ValueError("设置请求无效。")
                 if action in ("apply", "save"):
@@ -252,6 +348,7 @@ class NativeSettings:
             log.warning("设置窗口已关闭")
 
     def close(self):
+        self._stop_probe()
         proc, self.process = self.process, None
         if proc:
             try:

@@ -1,6 +1,22 @@
 use super::*;
 use gpui_kit::component::input::{Input, InputContentType, InputEvent, Textarea};
 
+#[derive(Debug, PartialEq, Eq)]
+enum WorkspaceMode {
+    Required,
+    Optional { expanded: bool },
+}
+
+fn workspace_mode(region: &str, workspace: &str) -> WorkspaceMode {
+    if region == "北京" {
+        WorkspaceMode::Optional {
+            expanded: !workspace.trim().is_empty(),
+        }
+    } else {
+        WorkspaceMode::Required
+    }
+}
+
 impl Editor {
     pub(super) fn clear_profile_key(&mut self) {
         self.draft.active_mut().forget_key();
@@ -93,6 +109,63 @@ impl Editor {
             )))
     }
 
+    pub(super) fn workspace_field(
+        &mut self,
+        key: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (region, workspace, id) = if key == "profile_workspace" {
+            let p = self.draft.active();
+            (&p.region, &p.workspace, p.id.as_str())
+        } else {
+            (&self.draft.llm_region, &self.draft.llm_workspace, "llm")
+        };
+        let WorkspaceMode::Optional { expanded } = workspace_mode(region, workspace) else {
+            return self.labeled_field(
+                key,
+                "业务空间 ID",
+                "必填，填写所选地域的业务空间 ID",
+                window,
+                cx,
+            );
+        };
+        let state =
+            window.use_keyed_state(SharedString::from(format!("{key}-{id}")), cx, |_, _| {
+                expanded
+            });
+        let show = *state.read(cx);
+        let toggle = self
+            .button(format!("{key}-toggle"), cx, move |_, cx| {
+                state.update(cx, |open, _| *open = !*open);
+            })
+            .gap(px(6.))
+            .text_size(px(13.))
+            .text_color(rgb(ACCENT))
+            .child(icon(if show { "\u{e70d}" } else { "\u{e76c}" }).text_size(px(11.)))
+            .child("业务空间 ID（可选）");
+        let summary = if !show && !workspace.trim().is_empty() {
+            hint(workspace.clone())
+        } else {
+            hint("北京可留空。遇到权限问题时可填写业务空间 ID。")
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(toggle)
+                    .child(summary.flex_1().min_w_0()),
+            )
+            .when(show, |el| {
+                el.child(self.field(key, "百炼业务空间 ID", false, window, cx))
+            })
+    }
+
     fn instructions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let prompt = self.prompt.get_or_insert_with(|| {
             let input = cx.new(|cx| {
@@ -142,13 +215,7 @@ impl Editor {
                         cx,
                     ))
                     .child(self.choices("llm_region", |s| &mut s.llm_region, REGIONS, cx))
-                    .child(self.labeled_field(
-                        "llm_workspace",
-                        "业务空间 ID",
-                        "百炼业务空间 ID",
-                        window,
-                        cx,
-                    ));
+                    .child(self.workspace_field("llm_workspace", window, cx));
             }
             "local" => {
                 form = form
@@ -187,7 +254,7 @@ impl Editor {
             form = form
                 .child(self.labeled_field("llm_key", "API Key", placeholder, window, cx))
                 .child(hint(
-                    "密钥保存在本机 .env 文件中。更换服务或业务空间后需重新确认密钥。",
+                    "密钥保存在本机 .env 文件中。更换服务、地域或业务空间后需重新确认密钥。",
                 ));
         } else if provider == "auto" {
             form = form.child(hint(
@@ -209,11 +276,19 @@ impl Editor {
                         window,
                         cx,
                     )))
-                    .child(hint("3 至 30 秒"))
-                    .child(div().flex_1())
-                    .child(self.command("check_service", "检查模型配置", cx)),
+                    .child(hint("3 至 30 秒")),
             )
-            .child(hint("检查只核对本机配置，不会向服务发送请求。"));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(self.command("check_service", "检查模型配置", cx))
+                    .child(self.command("test_service", "测试连接", cx)),
+            )
+            .child(hint(
+                "检查配置只在本机进行。测试连接会在你确认后发送固定短句，可能计费。",
+            ));
         let prompt = panel()
             .py(px(16.))
             .gap(px(10.))
@@ -234,5 +309,23 @@ impl Editor {
         div()
             .child(section("上屏前清理与手动整理共用的服务").child(form))
             .child(section("手动整理").child(prompt))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_empty_beijing_workspaces_start_collapsed() {
+        for workspace in ["", "  ", "ws-example"] {
+            assert_eq!(
+                workspace_mode("北京", workspace),
+                WorkspaceMode::Optional {
+                    expanded: workspace == "ws-example"
+                }
+            );
+            assert_eq!(workspace_mode("新加坡", workspace), WorkspaceMode::Required);
+        }
     }
 }

@@ -98,7 +98,7 @@ impl Editor {
             .child(divider())
             .child(row(
                 "最长录音时间（秒）",
-                "可设为 5 至 600 秒。千问在线识别最多支持 300 秒。",
+                "可设为 5 至 600 秒。千问录完上传模式最多支持 300 秒。",
                 div().w(px(92.)).child(seconds),
             ));
         let output = panel()
@@ -219,14 +219,25 @@ impl Editor {
                 section("听写方案")
                     .child(profile)
                     .when(self.draft.remote, |el| {
-                        el.child(warning("所选方案会将整段录音发给识别服务，可能产生费用。本地定稿引擎用于本地方案。"))
+                        el.child(warning(if self.draft.active().streaming() {
+                            engines::STREAMING_NOTICE
+                        } else {
+                            "结束录音后会将整段音频发给识别服务，可能产生费用。"
+                        }))
                     }),
             )
             .child(section("本地定稿引擎").child(panel().child(engine)))
             .child(section("基础模型 · SenseVoice").child(model))
-            .child(section("预览模型").child(panel().child(preview)).when(!self.draft.partial_enabled, |el| {
-                el.child(hint("实时显示已关闭，可在「浮窗与词库」中开启。"))
-            }))
+            .child(
+                section("本地预览模型")
+                    .child(panel().child(preview))
+                    .when(self.draft.active().streaming(), |el| {
+                        el.child(hint("当前方案直接使用流式服务返回的文字预览。"))
+                    })
+                    .when(!self.draft.partial_enabled, |el| {
+                        el.child(hint("实时显示已关闭，可在「浮窗与词库」中开启。"))
+                    }),
+            )
     }
 
     pub(super) fn overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -241,7 +252,11 @@ impl Editor {
             .child(divider())
             .child(self.switch(
                 "实时显示听写内容",
-                "可在识别页切换预览模型。",
+                if d.active().streaming() {
+                    "流式方案使用服务返回的文字。关闭实时显示仍会上传音频。"
+                } else {
+                    "可在识别页切换本地预览模型。"
+                },
                 |s| &mut s.partial_enabled,
                 cx,
             ));
@@ -360,11 +375,13 @@ impl Editor {
             .child(hint("默认在本机识别，录音只保留在内存中。最近一次成功听写的文字留在内存中供手动整理，退出时释放。直接上屏不改剪贴板，无法直接输入时会复制全文并提示。"))
             .child(divider())
             .child("联网与模型服务")
-            .child(hint("选择服务定稿后，结束录音时会发送整段音频。开启 API 清理后，每段听写文字都会发给所选服务。手动轻度整理和本机清理可离线使用。"))
+            .child(hint("在线听写的流式方案从录音开始就联网并上传音频，取消录音无法撤回已上传的部分。其他在线方案在录音结束后整段上传。测试连接经确认后会发送合成静音或固定短句，可能产生费用。"))
+            .child(hint("开启 API 清理后，每段听写文字都会发给所选服务。手动轻度整理和本机清理可离线使用。"))
             .child(hint("手动整理使用模型服务时，点击生成预览才会发送本段文字。本机模式只连接本机地址。下载基础模型会访问 Hugging Face 或 hf-mirror。"))
             .child(divider())
             .child("本机文件")
-            .child(hint("设置写入 config.json，个人词库保存在 dict.txt。删除程序不会删除 %APPDATA%\\jksword\\cetoura 中的用户词库。"))
+            .child(hint("打包版默认把 config.json 和 .env 保存在 %APPDATA%\\jksword\\cetoura。程序目录中有 portable.flag 时，这两个文件随程序保存。"))
+            .child(hint("个人词库 dict.txt 的位置单独设置。删除程序不会删除当前 Windows 用户目录中的词库。"))
             .child(hint("密钥可来自环境变量、本机 .env 文件或 DSH。诊断报告在本机生成，含设备名和路径，分享前请检查。"));
         div()
             .child(section("日志与归档").child(storage))

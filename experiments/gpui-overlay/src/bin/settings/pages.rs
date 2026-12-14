@@ -121,11 +121,15 @@ impl Editor {
                     }
                     *field(&mut s.draft) = value.into();
                     match key {
-                        "kind" | "region" => {
+                        "region" => {
                             s.clear_profile_key();
-                            s.draft.remote = s.draft.active().kind != "local";
+                            s.inputs.remove("profile_workspace");
                         }
-                        "provider" | "llm_region" => s.clear_service_key(),
+                        "llm_region" => {
+                            s.clear_service_key();
+                            s.inputs.remove("llm_workspace");
+                        }
+                        "provider" => s.clear_service_key(),
                         "task" => s.preview.clear(),
                         _ => (),
                     }

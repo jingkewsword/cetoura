@@ -12,6 +12,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use pages::*;
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui::{
     Div, FocusHandle, FontWeight, KeyDownEvent, SharedString, Stateful, TitlebarOptions, Window,
@@ -37,11 +38,28 @@ const PAGES: [(&str, &str, &str); 8] = [
     ("privacy", "隐私与许可", "\u{e72e}"),
 ];
 
+#[derive(PartialEq, Eq, Copy, Clone)]
+enum ProbePhase {
+    Preparing,
+    Confirm,
+    Running,
+}
+
+struct Probe {
+    id: u64,
+    phase: ProbePhase,
+    draft: Settings,
+    message: String,
+    service: &'static str,
+}
+
 struct Editor {
     draft: Settings,
     saved: Settings,
     page: usize,
     pending: Option<&'static str>,
+    probe: Option<Probe>,
+    next_probe_id: u64,
     selecting_device: bool,
     deleting: bool,
     inputs: HashMap<&'static str, Entity<InputState>>,
@@ -52,17 +70,76 @@ struct Editor {
 }
 
 impl Editor {
+    fn probe_control(&self, id: u64, action: &'static str) -> std::io::Result<()> {
+        Request {
+            protocol: 3,
+            action,
+            page: PAGES[self.page].0,
+            probe_id: Some(id),
+            settings: None,
+        }
+        .send(std::io::stdout().lock())
+    }
+
+    fn stop_probe(&mut self) {
+        if let Some(probe) = self.probe.take() {
+            let _ = self.probe_control(probe.id, "cancel_probe");
+            self.notice = Some(("已取消测试。".into(), false));
+        }
+    }
+
+    // The window can always recover even if the host never sends a reply.
+    fn watch_probe(&self, id: u64, phase: ProbePhase, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(10))
+                .await;
+            let _ = this.update(cx, |editor, cx| {
+                if editor
+                    .probe
+                    .as_ref()
+                    .is_some_and(|p| p.id == id && p.phase == phase)
+                {
+                    editor.stop_probe();
+                    editor.notice =
+                        Some(("测试连接超时（10 秒），请检查网络或服务状态。".into(), true));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_probe(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(probe) = self.probe.as_mut() else {
+            return;
+        };
+        if probe.id != id || probe.phase != ProbePhase::Confirm || self.draft != probe.draft {
+            return;
+        }
+        probe.phase = ProbePhase::Running;
+        probe.message = format!("正在测试{}连接，最多等待 10 秒…", probe.service);
+        if self.probe_control(id, "confirm_probe").is_err() {
+            self.probe = None;
+            self.notice = Some(("连接已断开，请重新打开设置。".into(), true));
+        } else {
+            self.watch_probe(id, ProbePhase::Running, cx);
+        }
+    }
+
     fn request(&mut self, action: &'static str, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
+        self.stop_probe();
         let writing = matches!(action, "apply" | "save");
+        let service = matches!(action, "check_service" | "test_service");
         if writing && !self.draft.valid_cleanup() {
             self.go("cleanup");
             self.notice = Some(("请至少选择一项本机清理规则。".into(), true));
             return;
         }
-        if writing || action == "check_service" {
+        if writing || service {
             for (&key, state) in &self.inputs {
                 if !writing && key != "llm_timeout" {
                     continue;
@@ -90,7 +167,7 @@ impl Editor {
         self.draft.sync_cleanup();
         let mut outgoing = self.draft.clone();
         if !writing {
-            if action != "check_service" {
+            if !service {
                 outgoing.llm_key.clear();
             }
             for p in &mut outgoing.asr_profiles {
@@ -99,14 +176,33 @@ impl Editor {
                 }
             }
         }
+        let probe_id = matches!(action, "test_asr" | "test_service").then(|| {
+            self.next_probe_id += 1;
+            self.next_probe_id
+        });
         let request = Request {
             protocol: 3,
             action,
             page: PAGES[self.page].0,
-            settings: &outgoing,
+            probe_id,
+            settings: Some(&outgoing),
         };
         if request.send(std::io::stdout().lock()).is_err() {
             self.notice = Some(("连接已断开，请重新打开设置。".into(), true));
+        } else if let Some(id) = probe_id {
+            self.notice = None;
+            self.probe = Some(Probe {
+                id,
+                phase: ProbePhase::Preparing,
+                draft: self.draft.clone(),
+                message: "正在检查连接参数…".into(),
+                service: if service {
+                    "整理服务"
+                } else {
+                    "转写服务"
+                },
+            });
+            self.watch_probe(id, ProbePhase::Preparing, cx);
         } else {
             self.pending = Some(action);
             self.notice = None;
@@ -115,6 +211,20 @@ impl Editor {
     }
 
     fn received(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        if let Some(id) = reply.probe_id {
+            let Some(probe) = self.probe.as_mut().filter(|p| p.id == id) else {
+                return;
+            };
+            if reply.confirm && reply.ok && probe.phase == ProbePhase::Preparing {
+                probe.phase = ProbePhase::Confirm;
+                probe.message = reply.message;
+            } else {
+                self.probe = None;
+                self.notice = Some((reply.message, !reply.ok));
+            }
+            cx.notify();
+            return;
+        }
         if reply.progress {
             if self.pending.is_some() {
                 self.notice = Some((reply.message, false));
@@ -311,7 +421,6 @@ impl Editor {
                 match action {
                     "record_hotkey" => "请在 4 秒内同时按住要录制的键…",
                     "selftest" => "请在 3 秒内按下要检查的键…",
-                    "test_asr" => "正在测试连接…",
                     "download_models" => self
                         .notice
                         .as_ref()
@@ -322,6 +431,8 @@ impl Editor {
                 .to_owned(),
                 false,
             )
+        } else if let Some(probe) = &self.probe {
+            (probe.message.clone(), false)
         } else {
             self.notice
                 .clone()
@@ -348,6 +459,36 @@ impl Editor {
                     .text_color(rgb(if error { 0xb33922 } else { MUTED }))
                     .child(message),
             );
+        if let Some(probe) = &self.probe {
+            let id = probe.id;
+            bar = bar.child(
+                self.button("cancel-probe", cx, |s, _| s.stop_probe())
+                    .h(px(36.))
+                    .px(px(12.))
+                    .border_color(rgb(LINE))
+                    .hover(|s| s.bg(rgb(TINT)))
+                    .child("取消测试"),
+            );
+            if probe.phase == ProbePhase::Confirm {
+                bar = bar.child(
+                    self.button("confirm-probe", cx, move |s, cx| s.confirm_probe(id, cx))
+                        .h(px(36.))
+                        .px(px(12.))
+                        .bg(rgb(ACCENT))
+                        .text_color(rgb(WHITE))
+                        .hover(|s| s.bg(rgb(0x194da8)))
+                        .child("确认发送"),
+                );
+            }
+            return bar.child(
+                self.button("close-settings", cx, |_, cx| cx.quit())
+                    .h(px(36.))
+                    .px(px(12.))
+                    .border_color(rgb(LINE))
+                    .hover(|s| s.bg(rgb(TINT)))
+                    .child("关闭设置"),
+            );
+        }
         for (label, action) in [
             ("取消", None),
             ("应用", Some("apply")),
@@ -386,6 +527,9 @@ fn icon(glyph: &'static str) -> Div {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.probe.as_ref().is_some_and(|p| p.draft != self.draft) {
+            self.stop_probe();
+        }
         let (page, title, _) = PAGES[self.page];
         let contents = match page {
             "dictate" => self.dictate(window, cx),
@@ -411,6 +555,10 @@ impl Render for Editor {
                 match stroke.key.as_str() {
                     "tab" if stroke.modifiers.shift => window.focus_prev(cx),
                     "tab" => window.focus_next(cx),
+                    "escape" if this.probe.is_some() => {
+                        this.stop_probe();
+                        cx.notify();
+                    }
                     "escape" if this.pending.is_none() => cx.quit(),
                     "s" if stroke.modifiers.control => {
                         this.request("save", cx);
@@ -504,6 +652,8 @@ fn main() -> std::io::Result<()> {
                         prompt: None,
                         preview: String::new(),
                         pending: None,
+                        probe: None,
+                        next_probe_id: 0,
                         notice: None,
                         focus,
                     }
