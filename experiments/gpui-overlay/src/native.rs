@@ -114,6 +114,18 @@ pub struct Surface {
 }
 
 impl Surface {
+    pub fn follow_foreground(&mut self) {
+        let placement = Placement::foreground();
+        self.scale = placement.scale;
+        self.rect = placement.rect;
+        self.inset = -1;
+        self.show();
+    }
+
+    pub fn max_width(&self) -> f32 {
+        ((self.rect.right - self.rect.left) as f32 / self.scale - 28.).max(148.)
+    }
+
     pub fn show(&self) {
         let r = self.rect;
         // Move while hidden first. GPUI handles WM_DPICHANGED synchronously
