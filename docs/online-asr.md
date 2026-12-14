@@ -1,10 +1,29 @@
 # Cetoura 在线听写
 
-## 0.0.3 使用千问 3.1 Flash
+## 0.0.3 选择在线方案
 
-默认在本地听写。选择千问方案后，Cetoura 会在结束录音时把整段音频发到你选定的阿里云百炼工作空间。录音中取消不会上传。请求发出后再取消，Cetoura 会丢弃迟到的结果，已经上传的音频无法撤回。
+默认本地听写。新建方案后在下拉菜单选择引擎，应用后才切换。
 
-1. 在设置中添加听写方案，选择「千问 3.1 Flash」。填写方案名、地域、百炼工作空间 ID 和对应的 API Key。支持北京和新加坡。工作空间 ID 填控制台显示的业务空间 ID，别填空间名称或网址。更换空间或地域后要重新填写密钥。应用设置时，程序将密钥保存在本机的 `.env` 中，`config.json` 只保存密钥引用。请勿分享 `.env`。
+| 引擎 | 音频何时发送 | 预览与定稿 |
+| --- | --- | --- |
+| 千问 3.1 Flash 非流式 | 结束录音时 | 可用本地预览，服务端一次返回全文 |
+| 千问 3.1 Flash 流式 | 录音中 | 千问逐句更新预览并返回定稿，可选保留方言 |
+| FunASR 实时 | 录音中 | FunASR 逐句更新预览并返回定稿 |
+| OpenAI 兼容转写 | 结束录音时 | 可用本地预览，服务端返回全文 |
+
+百炼[北京共享域名](https://help.aliyun.com/zh/model-studio/beijing-access-information)为 `dashscope.aliyuncs.com`。新业务或新功能如遇域名限制，展开业务空间设置，填写控制台的业务空间 ID，使用专属域名。新加坡在此版本使用专属域名。密钥按方案和地址保存，同一方案内只切换百炼语音模型可以沿用。切换地域或业务空间时请重新填写。
+
+### 实时听写
+
+[千问流式](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-client-events)和 [FunASR 实时](https://help.aliyun.com/zh/model-studio/fun-asr-server-events)分别使用 `qwen-audio-3.1-asr-flash-streaming` 和 `fun-asr-realtime`，通过 `wss://<域名>/api-ws/v1/inference` 发送 16 kHz 单声道 PCM16。同一句的预览会被修订，停止录音后等待句子定稿和任务结束。不会追加一次整段在线转写。连接失败时可以按方案设置在本地重试。
+
+**开始录音即联网。** 关闭预览只影响显示。取消会丢弃结果，无法撤回已上传的音频。流式可能更贵，请按[百炼价目表](https://help.aliyun.com/zh/model-studio/model-pricing)核对地域、模型和计费单位。连接测试在窗口内确认后才发送样本。等待时可以切换页面、取消或关窗，最多等待 10 秒。已经发出的请求仍可能计费。
+
+### 千问 3.1 Flash 非流式
+
+非流式在录音中取消不会上传。请求发出后再取消，Cetoura 会丢弃迟到的结果，已经上传的音频无法撤回。
+
+1. 在设置中添加听写方案，选择千问非流式。填写方案名、地域、业务空间 ID（北京可选）和对应的 API Key。应用设置时，程序将密钥保存在本机的 `.env` 中，`config.json` 只保存密钥引用。请勿分享 `.env`。
 2. 如需测试连接，确认目标地址后再发送。测试只上传程序生成的 1 秒静音，可能计费。返回空字符串也可以通过静音测试。它只能验证服务响应，听写效果要用实际语音判断。
 3. 根据需要开启「保留方言」。默认沿用百炼的普通话转写。想尽量保留原话时，请同时关闭上屏前处理。千问模型本身可能整理语气词、重复和改口，当前 [HTTP 接口](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api)没有列出关闭原生润色的参数，无法保证逐字还原。
 4. 应用后，先说一句可以上传的短句，结束录音并检查定稿。每段最多 **5 分钟**。若本机最长录音设为 300 秒或更久，千问方案会在约 299 秒自动结束，为设备送回最后一帧留出时间。超长录音不会截断或分批上传。启用失败回退且本地模型可用时，程序会尝试在本机识别整段录音。
@@ -17,6 +36,7 @@
 
 ```text
 https://{WorkspaceId}.{Region}.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation
+https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation
 ```
 
 请求设置 `X-DashScope-SSE: disable`、`format: "wav"` 和 `sample_rate: "16000"`。只有开启保留方言才发送 `keep_dialect: true`。返回时读取完整的 `output.text`，忽略单句和时间戳。普通听写收到空白或纯标点时按未识别处理。响应缺少完整文本字段、出现服务错误或不是合法 JSON 时，连接测试也会失败。
