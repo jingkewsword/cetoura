@@ -2,6 +2,8 @@
 
 **0.0.3 试用版** · [安装与本版变化](docs/trial-0.0.3.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
 
+[设置设计讨论稿](docs/settings-design.md)逐页说明何时生效、哪些数据会联网或写入文件，以及对应的代码入口。[离线交互版](docs/settings-design.html)可单独下载后用浏览器打开，切换听写方案、文字清理和留存方式，比较数据去向。
+
 Windows 上的本地语音输入。源码默认用右 Ctrl，短按切换录音，长按松开上屏。默认在 CPU 上识别，试用版可选 CUDA 或在线服务定稿。
 
 支持麦克风听写、离线 WAV 转写和可选的手动文字整理。见[听写流程与验证计划](docs/cetoura-roadmap.md)和[模型对照](docs/local-asr-check.md)。
