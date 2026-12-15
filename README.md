@@ -129,13 +129,15 @@ OPENCODE_GO_API_KEY=你的key
 在 Windows 中准备好 Rust MSVC 工具链和 Windows SDK，使用同一版本的主程序与设置组件。
 
 ```powershell
-cargo build --locked --manifest-path experiments/gpui-overlay/Cargo.toml --bin cetoura-settings
+cargo build --locked --manifest-path experiments/gpui-overlay/Cargo.toml --bins
 if ($LASTEXITCODE) { throw 'Settings build failed' }
 $target = (cargo metadata --no-deps --format-version 1 --manifest-path experiments/gpui-overlay/Cargo.toml | ConvertFrom-Json).target_directory
 pwsh -File build.ps1 -SettingsExe (Join-Path $target 'debug\cetoura-settings.exe')
 ```
 
-传入 `-SettingsExe` 的构建不携带旧设置页与旧向导。只运行 Python 或不传该参数时，可使用兼容设置。
+传入 `-SettingsExe` 的构建不携带旧设置页与旧向导，并会带上同目录的 `cetoura-gpui-overlay.exe`。也可用 `-OverlayExe` 单独指定浮窗程序。只运行 Python 或不传设置组件时，可使用兼容设置。
+
+主程序优先使用旁边的 [GPUI 浮窗](experiments/gpui-overlay/README.md)。组件缺失、启动失败或中途退出时，切换至 Win32 分层窗口。识别、上屏和剪贴板操作始终由主程序负责。
 
 输出 `dist\cetoura\`，已有同名目录时另建带时间戳的目录。不会打包当前词库和凭据。
 本机多模型测试可用 `pwsh -File build.ps1 -ModelRoot .\models`，根目录准备 SenseVoice 和 VAD 三个文件，另在 `qwen3-asr/` 放置 [sherpa-onnx 版千问](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) 的三个 ONNX 文件及 tokenizer 目录。识别页可选千问定稿和热词，如需使用右 Alt 和随包可用的千问定稿、X-ASR 预览，可追加 `-Trial`。

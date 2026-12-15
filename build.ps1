@@ -10,7 +10,7 @@
 #>
 
 param([string]$ModelRoot, [string]$Name = "cetoura", [switch]$Trial,
-      [string]$BuildPython, [string]$CudaPython, [string]$SettingsExe,
+      [string]$BuildPython, [string]$CudaPython, [string]$SettingsExe, [string]$OverlayExe,
       [string]$CudaModelRoot = (Join-Path $PSScriptRoot "models"))
 if ($Name -notmatch '^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$') { throw "Invalid name" }
 $ErrorActionPreference = "Stop"
@@ -38,6 +38,12 @@ if ($SettingsExe) {
     $SettingsExe = (Resolve-Path -LiteralPath $SettingsExe -ErrorAction Stop).Path
     $settingsArgs = @("--exclude-module", "app.ui_settings", "--exclude-module", "app.ui_engines",
                       "--exclude-module", "app.ui_setup")
+}
+if ($OverlayExe) {
+    $OverlayExe = (Resolve-Path -LiteralPath $OverlayExe -ErrorAction Stop).Path
+} elseif ($SettingsExe) {
+    $sibling = Join-Path (Split-Path -Parent $SettingsExe) 'cetoura-gpui-overlay.exe'
+    if (Test-Path -LiteralPath $sibling -PathType Leaf) { $OverlayExe = $sibling }
 }
 
 Write-Host "[2/3] PyInstaller 打包（目录版）..."
@@ -97,6 +103,9 @@ if ($CudaPython) {
 }
 if ($SettingsExe) {
     Copy-Item -LiteralPath $SettingsExe -Destination (Join-Path $out "cetoura-settings.exe")
+}
+if ($OverlayExe) {
+    Copy-Item -LiteralPath $OverlayExe -Destination (Join-Path $out "cetoura-gpui-overlay.exe")
 }
 if ($Trial) {
     $cfg = [ordered]@{

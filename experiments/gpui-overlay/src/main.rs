@@ -20,11 +20,14 @@ const SCRIPT: &[(u64, &str)] = &[
     (3500, "明天下午三点去海边拍日落"),
 ];
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Stage {
     Listening,
     Busy,
     Final,
+    Confirm,
+    Flash,
 }
 
 fn event(ms: u64) -> (Stage, &'static str) {
@@ -38,6 +41,39 @@ fn event(ms: u64) -> (Stage, &'static str) {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Command {
+    Show {
+        id: u64,
+        stage: Stage,
+        text: String,
+        start: bool,
+    },
+    Level {
+        level: f32,
+    },
+    Hide {
+        ms: u64,
+    },
+}
+
+fn read_commands() -> async_channel::Receiver<Command> {
+    use std::io::{self, BufRead};
+    let (tx, rx) = async_channel::bounded(64);
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            let Ok(command) = serde_json::from_str(&line) else {
+                break;
+            };
+            if tx.send_blocking(command).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
 struct Pill {
     surface: native::Surface,
     start: Instant,
@@ -46,10 +82,24 @@ struct Pill {
     target: f32,
     opacity: f32,
     stage: Stage,
-    text: &'static str,
+    text: String,
     level: f32,
     verify: bool,
     rendered: u8,
+    id: Option<u64>,
+    hide: Option<Instant>,
+    input_level: f32,
+    scroll: f32,
+    destination: f32,
+}
+
+fn smooth(old: f32, target: f32, dt: f32) -> f32 {
+    let value = target + (old - target) * (-dt / 0.052).exp();
+    if (target - value).abs() < 0.1 {
+        target
+    } else {
+        value
+    }
 }
 
 impl Pill {
@@ -62,73 +112,179 @@ impl Pill {
             target: 176.,
             opacity: 0.,
             stage: Stage::Listening,
-            text: "",
+            text: String::new(),
             level: 0.,
             verify,
             rendered: 0,
+            id: None,
+            hide: None,
+            input_level: 0.,
+            scroll: 0.,
+            destination: 0.,
+        }
+    }
+
+    fn label(&mut self, stage: Stage, text: String, window: &Window) {
+        let mut style = window.text_style();
+        style.font_family = FONT.into();
+        let line = window.text_system().shape_line(
+            text.clone().into(),
+            px(17.),
+            &[style.to_run(text.len())],
+            None,
+        );
+        let controls = if stage == Stage::Listening {
+            138.
+        } else {
+            106.
+        };
+        let full = line.width.as_f32().ceil() + controls;
+        self.target = full.max(176.).min(self.surface.max_width());
+        self.destination = (full - self.target).max(0.);
+        if stage != self.stage || !text.starts_with(&self.text) {
+            // Revisions and a sliding tail replace text at its current pixel position.
+            // Retain shared characters when the sender drops an old prefix.
+            let overlap = self
+                .text
+                .char_indices()
+                .skip(1)
+                .find(|(i, _)| text.starts_with(&self.text[*i..]));
+            if let Some((i, _)) = overlap.filter(|_| stage == self.stage && self.scroll > 0.) {
+                let removed = window.text_system().shape_line(
+                    self.text[..i].to_string().into(),
+                    px(17.),
+                    &[style.to_run(i)],
+                    None,
+                );
+                self.scroll = (self.scroll - removed.width.as_f32()).max(0.);
+            } else {
+                self.scroll = self.destination;
+            }
+        }
+        self.stage = stage;
+        self.text = text;
+        if self.verify {
+            println!(
+                "{stage:?} width={} viewport={:?} scale={}",
+                self.target,
+                window.viewport_size(),
+                window.scale_factor()
+            );
         }
     }
 
     fn tick(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let elapsed = self.start.elapsed();
         let t = elapsed.as_secs_f32();
-        let dt = (t - self.last).min(0.05);
+        let dt = (t - self.last).clamp(0., 0.05);
         self.last = t;
         if self.verify {
             self.surface.verify(window);
         }
-        if t >= 7.4 {
-            self.surface.hide();
+        if self.id.is_none() {
+            let (stage, text) = event(elapsed.as_millis() as u64);
+            if self.text != text {
+                self.label(stage, text.to_owned(), window);
+            }
+            self.input_level =
+                (0.55 + 0.32 * (t * 7.).sin() + 0.13 * (t * 21.).sin()).clamp(0., 1.);
+            self.hide = Some(self.start + Duration::from_millis(7400));
+        }
+        let remaining = self
+            .hide
+            .map(|d| d.saturating_duration_since(Instant::now()).as_secs_f32())
+            .unwrap_or(f32::INFINITY);
+        if remaining <= 0. {
             if self.verify {
                 assert_eq!(self.rendered, 0b111, "Missing render stage");
-                println!("Hidden");
             }
-            cx.quit();
             return false;
         }
-        let (stage, text) = event(elapsed.as_millis() as u64);
-        if self.text != text {
-            self.text = text;
-            self.stage = stage;
-            let mut style = window.text_style();
-            style.font_family = FONT.into();
-            let line = window.text_system().shape_line(
-                text.into(),
-                px(17.),
-                &[style.to_run(text.len())],
-                None,
-            );
-            let controls = if stage == Stage::Listening {
-                138.
-            } else {
-                106.
-            };
-            self.target = (line.width.as_f32().ceil() + controls).max(176.);
-            if self.verify {
-                println!(
-                    "{stage:?} {text} width={} viewport={:?} scale={}",
-                    self.target,
-                    window.viewport_size(),
-                    window.scale_factor()
-                );
-            }
-        }
-        let level = (0.55 + 0.32 * (t * 7.).sin() + 0.13 * (t * 21.).sin()).clamp(0., 1.);
-        self.level += (level - self.level) * (1. - (-dt / 0.065).exp());
-        self.opacity = (t / 0.13).min((7.4 - t) / 0.16).clamp(0., 1.);
-        let goal = if t >= 7.24 {
-            self.target - 28.
-        } else {
-            self.target
-        };
-        self.width += (goal - self.width) * (1. - (-dt / 0.052).exp());
+        self.level = smooth(self.level, self.input_level, dt);
+        self.opacity = (t / 0.13).min(remaining / 0.08).clamp(0., 1.);
+        self.width = smooth(self.width, self.target, dt);
+        self.scroll = smooth(self.scroll, self.destination, dt);
         self.surface.clip(self.width);
         cx.notify();
         true
     }
 }
 
-fn button(confirm: bool, active: bool) -> impl IntoElement {
+async fn run_live(
+    this: gpui::WeakEntity<Pill>,
+    cx: &mut gpui::AsyncWindowContext,
+    mut surface: native::Surface,
+    rx: async_channel::Receiver<Command>,
+) {
+    let mut visible = false;
+    println!("ready");
+    loop {
+        let first = if visible {
+            cx.background_executor()
+                .timer(Duration::from_millis(15))
+                .await;
+            None
+        } else {
+            let Ok(command) = rx.recv().await else { break };
+            Some(command)
+        };
+        if rx.is_closed() && rx.is_empty() && first.is_none() {
+            break;
+        }
+        for command in first
+            .into_iter()
+            .chain(std::iter::from_fn(|| rx.try_recv().ok()))
+        {
+            match command {
+                Command::Show {
+                    id,
+                    stage,
+                    text,
+                    start,
+                } => {
+                    let reset = start || !visible;
+                    if reset {
+                        surface.follow_foreground();
+                        visible = true;
+                    }
+                    if this
+                        .update_in(cx, |pill, window, _| {
+                            if reset {
+                                *pill = Pill::new(surface, false);
+                            }
+                            pill.id = Some(id);
+                            pill.hide = None;
+                            pill.label(stage, text, window);
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Command::Level { level } => {
+                    let _ = this.update(cx, |pill, _| pill.input_level = level.clamp(0., 1.));
+                }
+                Command::Hide { ms } => {
+                    let _ = this.update(cx, |pill, _| {
+                        pill.hide = Some(Instant::now() + Duration::from_millis(ms.min(60000)));
+                    });
+                }
+            }
+        }
+        if visible
+            && !matches!(
+                this.update_in(cx, |pill, window, cx| pill.tick(window, cx)),
+                Ok(true)
+            )
+        {
+            surface.hide();
+            visible = false;
+        }
+    }
+    let _ = this.update(cx, |_, cx| cx.quit());
+}
+
+fn button(confirm: bool, active: bool, id: Option<u64>) -> impl IntoElement {
     div()
         .flex_none()
         .size(px(26.))
@@ -147,7 +303,14 @@ fn button(confirm: bool, active: bool) -> impl IntoElement {
         .when(active, |el| {
             el.cursor_pointer()
                 .hover(move |el| el.bg(rgb(if confirm { 0x34d37e } else { 0x49495a })))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.quit())
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    if let Some(id) = id {
+                        let action = if confirm { "confirm" } else { "cancel" };
+                        println!("{action} {id}");
+                    } else {
+                        cx.quit();
+                    }
+                })
         })
         .child(if confirm { "\u{e73e}" } else { "\u{e711}" })
 }
@@ -183,7 +346,7 @@ impl Render for Pill {
                     .gap(px(10.))
                     .flex()
                     .items_center()
-                    .child(button(false, true))
+                    .child(button(false, true, self.id))
                     .child(
                         div()
                             .flex_1()
@@ -193,7 +356,14 @@ impl Render for Pill {
                             .font_family(FONT)
                             .text_size(px(17.))
                             .text_color(rgb(if dim { 0xbec3d2 } else { 0xf3f4f7 }))
-                            .child(self.text),
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .ml(px(-self.scroll))
+                                    .child(self.text.clone()),
+                            ),
                     )
                     .when(listening, |el| {
                         el.child(
@@ -206,12 +376,17 @@ impl Render for Pill {
                                 .children(bars),
                         )
                     })
-                    .child(button(true, self.stage == Stage::Final)),
+                    .child(button(
+                        true,
+                        matches!(self.stage, Stage::Final | Stage::Confirm | Stage::Listening),
+                        self.id,
+                    )),
             )
     }
 }
 
 fn main() {
+    let live = std::env::args().any(|s| s == "--live");
     let verify = std::env::args().any(|s| s == "--verify");
     gpui_platform::application().run(move |cx| {
         let placement = native::Placement::foreground();
@@ -237,6 +412,10 @@ fn main() {
                     if this.upgrade().is_none() {
                         return;
                     }
+                    if live {
+                        run_live(this, cx, surface, read_commands()).await;
+                        return;
+                    }
                     surface.show();
                     loop {
                         cx.background_executor()
@@ -246,6 +425,11 @@ fn main() {
                             this.update_in(cx, |pill: &mut Pill, window, cx| pill.tick(window, cx)),
                             Ok(true)
                         ) {
+                            surface.hide();
+                            if verify {
+                                println!("Hidden");
+                            }
+                            let _ = this.update(cx, |_, cx| cx.quit());
                             break;
                         }
                     }
@@ -271,4 +455,28 @@ fn script_grows_then_replaces_preview_with_final() {
     assert_eq!(event(4199).0, Stage::Listening);
     assert_eq!(event(4200).0, Stage::Busy);
     assert_eq!(event(5150), (Stage::Final, FINAL));
+}
+
+#[test]
+fn live_commands_have_separate_preview_and_confirmation_states() {
+    let json = r#"{"op":"show","id":12,"stage":"confirm","text":"听写内容","start":false}"#;
+    let command = serde_json::from_str::<Command>(json).unwrap();
+    assert!(matches!(
+        command,
+        Command::Show {
+            id: 12,
+            stage: Stage::Confirm,
+            start: false,
+            ..
+        }
+    ));
+    assert!(serde_json::from_str::<Command>(r#"{"op":"hide","ms":-1}"#).is_err());
+}
+
+#[test]
+fn scroll_tracks_elapsed_time_and_settles_at_the_end() {
+    let step = smooth(0., 45., 0.016);
+    assert!(step > 0. && step < 45.);
+    assert!((smooth(step, 45., 0.016) - smooth(0., 45., 0.032)).abs() < 0.001);
+    assert_eq!(smooth(44.95, 45., 0.016), 45.);
 }
