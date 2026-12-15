@@ -1,6 +1,6 @@
 # cetoura
 
-**0.0.3 试用版** · [安装与本版变化](docs/trial-0.0.3.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
+**0.0.4 开发版** · [试用与升级](docs/trial-0.0.4.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
 
 [设置设计讨论稿](docs/settings-design.md)逐页说明何时生效、哪些数据会联网或写入文件，以及对应的代码入口。[离线交互版](docs/settings-design.html)可单独下载后用浏览器打开，切换听写方案、文字清理和留存方式，比较数据去向。
 
@@ -150,7 +150,7 @@ pwsh -File build.ps1 -NoModels -SettingsExe (Join-Path $target 'debug\cetoura-se
 - 在「调试与语料」开启归档后，录音、识别结果和导出清单保存在配置目录下的 `debug-sessions`。普通打包版跨版本共用同一份历史，关闭保存不会清除历史。
 - 默认听写无需联网。下载模型需要网络，在线 API 清理和手动生成预览会发送文字
 
-打包版默认把 `config.json` 和 `.env` 放在 `%APPDATA%\jksword\cetoura`，便于换目录升级。可在程序旁创建空文件 `portable.flag` 后重启，独立保存设置。词库位置单独选择。详见[数据和升级](docs/trial-0.0.3.md#数据和升级)。
+打包版默认把 `config.json` 和 `.env` 放在 `%APPDATA%\jksword\cetoura`，便于换目录升级。可在程序旁创建空文件 `portable.flag` 后重启，独立保存设置。词库位置单独选择。详见[数据和升级](docs/trial-0.0.4.md#数据和升级)。
 
 ## 目录
 

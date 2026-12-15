@@ -1,4 +1,4 @@
-"""Exercise the 0.0.3 native settings boundary without a microphone or service credentials."""
+"""Exercise native settings without a microphone or service credentials."""
 import json
 import os
 import tempfile
@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from app import config, envfile, online_asr, paths
+from app import __version__, config, envfile, online_asr, paths
 from app.archive import Archive
 from app.main import Controller
 from app.settings_bridge import NativeSettings
@@ -46,6 +46,13 @@ class SettingsFlow(unittest.TestCase):
         response = json.loads(self.proc.stdin.write.call_args.args[0])
         self.assertTrue(response["ok"], response.get("message"))
         return response["settings"]
+
+    def test_version_matches_in_settings_and_protocol_error(self):
+        self.assertEqual(self.c.native_settings._snapshot()["version"], __version__)
+        self.c.handle("settings_request", (self.proc, {"protocol": -1}))
+        reply = json.loads(self.proc.stdin.write.call_args.args[0])
+        self.assertFalse(reply["ok"])
+        self.assertIn(__version__, reply["message"])
 
     def test_add_reload_dictate_switch_and_delete(self):
         c = self.c

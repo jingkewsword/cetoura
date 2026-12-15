@@ -343,7 +343,7 @@ class NativeSettings:
                 return
             try:
                 if not isinstance(data, dict) or data.get("protocol") != 3:
-                    raise ValueError("设置组件版本不匹配，请使用 0.0.3 随附的组件。")
+                    raise ValueError(f"设置组件版本不匹配，请使用 {__version__} 随附的组件。")
                 action = data.get("action")
                 values = data.get("settings")
                 if action in ("test_asr", "test_service", "confirm_probe", "cancel_probe"):
