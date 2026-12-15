@@ -81,6 +81,11 @@ def capture(exe, output, folder, pages):
             if not hwnd:
                 raise RuntimeError("no GPUI window")
             user = ctypes.windll.user32
+            # GPUI registers its window class with the executable's icon group 1.
+            get_class = user.GetClassLongPtrW
+            get_class.restype = ctypes.c_size_t
+            if not get_class(wintypes.HWND(hwnd), -14):  # GCLP_HICON
+                raise RuntimeError("missing GPUI window class icon")
             user.SetWindowPos(wintypes.HWND(hwnd), wintypes.HWND(-1), 0, 0, 0, 0, 0x13)
             for i, page in enumerate(pages):
                 if i:

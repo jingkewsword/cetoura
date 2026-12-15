@@ -9,6 +9,9 @@ default-run = "cetoura-gpui-overlay"
 name = "cetoura-settings"
 path = "src/bin/settings/main.rs"
 
+[build-dependencies]
+embed-resource = "3"
+
 [target.'cfg(windows)'.dependencies]
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }
