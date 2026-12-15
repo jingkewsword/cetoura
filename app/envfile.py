@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""本地密钥与环境变量：读写仓库根目录的 ``.env``（不进版本控制）。
+"""本地密钥与环境变量：读写设置目录中的 ``.env``（不进版本控制）。
 
 **存储原则**：密钥只落本地文件或系统环境变量，绝不写进 ``config.json``，
 也绝不进 git。``.env.example`` 是提交用的模板，``.env`` 被 .gitignore 排除。
@@ -27,10 +27,10 @@ _ENV_NAME = ".env"
 
 
 def env_path() -> Path:
-    """``.env`` 位置：与 config.json 同目录（开发态=工程根，打包后=exe 同目录）。"""
+    """凭据与 config.json 使用同一目录。"""
     from . import paths
 
-    return paths.base_dir() / _ENV_NAME
+    return paths.settings_dir() / _ENV_NAME
 
 
 def parse(text: str) -> dict[str, str]:
@@ -72,7 +72,7 @@ def upsert(updates: dict[str, str], path: Path | None = None) -> Path:
     target = Path(path) if path is not None else env_path()
     try:
         lines = target.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except FileNotFoundError:
         lines = ["# cetoura 本地配置（不提交到 git）", ""]
 
     written: set[str] = set()
@@ -91,6 +91,7 @@ def upsert(updates: dict[str, str], path: Path | None = None) -> Path:
         if key not in written:
             out.append(f"{key}={value}")
 
+    target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
     for key, value in updates.items():
         os.environ[key] = value
@@ -101,8 +102,12 @@ REGIONS = {"北京": "cn-beijing", "新加坡": "ap-southeast-1"}
 
 
 def bailian_host(workspace, region):
-    if not re.fullmatch(r"[a-zA-Z0-9-]+", workspace) or region not in REGIONS:
-        raise ValueError("请填写百炼工作空间 ID 并选择地域。")
+    if region == "北京" and workspace == "":
+        return "https://dashscope.aliyuncs.com"
+    if (not isinstance(region, str) or region not in REGIONS
+            or not isinstance(workspace, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,63}", workspace)
+            or workspace.startswith("-") or workspace.endswith("-")):
+        raise ValueError("请检查百炼地域和业务空间 ID。新加坡需要填写业务空间 ID。")
     return f"https://{workspace}.{REGIONS[region]}.maas.aliyuncs.com"
 
 

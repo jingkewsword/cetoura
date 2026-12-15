@@ -1,6 +1,6 @@
 # cetoura
 
-**0.0.2 试用版** · [安装与本版变化](docs/trial-0.0.2.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
+**0.0.3 试用版** · [安装与本版变化](docs/trial-0.0.3.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
 
 Windows 上的本地语音输入。源码默认用右 Ctrl，短按切换录音，长按松开上屏。默认在 CPU 上识别，试用版可选 CUDA 或在线服务定稿。
 
@@ -47,13 +47,13 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 三种取得方式，任选一种：
 
-1. **已有**：启动时弹向导，选那个目录。
+1. **已有模型**。进入「设置 → 识别」并选择目录。
 2. **装了 DSH（DeepSeek Harness）且下过这套模型**：自动复用，不用再下一次。
 3. **都没有**：设置 → 识别 → 「下载 / 补齐模型」，或手动从下载页取。
 
 下载地址写在 `app/config.py` 的 `MODEL_ASSETS`，主源和镜像各一份。
 
-**离线机器**：先在能联网的机器上把三个文件下好，拷到同一目录，再在向导里指过去。
+**离线机器**：先在能联网的机器上把三个文件下好，拷到同一目录，再在识别页选择该目录。
 
 ## 用法
 
@@ -63,7 +63,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 - 短按开始、再按结束。按住至少 350 毫秒，松开结束。可在设置中单选一种或并用。点击“应用”后设置窗口保持打开。
 - 托盘图标右键：开始/停止听写、设置、词典管理、打开日志、生成诊断报告、以管理员身份重启、重新加载模型、关于、退出
-- 可选 [GPUI 常用设置](experiments/gpui-overlay/README.md#常用设置) 分为听写、识别、文字整理、浮窗与词库。完整选项仍可在详细设置中修改。
+- [GPUI 设置](experiments/gpui-overlay/README.md#常用设置) 已包含听写方案、本地识别、文字整理、模型服务、词库、调试和隐私选项。仅使用 Python 时仍可打开兼容设置。
 
 ## 流式预览与分段定稿
 
@@ -99,22 +99,23 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## 听写引擎
 
-在「识别 → 管理方案」或详细设置的「听写引擎」添加、编辑或删除配置。选中的行是待启用的配置，点击应用或保存后生效。取消会丢弃未应用的更改。
+在「设置 → 听写方案」或「识别 → 管理方案」里添加、编辑或删除配置。选中方案后，点击应用或保存后生效。取消会丢弃未应用的更改。
 
 - 本地默认沿用「识别」页参数。添加本地配置可以指定另一套相同格式的模型目录。
-- 千问 3.1 Flash 使用百炼工作空间 ID、地域与 API Key，按[短音频 HTTP 接口](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api)调用。
+- 百炼方案需要对应地域的 API Key。北京默认使用共享域名，可展开填写业务空间 ID。新加坡需填写业务空间 ID。千问 3.1 Flash 非流式在录音结束时一次提交，最长 5 分钟。千问可选保留方言，模型仍可能整理口语。
+- 千问 3.1 Flash 流式和 FunASR 实时会边录边上传，从服务端接收预览和定稿。流式可能更贵，取消无法撤回已上传的音频。见[在线听写说明](docs/online-asr.md)。
 - OpenAI 兼容转写支持本机服务和云端服务。填写含 /v1 的基础地址、模型 ID 和可选密钥。服务应支持 multipart 的 /audio/transcriptions 并返回 JSON 的 text 字段。只在可信内网使用明文 HTTP。
-- 服务定稿使用自动语种识别。若已安装本地模型，可继续在「识别」页配置预览。结束录音后发送一次完整 WAV，录音中取消不会上传。失败时可选择本地重识别。长录音须注意服务的单次时长及大小限制。
-- 测试连接会发送一秒合成静音，可能产生费用。密钥明文保存在程序目录的 .env，不随 config.json 导出。请勿分享 .env。
-- 在「文字整理」里选择关闭、本机清理或 API 清理。每套听写配置分别保存。本机清理可单独开关停顿清理和去重。API 清理会向指定服务发送文字，默认关闭。去掉整段末尾的中文句号、数字转换和空格规整是独立选项。[试用说明](docs/trial-0.0.2.md)列出了示例。
+- 非流式方案可使用本地预览，录音中取消不会上传。在线失败可选择用本地模型重识别。
+- 听写连接测试经确认后发送一秒合成静音，可能产生费用。可切换页面、取消测试或关闭窗口。密钥明文保存在设置目录的 `.env`，请勿分享。
+- 在「文字整理」里选择关闭、本机清理或 API 清理。每套听写配置分别保存。本机清理可单独开关停顿清理和去重。API 清理会向指定服务发送文字，默认关闭。去掉整段末尾的中文句号、数字转换和空格规整是独立选项。[试用说明](docs/trial-0.0.3.md)列出了示例。
 
 ## AI 整理（可选）
 
 默认不整理。托盘「整理上一段」提供原文和轻度整理两种离线预览。只分段、严格分条、提取要点需单独允许模型服务并点击「生成预览」。可设置常用档位，各引擎的自动处理另行设置。local 模式需要本机运行兼容 Chat Completions 的文本模型服务。见[五档整理与隐私说明](docs/review-presets.md)。
 
-选择 qwen 可用百炼文本模型。填写地域、工作空间 ID 和独立的 API Key，默认使用 qwen3.7-flash 并关闭思考。保存后同一工作空间的密钥可留空沿用。
+选择 qwen 可用百炼文本模型。填写地域、业务空间 ID（北京可选）和独立的 API Key，默认使用 qwen3.7-flash 并关闭思考。保存后同一业务空间的密钥可留空沿用。
 
-key 放在项目根目录的 `.env`，不提交：
+源码运行时可在项目根目录的 `.env` 中配置密钥。此文件不提交。
 
 ```text
 DEEPSEEK_API_KEY=你的key
@@ -125,9 +126,16 @@ OPENCODE_GO_API_KEY=你的key
 
 ## 打包
 
+在 Windows 中准备好 Rust MSVC 工具链和 Windows SDK，使用同一版本的主程序与设置组件。
+
 ```powershell
-pwsh -File build.ps1
+cargo build --locked --manifest-path experiments/gpui-overlay/Cargo.toml --bin cetoura-settings
+if ($LASTEXITCODE) { throw 'Settings build failed' }
+$target = (cargo metadata --no-deps --format-version 1 --manifest-path experiments/gpui-overlay/Cargo.toml | ConvertFrom-Json).target_directory
+pwsh -File build.ps1 -SettingsExe (Join-Path $target 'debug\cetoura-settings.exe')
 ```
+
+传入 `-SettingsExe` 的构建不携带旧设置页与旧向导。只运行 Python 或不传该参数时，可使用兼容设置。
 
 输出 `dist\cetoura\`，已有同名目录时另建带时间戳的目录。不会打包当前词库和凭据。
 本机多模型测试可用 `pwsh -File build.ps1 -ModelRoot .\models`，根目录准备 SenseVoice 和 VAD 三个文件，另在 `qwen3-asr/` 放置 [sherpa-onnx 版千问](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) 的三个 ONNX 文件及 tokenizer 目录。识别页可选千问定稿和热词，如需使用右 Alt 和随包可用的千问定稿、X-ASR 预览，可追加 `-Trial`。
@@ -139,7 +147,7 @@ pwsh -File build.ps1
 - 只有手动开启「调试与语料」，最近若干条才会写到程序目录的 `debug-sessions\`
 - 默认听写无需联网。下载模型需要网络，在线 API 清理和手动生成预览会发送文字
 
-程序不写注册表、不装服务，默认写入程序目录。选择用户词库或程序目录不可写时使用用户目录。
+打包版默认把 `config.json` 和 `.env` 放在 `%APPDATA%\jksword\cetoura`，便于换目录升级。可在程序旁创建空文件 `portable.flag` 后重启，独立保存设置。词库位置单独选择。详见[数据和升级](docs/trial-0.0.3.md#数据和升级)。
 
 ## 目录
 

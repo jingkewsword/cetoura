@@ -139,6 +139,43 @@ class DeliveryTests(unittest.TestCase):
             c.archive.save.assert_not_called()
             c.post.assert_not_called()
 
+    @patch("app.main.tray_mod.set_state")
+    @patch("app.online_asr.transcribe", side_effect=AssertionError("duplicate upload"))
+    @patch("app.online_asr.start_stream")
+    def test_stream_owns_live_preview_and_final(self, connect, *_):
+        c = controller()
+        c.state, c.recorder, c.last_trigger = "idle", Mock(), "hotkey"
+        c.cfg.update(asr_active="x", asr_profiles=[dict(id="x", kind="qwen_stream")])
+        c.start_recording()
+        live = connect.return_value
+        c.recorder.start.assert_called_once_with(live.feed)
+        c.engine.new_preview.assert_not_called()
+        connect.call_args.args[1]("草稿")
+        c.post.assert_called_once_with("partial", (4, "草稿"))
+        c.state = "decoding"
+        live.finish.return_value = "定稿"
+        c._decode_worker(np.ones(16000), live, c.session)
+        c.post.assert_called_with("final", (4, ("定稿", "定稿")))
+        live.cancel.assert_not_called()
+        c.engine.decode.assert_not_called()
+
+    @patch("app.online_asr.local_files", return_value=True)
+    def test_stream_failure_uses_only_the_opted_in_local_fallback(self, _):
+        c = controller()
+        p = dict(id="x", kind="funasr", fallback=False)
+        c.cfg.update(asr_active="x", asr_profiles=[p])
+        live = Mock()
+        live.finish.side_effect = online_asr.RecognitionError("断开")
+        samples = np.ones(16000)
+        c._decode_worker(samples, live, c.session)
+        c.engine.decode.assert_not_called()
+        self.assertEqual(c.post.call_args.args[0], "decode_error")
+        p["fallback"] = True
+        c.engine.decode.return_value = "本地"
+        c._decode_worker(samples, live, c.session)
+        c.engine.decode.assert_called_once_with(samples)
+        c.post.assert_called_with("final", (3, ("本地", "本地")))
+
     def test_polish_needs_a_specific_provider_and_credentials(self):
         page = EnginePage.__new__(EnginePage)
         page.current = "local"

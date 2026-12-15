@@ -1,4 +1,4 @@
-"""GPUI 常用设置。只有主程序校验、保存配置和切换引擎。"""
+"""GPUI 设置进程仅编辑草稿。验证、密钥、设备和文件操作由主程序负责。"""
 from __future__ import annotations
 
 import ctypes
@@ -10,42 +10,74 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 
-from . import cleanup, gpu, online_asr
+from . import __version__, asr, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .llm import PRESETS, preset_key
-from .ui_engines import validate_cleanup
 
 log = logging.getLogger("cetoura")
 FLAGS = ("paste", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
-         "overlay_enabled", "partial_enabled", "stream_preview")
-PAGES = ("dictate", "asr", "engine", "cleanup", "service", "overlay", "debug", "privacy")
+         "overlay_enabled", "partial_enabled", "stream_preview", "homophones",
+         "debug_capture", "log_transcript")
+LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
+PROBE_TIMEOUT = 10
 
 
-def snapshot(cfg, status):
-    p = online_asr.active(cfg)
-    return dict(hotkey=cfg["hotkey"], mode=cfg["mode"], backend=gpu.selection(cfg),
-                profile=p["name"], remote=online_asr.remote(cfg), status=str(status),
-                provider=cfg.get("llm_provider") or "未选择",
+def snapshot(cfg, status, devices=None, archive_status=""):
+    devices = devices or [("系统默认", None)]
+    index = next((i for i, (_, device) in enumerate(devices) if device == cfg.get("device")), 0)
+    portable = paths.dict_path("portable")
+    return dict(version=__version__, hotkey=cfg["hotkey"], mode=cfg["mode"], backend=gpu.selection(cfg),
+                profile=online_asr.active(cfg)["name"], remote=online_asr.remote(cfg), status=str(status),
                 llm_task=preset_key(cfg.get("llm_task")), dict_location=cfg["dict_location"],
-                **cleanup.options(p), **{k: bool(cfg.get(k)) for k in FLAGS})
+                admin_status=winutil.describe(), device=index, devices=[name for name, _ in devices],
+                dict_portable_path=str(portable), dict_user_path=str(paths.dict_path("user")),
+                portable_available=portable.parent == paths.base_dir(), archive_status=archive_status,
+                model_dir=cfg.get("model_dir") or str(paths.models_dir()), language=cfg["language"],
+                stream_available=asr.streaming_ready(), qwen_hotwords=cfg.get("qwen_hotwords") or "",
+                initial_page="", **settings_profiles.snapshot(cfg),
+                **{k: bool(cfg.get(k)) for k in FLAGS}, **{k: cfg[k] for k in LIMITS})
 
 
-def draft(cfg, values):
+def prepare(cfg, values, devices):
     if (not isinstance(values, dict) or values.get("mode") not in ("hold", "toggle", "hybrid")
             or values.get("backend") not in tuple(gpu.BACKENDS)
+            or values.get("language") not in ("auto", "zh", "en", "yue", "ja", "ko")
+            or values.get("dict_location") not in ("portable", "user")
             or values.get("llm_task") not in tuple(PRESETS)
-            or values.get("cleanup") not in cleanup.MODES
-            or any(type(values.get(k)) is not bool for k in (*FLAGS, "pauses", "repeats"))):
+            or any(type(values.get(k)) is not bool for k in FLAGS)
+            or any(not isinstance(values.get(k), str) for k in ("hotkey", "model_dir", "qwen_hotwords"))):
         raise ValueError("无法读取设置，请重新打开窗口。")
-    if values["cleanup"] == "local" and not (values["pauses"] or values["repeats"]):
-        raise ValueError("请至少选择一项本机规则。")
-    profiles = {p["id"]: dict(p) for p in (online_asr.LOCAL, *cfg.get("asr_profiles", []))}
-    active = online_asr.active(cfg)["id"]
-    cleanup.select(profiles[active], values["cleanup"], values["pauses"], values["repeats"])
-    return dict(cfg, asr_profiles=list(profiles.values()), asr_active=active,
-                mode=values["mode"], llm_task=values["llm_task"],
-                final_backend=values["backend"], qwen_final=values["backend"] != "fast",
-                **{k: values[k] for k in FLAGS})
+    for key, (low, high) in LIMITS.items():
+        if type(values.get(key)) is not int or not low <= values[key] <= high:
+            raise ValueError(f"请填写 {low} 到 {high} 之间的整数。")
+    if type(values.get("device")) is not int or not 0 <= values["device"] < len(devices):
+        raise ValueError("请重新选择一个可用麦克风。")
+    if not hotkeys.parse_combo(values["hotkey"]):
+        raise ValueError("热键无法识别，请重新录制。")
+    if values["dict_location"] == "portable" and paths.dict_path("portable").parent != paths.base_dir():
+        raise ValueError("程序目录不可写，请选择当前用户词库。")
+    folder = Path(values["model_dir"].strip() or paths.models_dir())
+    terms = values["qwen_hotwords"].replace("，", ",").replace("、", ",").split(",")
+    words = ",".join(t.strip() for t in terms if t.strip())
+    if len(words.encode("utf-8")) > 256:
+        raise ValueError("热词过多，请精选少量词条（合计不超过 256 字节）。")
+    new = dict(cfg, mode=values["mode"], hotkey=values["hotkey"].strip(), llm_task=values["llm_task"],
+               dict_location=values["dict_location"], language=values["language"], model_dir=str(folder),
+               device=devices[values["device"]][1], qwen_hotwords=words,
+               final_backend=values["backend"], qwen_final=values["backend"] != "fast",
+               **{k: values[k] for k in (*FLAGS, *LIMITS)})
+    if (folder / "silero_vad.onnx").is_file():
+        new["vad_model"] = str(folder / "silero_vad.onnx")
+    new, pending = settings_profiles.prepare(new, values)
+    if not online_asr.remote(new) and not online_asr.local_files(new):
+        raise ValueError("本地模型目录缺少模型或词表。请补齐模型，或选择在线方案。")
+    return new, pending
+
+
+def executable():
+    root = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+    return root / "cetoura-settings.exe"
 
 
 def _activate(pid):
@@ -66,28 +98,53 @@ def _activate(pid):
     user.EnumWindows(visit, 0)
 
 
+class _Probe:
+    def __init__(self, ident):
+        self.ident = ident
+        self.cancelled = threading.Event()
+        self.confirm = None
+        self.timer = None
+        self.deadline = 0
+
+    def cancel(self):
+        self.cancelled.set()
+        if self.timer:
+            self.timer.cancel()
+
+
 class NativeSettings:
-    def __init__(self, controller, details):
+    def __init__(self, controller):
         self.controller = controller
-        self.details = details
         self.process = None
+        self.devices = []
+        self.busy = False
+        self.probe = None
+
+    def _status(self):
+        c = self.controller
+        if online_asr.remote(c.cfg):
+            mode = "实时在线听写" if online_asr.streaming(c.cfg) else "松键后在线定稿"
+            status = mode + " · " + online_asr.active(c.cfg)["name"]
+            if not online_asr.local_files(c.cfg):
+                status += " · 无本地预览或回退"
+        else:
+            status = c.engine.final_status
+        return dict(status=status, archive_status=settings_actions.archive_status(c.archive))
 
     def _snapshot(self):
-        c = self.controller
-        status = "服务定稿" if online_asr.remote(c.cfg) else c.engine.final_status
-        return snapshot(c.cfg, status)
+        return snapshot(self.controller.cfg, devices=self.devices, **self._status())
 
     @staticmethod
     def _send(proc, data):
         proc.stdin.write(json.dumps(data, ensure_ascii=False) + "\n")
         proc.stdin.flush()
 
-    def open(self):
+    def open(self, initial_page=""):
         if self.process and self.process.poll() is None:
             _activate(self.process.pid)
             return True
-        root = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
-        exe = root / "cetoura-settings.exe"
+        exe = executable()
+        root = exe.parent
         if not exe.is_file():
             return False
         env = {k: v for k, v in os.environ.items() if k.upper() in {
@@ -100,8 +157,15 @@ class NativeSettings:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, encoding="utf-8",
             )
-            self._send(proc, self._snapshot())
-        except OSError:
+            self.devices = settings_actions.microphones()
+            device = self.controller.cfg.get("device")
+            if device is not None and not any(i == device for _, i in self.devices):
+                self.devices.append((f"{device} · 当前不可用", device))
+            self.busy = False
+            self._stop_probe()
+            self._send(proc, dict(self._snapshot(), initial_page=initial_page))
+        except Exception as exc:
+            log.warning("设置组件启动失败：%s", type(exc).__name__)
             self.close()
             return False
 
@@ -119,40 +183,172 @@ class NativeSettings:
         threading.Thread(target=read, daemon=True).start()
         return True
 
+    def _apply(self, values):
+        c = self.controller
+        if c.state != "idle" or c.capturing_key:
+            raise ValueError("请先结束听写或按键检测。")
+        cfg, keys = prepare(c.cfg, values, self.devices)
+        plan = None
+        target = paths.dict_path(cfg["dict_location"])
+        if target != c.lexicon_path:
+            plan = settings_actions.confirm_merge(c.lexicon_path, target)
+            if plan is False:
+                raise ValueError("已取消切换，设置未应用。")
+        c.apply_settings(cfg, merge=plan, asr_keys=keys)
+        return dict(ok=True, message="已应用", settings=self._snapshot())
+
+    @staticmethod
+    def _result(command):
+        try:
+            message, changes = command()
+            return dict(ok=True, message=message, patch=changes)
+        except (online_asr.RecognitionError, ValueError) as exc:
+            return dict(ok=False, message=str(exc))
+        except Exception as exc:
+            log.warning("后台设置操作失败：%s", type(exc).__name__)
+            return dict(ok=False, message="操作未完成，请检查网络和文件访问权限。")
+
+    def _stop_probe(self):
+        if self.probe:
+            self.probe.cancel()
+            self.probe = None
+
+    def _start_probe(self, proc, action, ident, values):
+        if action == "confirm_probe":
+            probe = self.probe
+            if not probe or probe.ident != ident or not probe.confirm:
+                return
+            command, probe.confirm = probe.confirm, None
+        else:
+            self._stop_probe()
+            probe = self.probe = _Probe(ident)
+            cfg = self.controller.cfg.copy()
+
+            def command():
+                return settings_actions.prepare_test(cfg, action, values, probe.cancelled)
+
+        def done(result=None):
+            self.controller.post("settings_done", (proc, ("probe", (timer, result))))
+
+        def worker():
+            if not probe.cancelled.is_set():
+                result = self._result(command)
+                if not probe.cancelled.is_set():
+                    done(result)
+
+        # 准备和联网各自计时。等待用户确认期间不计时，也不占用普通设置操作。
+        probe.deadline = time.monotonic() + PROBE_TIMEOUT
+        timer = probe.timer = threading.Timer(PROBE_TIMEOUT, done)
+        timer.daemon = True
+        timer.start()
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _probe_done(self, timer, result):
+        probe = self.probe
+        if not probe or probe.timer is not timer:
+            return None
+        timer.cancel()
+        probe.timer = None
+        if result is None or time.monotonic() >= probe.deadline:
+            result = dict(ok=False, message=f"测试连接超时（{PROBE_TIMEOUT} 秒），请检查网络或服务状态。")
+        # 准备阶段返回的可调用对象仅保存在主进程，绝不通过管道发送。
+        command = result.pop("patch", None)
+        if callable(command):
+            probe.confirm = command
+            result["confirm"] = True
+        else:
+            self._stop_probe()
+        return dict(result, probe_id=probe.ident)
+
     def handle(self, event, proc, data):
+        if event == "settings_done":
+            action, reply = data
+            if action in ("record_hotkey", "selftest"):
+                self.controller.capturing_key = False
         if proc is not self.process:
             return
         if event == "settings_exit":
             self.close()
             if data:
-                self.details.open()
+                self.controller.settings_unavailable()
             return
         if proc.poll() is not None:
             return
-        try:
-            if not isinstance(data, dict) or data.get("page") not in PAGES:
-                raise ValueError("未知的设置页。")
-            cfg = draft(self.controller.cfg, data.get("settings"))
-            if data.get("action") == "advanced":
-                self.details.open(data["page"], cfg)
-                reply = dict(ok=True, message="")
-            elif data.get("action") in ("apply", "save"):
-                validate_cleanup(cfg)
-                self.controller.apply_settings(cfg)
-                reply = dict(ok=True, message="已应用", settings=self._snapshot())
-            else:
-                raise ValueError("无法识别设置操作。")
-        except ValueError as exc:
-            reply = dict(ok=False, message=str(exc))
-        except Exception:
-            log.exception("设置未能应用")
-            reply = dict(ok=False, message="操作失败，请检查配置或打开详细设置。")
+        if event == "settings_done" and action == "probe":
+            reply = self._probe_done(*reply)
+            if reply:
+                try:
+                    self._send(proc, reply)
+                except OSError:
+                    self._stop_probe()
+            return
+        if event == "settings_progress":
+            try:
+                self._send(proc, dict(ok=True, progress=True, message=data))
+            except OSError:
+                pass
+            return
+        if event != "settings_done":
+            if self.busy:
+                return
+            try:
+                if not isinstance(data, dict) or data.get("protocol") != 3:
+                    raise ValueError("设置组件版本不匹配，请使用 0.0.3 随附的组件。")
+                action = data.get("action")
+                values = data.get("settings")
+                if action in ("test_asr", "test_service", "confirm_probe", "cancel_probe"):
+                    ident = data.get("probe_id")
+                    if type(ident) is not int or ident <= 0:
+                        raise ValueError("请使用配套版本的设置组件测试连接。")
+                    if action == "cancel_probe":
+                        if self.probe and self.probe.ident == ident:
+                            self._stop_probe()
+                        return
+                    if action != "confirm_probe" and not isinstance(values, dict):
+                        raise ValueError("设置请求无效。")
+                    try:
+                        self._start_probe(proc, action, ident, values)
+                    except Exception as exc:
+                        self._stop_probe()
+                        log.warning("无法启动连接测试：%s", type(exc).__name__)
+                        self._send(proc, dict(ok=False, probe_id=ident, message="无法启动测试，请稍后重试。"))
+                    return
+                if not isinstance(action, str) or not isinstance(values, dict):
+                    raise ValueError("设置请求无效。")
+                if action in ("apply", "save"):
+                    reply = self._apply(values)
+                elif action == "refresh_status":
+                    reply = dict(ok=True, message="已刷新", patch=self._status())
+                else:
+                    def background(command):
+                        def worker():
+                            result = self._result(command)
+                            self.controller.post("settings_done", (proc, (action, result)))
+
+                        self.busy = True
+                        threading.Thread(target=worker, daemon=True).start()
+
+                    def progress(message):
+                        self.controller.post("settings_progress", (proc, message))
+
+                    result = settings_actions.run_action(self.controller, action, values, background, progress)
+                    if result is None:
+                        return
+                    message, changes = result
+                    reply = dict(ok=True, message=message, patch=changes)
+            except (ValueError, online_asr.RecognitionError) as exc:
+                reply = dict(ok=False, message=str(exc))
+            except Exception as exc:
+                log.warning("设置操作失败：%s", type(exc).__name__)
+                reply = dict(ok=False, message="操作失败，请检查设置和文件权限。")
+        self.busy = False
         try:
             self._send(proc, reply)
         except OSError:
             log.warning("设置窗口已关闭")
 
     def close(self):
+        self._stop_probe()
         proc, self.process = self.process, None
         if proc:
             try:

@@ -1,8 +1,63 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 
+pub const ASR_ENGINES: &[(&str, &str)] = &[
+    ("qwen", "千问 3.1 Flash · 录完上传"),
+    ("qwen_stream", "千问 3.1 Flash · 流式 · 可能更贵"),
+    ("funasr", "阿里云 FunASR · 流式 · 可能更贵"),
+    ("openai", "OpenAI 兼容转写"),
+    ("local", "本地模型"),
+];
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub folder: String,
+    pub region: String,
+    pub workspace: String,
+    pub url: String,
+    pub model: String,
+    #[serde(skip_deserializing)]
+    pub key: String,
+    pub has_key: bool,
+    pub fallback: bool,
+    pub keep_dialect: bool,
+    pub cleanup: String,
+    pub pauses: bool,
+    pub repeats: bool,
+}
+
+impl Profile {
+    pub fn label(&self) -> &'static str {
+        ASR_ENGINES
+            .iter()
+            .find(|(kind, _)| *kind == self.kind)
+            .map_or("请选择识别引擎", |(_, label)| *label)
+    }
+
+    pub fn streaming(&self) -> bool {
+        matches!(self.kind.as_str(), "qwen_stream" | "funasr")
+    }
+
+    pub fn bailian(&self) -> bool {
+        self.kind == "qwen" || self.streaming()
+    }
+
+    pub fn supports_dialect(&self) -> bool {
+        matches!(self.kind.as_str(), "qwen" | "qwen_stream")
+    }
+
+    pub fn forget_key(&mut self) {
+        self.key.clear();
+        self.has_key = false;
+    }
+}
+
 // Keep a whitelist: never reflect unknown data from the host back into a request.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct Settings {
     pub hotkey: String,
     pub mode: String,
@@ -25,27 +80,166 @@ pub struct Settings {
     pub partial_enabled: bool,
     pub stream_preview: bool,
     pub dict_location: String,
+
+    #[serde(default)]
+    pub initial_page: String,
+    pub asr_active: String,
+    pub asr_profiles: Vec<Profile>,
+    pub llm_model: String,
+    pub llm_local_url: String,
+    pub llm_local_model: String,
+    pub llm_qwen_model: String,
+    pub llm_workspace: String,
+    pub llm_region: String,
+    #[serde(skip_deserializing)]
+    pub llm_key: String,
+    pub llm_prompt_custom: String,
+    pub llm_timeout: i32,
+    pub llm_has_key: bool,
+    pub model_dir: String,
+    pub language: String,
+    pub qwen_hotwords: String,
+    pub admin_status: String,
+    pub dict_portable_path: String,
+    pub dict_user_path: String,
+    pub archive_status: String,
+    pub version: String,
+    pub devices: Vec<String>,
+    pub device: i32,
+    pub max_seconds: i32,
+    pub num_threads: i32,
+    pub debug_keep: i32,
+    pub portable_available: bool,
+    pub homophones: bool,
+    pub debug_capture: bool,
+    pub log_transcript: bool,
+    pub stream_available: bool,
 }
 
 impl Settings {
+    // A key may follow the same profile between Bailian models at the same address.
+    // Return whether the editor also needs to discard its masked input.
+    pub fn change_engine(&mut self, kind: &str) -> bool {
+        let profile = self.active_mut();
+        if profile.kind == kind {
+            return false;
+        }
+        let was_bailian = profile.bailian();
+        profile.kind = kind.into();
+        let forget_key = !was_bailian || !profile.bailian();
+        if forget_key {
+            profile.forget_key();
+        }
+        if !profile.supports_dialect() {
+            profile.keep_dialect = false;
+        }
+        self.remote = kind != "local";
+        forget_key
+    }
+
     pub fn valid_cleanup(&self) -> bool {
         self.cleanup != "local" || self.pauses || self.repeats
     }
+
+    pub fn active(&self) -> &Profile {
+        self.asr_profiles
+            .iter()
+            .find(|p| p.id == self.asr_active)
+            .expect("validated profile")
+    }
+
+    pub fn active_mut(&mut self) -> &mut Profile {
+        self.asr_profiles
+            .iter_mut()
+            .find(|p| p.id == self.asr_active)
+            .expect("validated profile")
+    }
+
+    pub fn validate(&self) -> bool {
+        self.asr_profiles.iter().any(|p| p.id == "local")
+            && self.asr_profiles.iter().any(|p| p.id == self.asr_active)
+    }
+
+    pub fn sync_cleanup(&mut self) {
+        let Self {
+            asr_profiles,
+            asr_active,
+            cleanup,
+            pauses,
+            repeats,
+            ..
+        } = self;
+        if let Some(p) = asr_profiles.iter_mut().find(|p| p.id == *asr_active) {
+            p.cleanup.clone_from(cleanup);
+            p.pauses = *pauses;
+            p.repeats = *repeats;
+        }
+    }
+
+    pub fn select(&mut self, id: &str) {
+        self.sync_cleanup();
+        if let Some(p) = self.asr_profiles.iter().find(|p| p.id == id) {
+            self.asr_active.clone_from(&p.id);
+            self.profile.clone_from(&p.name);
+            self.remote = p.kind != "local";
+            self.cleanup.clone_from(&p.cleanup);
+            self.pauses = p.pauses;
+            self.repeats = p.repeats;
+        }
+    }
+
+    pub fn number(&mut self, key: &str) -> Option<(&mut i32, i32, i32, &'static str)> {
+        Some(match key {
+            "llm_timeout" => (&mut self.llm_timeout, 3, 30, "服务超时"),
+            "max_seconds" => (&mut self.max_seconds, 5, 600, "录音时长"),
+            "num_threads" => (&mut self.num_threads, 1, 16, "CPU 线程"),
+            "debug_keep" => (&mut self.debug_keep, 10, 500, "保留条数"),
+            _ => return None,
+        })
+    }
+
+    pub fn text(&mut self, key: &str) -> &mut String {
+        match key {
+            "hotkey" => &mut self.hotkey,
+            "model_dir" => &mut self.model_dir,
+            "qwen_hotwords" => &mut self.qwen_hotwords,
+            "profile_name" => &mut self.active_mut().name,
+            "profile_folder" => &mut self.active_mut().folder,
+            "profile_workspace" => &mut self.active_mut().workspace,
+            "profile_url" => &mut self.active_mut().url,
+            "profile_model" => &mut self.active_mut().model,
+            "profile_key" => &mut self.active_mut().key,
+            "llm_model" => &mut self.llm_model,
+            "llm_local_url" => &mut self.llm_local_url,
+            "llm_local_model" => &mut self.llm_local_model,
+            "llm_qwen_model" => &mut self.llm_qwen_model,
+            "llm_workspace" => &mut self.llm_workspace,
+            "llm_key" => &mut self.llm_key,
+            _ => unreachable!("Unknown text field"),
+        }
+    }
 }
 
-#[derive(Serialize, Clone, Copy, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Action {
-    Save,
-    Apply,
-    Advanced,
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Patch {
+    pub hotkey: Option<String>,
+    pub model_dir: Option<String>,
+    pub archive_status: Option<String>,
+    pub status: Option<String>,
+    pub profile_folder: Option<String>,
+    pub prompt_preview: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct Request<'a> {
-    pub action: Action,
+    pub protocol: u8,
+    pub action: &'static str,
     pub page: &'static str,
-    pub settings: &'a Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<&'a Settings>,
 }
 
 impl Request<'_> {
@@ -58,23 +252,38 @@ impl Request<'_> {
 
 #[derive(Deserialize)]
 pub struct Reply {
+    pub probe_id: Option<u64>,
+    #[serde(default)]
+    pub confirm: bool,
+    #[serde(default)]
+    pub progress: bool,
+    #[serde(default)]
     pub ok: bool,
     pub message: String,
     pub settings: Option<Settings>,
+    #[serde(default)]
+    pub patch: Patch,
 }
 
 pub fn connect() -> io::Result<(Settings, async_channel::Receiver<Reply>)> {
     let mut lines = io::stdin().lock().lines();
     let initial = lines.next().ok_or(io::ErrorKind::UnexpectedEof)??;
-    let settings = serde_json::from_str(&initial)?;
+    let settings: Settings = serde_json::from_str(&initial)?;
+    if !settings.validate() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     drop(lines);
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             let reply = serde_json::from_str(&line).unwrap_or_else(|_| Reply {
+                probe_id: None,
+                confirm: false,
+                progress: false,
                 ok: false,
                 message: "无法读取确认信息，请重新打开设置核对结果。".into(),
                 settings: None,
+                patch: Patch::default(),
             });
             if tx.send_blocking(reply).is_err() {
                 break;
@@ -87,61 +296,99 @@ pub fn connect() -> io::Result<(Settings, async_channel::Receiver<Reply>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn sample() -> Settings {
-        serde_json::from_str(
-            r#"{
-            "hotkey":"left ctrl","mode":"hold","paste":false,"backend":"cpu",
-            "profile":"中文\n方案","remote":false,"status":"就绪","cleanup":"off",
-            "pauses":false,"repeats":false,"provider":"未选择","llm_task":"none",
-            "llm_enabled":false,"normalize_numbers":true,"normalize_cjk_spaces":true,
-            "overlay_enabled":true,"partial_enabled":true,"stream_preview":false,
-            "dict_location":"portable","unknown":"discard"
-        }"#,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn sends_single_line_with_only_known_fields() {
-        let mut draft = sample();
-        draft.paste = true;
-        for (action, name) in [
-            (Action::Apply, "apply"),
-            (Action::Save, "save"),
-            (Action::Advanced, "advanced"),
-        ] {
-            let mut out = vec![];
-            Request {
-                action,
-                page: "engine",
-                settings: &draft,
-            }
-            .send(&mut out)
-            .unwrap();
-            assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 1);
-            assert_eq!(out.last(), Some(&b'\n'));
-            let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
-            assert_eq!(value["action"], name);
-            assert_eq!(value["page"], "engine");
-            assert!(value["settings"].get("unknown").is_none());
-            assert_eq!(
-                serde_json::from_value::<Settings>(value["settings"].clone()).unwrap(),
-                draft
-            );
+        Settings {
+            profile: "中文\n方案".into(),
+            asr_active: "local".into(),
+            asr_profiles: vec![
+                Profile {
+                    id: "local".into(),
+                    name: "中文\n方案".into(),
+                    kind: "local".into(),
+                    ..Default::default()
+                },
+                Profile {
+                    id: "test".into(),
+                    name: "测试".into(),
+                    kind: "qwen".into(),
+                    cleanup: "api".into(),
+                    ..Default::default()
+                },
+            ],
+            cleanup: "off".into(),
+            ..Default::default()
         }
     }
 
     #[test]
-    fn only_local_cleanup_requires_an_option() {
+    fn streaming_engines_warn_about_cost_and_share_only_bailian_keys() {
         let mut s = sample();
-        assert!(s.valid_cleanup());
+        s.select("test");
+        let p = s.active_mut();
+        p.has_key = true;
+        p.key = "typed".into();
+        p.keep_dialect = true;
+        p.region = "北京".into();
+        p.fallback = true;
+        for kind in ["qwen_stream", "funasr"] {
+            assert!(!s.change_engine(kind));
+            let p = s.active();
+            assert!(s.remote && p.streaming() && p.bailian());
+            assert!(p.label().contains("流式") && p.label().contains("可能更贵"));
+            assert!(p.has_key && p.key == "typed");
+            assert!(p.region == "北京" && p.workspace.is_empty());
+            assert!(p.fallback);
+            assert_eq!(p.keep_dialect, kind == "qwen_stream");
+            let wire = serde_json::to_value(p).unwrap();
+            assert_eq!(wire["kind"], kind);
+        }
+        assert!(!s.change_engine("qwen"));
+        assert!(!s.active().streaming() && s.active().has_key);
+        assert!(s.change_engine("openai"));
+        assert!(!s.active().has_key && s.active().key.is_empty());
+        s.active_mut().key = "other".into();
+        assert!(!s.change_engine("openai"));
+        assert_eq!(s.active().key, "other");
+        assert!(s.change_engine("funasr"));
+        assert!(s.active().key.is_empty());
+        assert!(s.change_engine("local"));
+        assert!(!s.remote);
+    }
+
+    #[test]
+    fn preserves_rules_across_switches() {
+        let mut s = sample();
         s.cleanup = "local".into();
         assert!(!s.valid_cleanup());
         s.repeats = true;
-        assert!(s.valid_cleanup());
-        s.repeats = false;
-        s.cleanup = "api".into();
-        assert!(s.valid_cleanup());
+        s.select("test");
+        assert!(s.remote && !s.repeats && s.cleanup == "api");
+        s.select("local");
+        assert!(!s.remote && s.repeats && s.cleanup == "local" && s.valid_cleanup());
+    }
+
+    #[test]
+    fn never_prefills_keys_or_reflects_extra_fields() {
+        let mut data = serde_json::to_value(sample()).unwrap();
+        data["unknown"] = "ignored".into();
+        data["llm_key"] = "ignored".into();
+        data["asr_profiles"][0]["key"] = "ignored".into();
+        let mut draft: Settings = serde_json::from_value(data).unwrap();
+        assert!(draft.llm_key.is_empty() && draft.active().key.is_empty());
+        draft.active_mut().key = "typed".into();
+        let mut out = vec![];
+        Request {
+            protocol: 3,
+            action: "apply",
+            page: "engine",
+            probe_id: None,
+            settings: Some(&draft),
+        }
+        .send(&mut out)
+        .unwrap();
+        assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 1);
+        let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert!(value["settings"].get("unknown").is_none());
+        assert_eq!(value["settings"]["asr_profiles"][0]["key"], "typed");
     }
 }

@@ -12,6 +12,10 @@ from pathlib import Path
 APP_NAME = "cetoura"
 
 
+def packaged() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
 def user_dir() -> Path:
     return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "jksword" / APP_NAME
 
@@ -25,9 +29,9 @@ def bundled(name: str) -> Path:
 
 @lru_cache(maxsize=1)
 def base_dir() -> Path:
-    """可写数据目录：开发态=工程根；打包后优先 exe 同目录（便携），不可写则 %APPDATA%。"""
-    if getattr(sys, "frozen", False):
-        exe_dir = Path(sys.executable).resolve().parent
+    """日志和录音等运行数据优先放在程序目录，不可写才回退至 %APPDATA%。"""
+    if packaged():
+        exe_dir = program_dir()
         try:
             with tempfile.TemporaryFile(dir=exe_dir):
                 pass
@@ -37,8 +41,27 @@ def base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def program_dir() -> Path:
+    """随版本分发的模型和便携词库始终相对程序定位。"""
+    if packaged():
+        return Path(sys.executable).resolve().parent
+    return base_dir()
+
+
+@lru_cache(maxsize=1)
+def _settings_dir(program: Path, user: Path) -> Path:
+    # 在启动时确定一次，防止运行中增删标记让配置与密钥写到不同位置。
+    return program if (program / "portable.flag").is_file() else user
+
+
+def settings_dir() -> Path:
+    if not packaged():
+        return base_dir()
+    return _settings_dir(program_dir(), user_dir())
+
+
 def config_path() -> Path:
-    return base_dir() / "config.json"
+    return settings_dir() / "config.json"
 
 
 def dict_path(location: str = "portable") -> Path:
@@ -46,8 +69,7 @@ def dict_path(location: str = "portable") -> Path:
         return user_dir() / "dict.txt"
     if location != "portable":
         raise ValueError("请选择个人词库位置。")
-    directory = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else base_dir()
-    return directory / "dict.txt"
+    return program_dir() / "dict.txt"
 
 
 def prepare_dict(location: str) -> Path:
@@ -67,7 +89,7 @@ def log_path() -> Path:
 
 
 def models_dir() -> Path:
-    return base_dir() / "models"
+    return program_dir() / "models"
 
 
 def dsh_model_candidates() -> list[Path]:

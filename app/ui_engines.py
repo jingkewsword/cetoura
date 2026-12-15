@@ -12,7 +12,8 @@ from . import cleanup, online_asr as api
 from .llm import PostEditor
 
 
-KINDS = {"local": "本地模型", "qwen": "千问 3.1 Flash", "openai": "OpenAI 兼容转写"}
+KINDS = {"local": "本地模型", "qwen": "千问 3.1 Flash", "openai": "OpenAI 兼容转写",
+         "qwen_stream": "千问 3.1 流式（可能更贵）", "funasr": "FunASR 流式（可能更贵）"}
 
 CLEANUP = ("关闭", "本机规则", "API 清理")
 
@@ -118,7 +119,8 @@ class EnginePage:
             detail = "音频留在本机  ·  " + (p.get("folder") or "使用「识别」页的模型目录")
         else:
             fallback = "失败后本地重识别" if p.get("fallback") else "失败时提示"
-            detail = f"发送至 {api.endpoint(p)}\n{p.get('model') or api.FLASH}  ·  {fallback}"
+            mode = "录音时实时上传" if p["kind"] in api.STREAM_KINDS else "结束后上传"
+            detail = f"{mode}至 {api.endpoint(p)}\n{p.get('model') or KINDS[p['kind']]}  ·  {fallback}"
         self.info.configure(text=detail)
         self.status.configure(text="")
 
@@ -161,7 +163,7 @@ class EnginePage:
                 folder.set(path)
         ttk.Button(fields["folder"][0], text="浏览…", command=browse).pack(side="left")
         field("region", "百炼地域", "北京", list(api.REGIONS))
-        field("workspace", "工作空间 ID")
+        field("workspace", "业务空间 ID（北京可选）")
         field("url", "Base URL", "http://127.0.0.1:8000/v1")
         field("model", "模型 ID")
         key = field("key", "API Key")
@@ -182,7 +184,7 @@ class EnginePage:
         def update(*_):
             k = provider()
             visible = {"local": () if ident == "local" else ("folder",),
-                       "openai": ("url", "model", "key"), "qwen": ("region", "workspace", "key")}[k]
+                       "openai": ("url", "model", "key")}.get(k, ("region", "workspace", "key"))
             for label, (row, _, _) in fields.items():
                 if label not in ("name", "type"):
                     row.grid() if label in visible else row.grid_remove()
@@ -191,7 +193,8 @@ class EnginePage:
                 hint.configure(text="使用「识别」页的本地识别参数。")
             else:
                 check.grid()
-                hint.configure(text="密钥保存在本机 .env。同一地址下，密钥留空会沿用已存密钥。换地址需重填。"
+                warning = "录音时即上传，取消无法撤回已发音频。" if k in api.STREAM_KINDS else ""
+                hint.configure(text=warning + "密钥保存在本机 .env。同一地址下，密钥留空会沿用已存密钥。换地址需重填。"
                                "兼容服务可免密，HTTP 仅限可信本机或内网，传输未经加密。")
         kind.trace_add("write", update)
         update()
@@ -209,7 +212,9 @@ class EnginePage:
                         if not p["folder"]:
                             raise ValueError("请选择本地模型目录。")
                 else:
-                    attrs = ("region", "workspace") if p["kind"] == "qwen" else ("url", "model")
+                    attrs = ("region", "workspace") if p["kind"] in api.BAILIAN_KINDS else ("url", "model")
+                    if p["kind"] in ("qwen", "qwen_stream"):
+                        p["keep_dialect"] = old.get("keep_dialect", False)
                     p.update({a: fields[a][1].get().strip() for a in attrs}, fallback=fallback.get())
                     url = api.endpoint(p)
                     secret = key.get().strip()
@@ -221,7 +226,7 @@ class EnginePage:
                         p["key_ref"] = ref
                     elif old.get("key_ref") and api.endpoint(old) == url:
                         p["key_ref"] = old["key_ref"]
-                    elif p["kind"] == "qwen":
+                    elif p["kind"] in api.BAILIAN_KINDS:
                         raise ValueError("请填写该工作空间的 API Key。")
             except ValueError as exc:
                 return messagebox.showerror("检查配置", str(exc), parent=win)

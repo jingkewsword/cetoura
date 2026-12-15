@@ -11,12 +11,13 @@
 | [NumPy](https://numpy.org) | 2.x | BSD-3-Clause | 音频数据 |
 | [pystray](https://github.com/moses-palmer/pystray) | 0.19.5 | **LGPLv3** | 系统托盘 |
 | [Pillow](https://python-pillow.org) | 13.x | MIT-CMU (HPND) | 浮窗渲染与图标生成 |
+| [websockets](https://github.com/python-websockets/websockets) | 15.0.1 | BSD-3-Clause | 千问和 FunASR 实时转写连接 |
 | [pyperclip](https://github.com/asweigart/pyperclip) | 1.11.0 | BSD-3-Clause | 剪贴板读写 |
 | [pypinyin](https://github.com/mozillazg/python-pinyin) | 0.55.0 | MIT | 词库同音匹配 |
 
 ## 可选的 Windows 设置组件
 
-设置组件使用 [GPUI](https://github.com/zed-industries/zed) 的 gpui-pre 与 gpui-pre-platform 0.3.16 快照。依赖版本见 [Cargo.lock](experiments/gpui-overlay/Cargo.lock)。本机试用构建的组件与浮窗实验分别编译。
+设置组件使用 [GPUI](https://github.com/zed-industries/zed) 的 gpui-pre 与 gpui-pre-platform 0.3.16 快照，以及 [GPUI Kit](https://github.com/longbridge/gpui-kit) 0.13.0（Apache-2.0）的输入控件和滚动条。依赖版本见 [Cargo.lock](experiments/gpui-overlay/Cargo.lock)。本机试用构建的组件与浮窗实验分别编译。
 
 ## 打包工具
 

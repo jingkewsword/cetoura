@@ -76,18 +76,74 @@ def default_model_dir() -> str:
     return str(local)
 
 
-def load() -> dict:
+def _read(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _serialize(cfg: dict) -> str:
+    if paths.packaged():
+        # 空值表示启动时自动定位。保留用户另选的目录，不把旧包路径带到下一版。
+        cfg = dict(cfg)
+        sensevoice, silero = paths.dsh_model_candidates()
+        if cfg.get("model_dir") and Path(cfg["model_dir"]) in (paths.models_dir(), sensevoice):
+            cfg["model_dir"] = ""
+        if cfg.get("vad_model") and Path(cfg["vad_model"]) in (
+                paths.models_dir() / "silero_vad.onnx", silero / "silero_vad.onnx"):
+            cfg["vad_model"] = ""
+    return json.dumps(cfg, ensure_ascii=False, indent=2)
+
+
+def _first_run(path: Path) -> tuple[dict, Path | None]:
+    program = paths.program_dir()
+    # 只接手原地升级的旧配置。任一共享文件已存在时，都不能混用另一个包的凭据和服务地址。
+    if path.parent != program and not path.with_name(".env").exists():
+        legacy = _read(program / "config.json")
+        if legacy.keys() & DEFAULTS.keys():
+            source_env = program / ".env"
+            return legacy, source_env if source_env.is_file() else None
+
+    # 试用包只提供首次启动的快捷键和本机模型选项。
+    defaults = _read(program / "defaults.json")
+    fields = ("hotkey", "mode", "num_threads", "final_backend", "qwen_final", "stream_preview")
+    return {k: defaults[k] for k in fields if k in defaults}, None
+
+
+def _initialize(path: Path, cfg: dict, source_env: Path | None) -> None:
+    files = {path: _serialize(cfg).encode("utf-8")}
+    if source_env is not None:
+        files[path.with_name(".env")] = source_env.read_bytes()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    created = []
+    try:
+        for target, data in files.items():
+            with target.open("xb") as out:
+                created.append(target)
+                out.write(data)
+    except OSError:
+        # 只撤销本次新建的文件，避免下次把迁移了一半的配置当成已有设置。
+        for target in created:
+            target.unlink(missing_ok=True)
+        raise
+
+
+def load(*, initialize: bool = False) -> dict:
     cfg = dict(DEFAULTS)
     path = paths.config_path()
-    if path.exists():
-        try:
-            cfg.update(json.loads(path.read_text(encoding="utf-8")))
-        except Exception:
-            pass
+    missing = not path.exists()
+    source_env = None
+    if not missing:
+        cfg.update(_read(path))
+    elif paths.packaged():
+        initial, source_env = _first_run(path)
+        cfg.update(initial)
     if cfg.get("dict_location") not in ("user", "portable"):
         cfg["dict_location"] = "portable"
     if paths.base_dir() != paths.dict_path("portable").parent:
-        # 程序目录只读时，配置和词库都使用当前 Windows 用户的数据目录。
+        # 程序目录只读时无法使用便携词库。
         cfg["dict_location"] = "user"
     if not cfg.get("model_dir") or not Path(cfg["model_dir"]).exists():
         cfg["model_dir"] = default_model_dir()
@@ -96,16 +152,17 @@ def load() -> dict:
         local = Path(cfg["model_dir"]) / "silero_vad.onnx"
         candidate = silero / "silero_vad.onnx"
         cfg["vad_model"] = str(local if local.is_file() or not candidate.is_file() else candidate)
+    if missing and initialize:
+        _initialize(path, cfg, source_env)
     return cfg
 
 
 def save(cfg: dict) -> None:
-    paths.config_path().write_text(
-        json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    path = paths.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_serialize(cfg), encoding="utf-8")
 
 
 def save_default_if_missing() -> None:
-    path = paths.config_path()
-    if not path.exists():
-        save(load())
+    if not paths.config_path().exists():
+        load(initialize=True)
