@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 from PIL import ImageGrab
 
 from app import config, paths, settings_bridge
+from app.archive import Archive
 from app.main import dpi_aware
 
 
@@ -39,7 +40,7 @@ def window_for(pid):
 def capture(exe, output, folder, pages):
     c = Mock(state="idle", capturing_key=False, last_dictation="我觉得，我觉得先把听写结果保存下来。")
     c.cfg = dict(config.DEFAULTS, model_dir=str(folder), dict_location="user", llm_task="light")
-    c.archive.stats.return_value = 0, 0
+    c.archive = Archive(paths.user_dir(), c.cfg)
     c.engine.final_status = "本地模型就绪"
     c.lexicon_path = paths.prepare_dict("user")
     c.lexicon_path.write_text("鲸尾\nCetoura\nLuna|lu na\n鲸围=>鲸尾\n", encoding="utf-8")

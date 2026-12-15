@@ -151,7 +151,7 @@ pwsh -File build.ps1 -SettingsExe (Join-Path $target 'debug\cetoura-settings.exe
 
 - 本地引擎不上传音频，服务定稿向配置地址发送音频
 - 默认不存录音、不在日志里写识别文本
-- 只有手动开启「调试与语料」，最近若干条才会写到程序目录的 `debug-sessions\`
+- 在「调试与语料」开启归档后，录音、识别结果和导出清单保存在配置目录下的 `debug-sessions`。普通打包版跨版本共用同一份历史，关闭保存不会清除历史。
 - 默认听写无需联网。下载模型需要网络，在线 API 清理和手动生成预览会发送文字
 
 打包版默认把 `config.json` 和 `.env` 放在 `%APPDATA%\jksword\cetoura`，便于换目录升级。可在程序旁创建空文件 `portable.flag` 后重启，独立保存设置。词库位置单独选择。详见[数据和升级](docs/trial-0.0.3.md#数据和升级)。

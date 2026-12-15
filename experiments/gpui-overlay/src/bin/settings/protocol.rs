@@ -103,6 +103,10 @@ pub struct Settings {
     pub dict_portable_path: String,
     pub dict_user_path: String,
     pub archive_status: String,
+    #[serde(default, skip_serializing)]
+    pub archive_path: String,
+    #[serde(default, skip_serializing)]
+    pub archive_shared: bool,
     pub version: String,
     pub devices: Vec<String>,
     pub device: i32,

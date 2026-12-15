@@ -108,7 +108,7 @@ class Controller:
         self.native_settings = NativeSettings(self)
         self.lexicon_path = paths.prepare_dict(self.cfg["dict_location"])
         self.lexicon = postprocess.load_lexicon(self.lexicon_path)
-        self.archive = Archive(paths.base_dir(), self.cfg)
+        self.archive = Archive.for_settings(self.cfg)
         self.last_dictation = ""
         self.capturing_key = False
         self._press_time = None
@@ -390,6 +390,7 @@ class Controller:
             return
         try:
             profile = online_asr.active(self.cfg)
+            local_retry = False
             if online_asr.remote(self.cfg):
                 try:
                     if not current():
@@ -406,6 +407,7 @@ class Controller:
                     if not current():
                         return
                     self.post("decode_notice", (session, f"{exc}，改用本地识别"))
+                    local_retry = True
                     raw = self.engine.decode(samples)
             elif live is not None:
                 try:
@@ -440,6 +442,8 @@ class Controller:
                 return
             if text and self.cfg.get("debug_capture", False):
                 self.archive.save(samples, text, {
+                    "asr_kind": profile["kind"],
+                    "local_retry": local_retry,
                     "trigger": self.last_trigger,
                     "hotkey": self.cfg.get("hotkey"),
                     "mode": self.cfg.get("mode"),
@@ -576,7 +580,9 @@ class Controller:
             except Exception:
                 pass
             lines.append(f"时间：{time.strftime('%Y-%m-%d %H:%M:%S')}")
-            lines.append(f"数据目录：{paths.base_dir()}")
+            lines.append(f"设置目录：{paths.settings_dir()}")
+            lines.append(f"录音归档：{self.archive.base_dir}")
+            lines.append(f"日志与诊断目录：{paths.base_dir()}")
             lines.append(f"权限：{winutil.describe()}")
             lines.append(f"热键：{self.cfg.get('hotkey')} ({self.cfg.get('mode')})"
                          f" → {getattr(self, 'hotkey_status', '?')}")
@@ -855,7 +861,7 @@ class Controller:
         else:
             threading.Thread(target=self._safe_load, daemon=True).start()
         self.after(40, self.poll)
-        log.info("启动完成，数据目录 %s", paths.base_dir())
+        log.info("启动完成，设置目录 %s，录音归档 %s", paths.settings_dir(), self.archive.base_dir)
         log.info("权限：%s", winutil.describe())
         if self.demo:
             self.after(600, self._demo)
@@ -890,8 +896,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         cfg = cfg_mod.load()
-        print(f"数据目录 : {paths.base_dir()}")
+        print(f"日志与诊断目录 : {paths.base_dir()}")
         print(f"配置文件 : {paths.config_path()}")
+        print(f"个人词库 : {paths.dict_path(cfg['dict_location'])}")
+        print(f"录音归档 : {Archive.for_settings(cfg).base_dir}")
         print(f"日志     : {paths.log_path()}")
         print(f"模型目录 : {cfg['model_dir']}")
         model = Path(cfg["model_dir"]) / cfg.get("model_file", "model.int8.onnx")

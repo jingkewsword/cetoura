@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""调试录音归档：默认关闭；开启后把最近 N 条录音 + 识别结果存到程序目录。
+"""调试录音归档：默认关闭，开启后把最近 N 条录音与识别结果存到配置目录。
 
 用途（用户视角）：
   - 把归档喂给大模型 → 找出识别错得最多的词 → 扩充词库
@@ -18,11 +18,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
 import time
 import wave
 from pathlib import Path
 
 import numpy as np
+
+from . import __version__, paths
 
 log = logging.getLogger("voicetyping")
 SAMPLE_RATE = 16000
@@ -33,9 +36,17 @@ def _record(path: Path) -> bool:
 
 
 class Archive:
+    @classmethod
+    def for_settings(cls, cfg: dict) -> Archive:
+        """当前配置决定归档位置，词库位置和程序目录的写权限不参与选择。"""
+        return cls(paths.settings_dir(), cfg)
+
     def __init__(self, base_dir: Path, cfg: dict):
         self.base_dir = base_dir / "debug-sessions"
         self.cfg = cfg
+        # 仅识别按版本和提交命名的试用包，不把本机路径或自定义文件名写进导出清单。
+        match = re.fullmatch(r"cetoura-[\d.]+-([a-f0-9]{7,40}(?:-dirty)?)", Path(sys.executable).stem)
+        self.build = match.group(1) if paths.packaged() and match else None
 
     def _enabled(self) -> bool:
         return bool(self.cfg.get("debug_capture", False))
@@ -62,6 +73,9 @@ class Archive:
                 pcm = np.clip(samples, -1.0, 1.0)
                 fp.writeframes((pcm * 32767).astype(np.int16).tobytes())
             payload = {
+                "record_id": stem,
+                "version": __version__,
+                "build": self.build,
                 "ts": ts,
                 "duration": round(samples.size / SAMPLE_RATE, 2),
                 "rms": round(float(np.sqrt(np.mean(np.square(samples)))), 5),

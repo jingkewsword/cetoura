@@ -137,7 +137,10 @@ class NativeSettings:
         return dict(status=status, archive_status=settings_actions.archive_status(c.archive))
 
     def _snapshot(self):
-        return snapshot(self.controller.cfg, devices=self.devices, **self._status())
+        c = self.controller
+        return dict(snapshot(c.cfg, devices=self.devices, **self._status()),
+                    archive_path=str(c.archive.base_dir),
+                    archive_shared=c.archive.base_dir.parent == paths.user_dir())
 
     @staticmethod
     def _send(proc, data):

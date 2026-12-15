@@ -170,7 +170,9 @@ def run_action(controller, action, values, background, progress, answer=None):
         if controller.state != "idle":
             raise ValueError("请先结束听写。")
         if not answer:
-            raise Question("将删除本机调试归档目录中的录音、文字结果和导出清单，无法撤销。", "确认清空")
+            directory = controller.archive.base_dir
+            scope = "同一用户下共用此目录的其他版本也会失去这些记录。\n" if directory.parent == paths.user_dir() else ""
+            raise Question(f"将删除以下目录中的录音、识别结果和导出清单，无法撤销。\n{scope}{directory}", "确认清空")
         count = controller.archive.purge()
         return f"已清理 {count} 个归档文件。", {"archive_status": archive_status(controller.archive)}
     raise ValueError("未知的设置操作，请检查设置组件版本。")
