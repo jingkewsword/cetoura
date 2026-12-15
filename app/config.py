@@ -68,9 +68,9 @@ DEFAULTS: dict = {
 
 def default_model_dir() -> str:
     local = paths.models_dir()
-    if (local / "model.int8.onnx").is_file() and (local / "tokens.txt").is_file():
+    if paths.packaged() or ((local / "model.int8.onnx").is_file() and (local / "tokens.txt").is_file()):
         return str(local)
-    sd, silero = paths.dsh_model_candidates()
+    sd, _ = paths.dsh_model_candidates()
     if (sd / "model.int8.onnx").exists():
         return str(sd)
     return str(local)
@@ -88,11 +88,9 @@ def _serialize(cfg: dict) -> str:
     if paths.packaged():
         # 空值表示启动时自动定位。保留用户另选的目录，不把旧包路径带到下一版。
         cfg = dict(cfg)
-        sensevoice, silero = paths.dsh_model_candidates()
-        if cfg.get("model_dir") and Path(cfg["model_dir"]) in (paths.models_dir(), sensevoice):
+        if cfg.get("model_dir") and Path(cfg["model_dir"]) == paths.program_dir() / "models":
             cfg["model_dir"] = ""
-        if cfg.get("vad_model") and Path(cfg["vad_model"]) in (
-                paths.models_dir() / "silero_vad.onnx", silero / "silero_vad.onnx"):
+        if cfg.get("vad_model") and Path(cfg["vad_model"]) == paths.program_dir() / "models/silero_vad.onnx":
             cfg["vad_model"] = ""
     return json.dumps(cfg, ensure_ascii=False, indent=2)
 
@@ -148,13 +146,15 @@ def load(*, initialize: bool = False) -> dict:
     if paths.base_dir() != paths.dict_path("portable").parent:
         # 程序目录只读时无法使用便携词库。
         cfg["dict_location"] = "user"
-    if not cfg.get("model_dir") or not Path(cfg["model_dir"]).exists():
+    if not cfg.get("model_dir") or (not paths.packaged() and not Path(cfg["model_dir"]).exists()):
         cfg["model_dir"] = default_model_dir()
     if not cfg.get("vad_model") or not Path(cfg["vad_model"]).is_file():
-        _, silero = paths.dsh_model_candidates()
         local = Path(cfg["model_dir"]) / "silero_vad.onnx"
-        candidate = silero / "silero_vad.onnx"
-        cfg["vad_model"] = str(local if local.is_file() or not candidate.is_file() else candidate)
+        if not paths.packaged() and not local.is_file():
+            candidate = paths.dsh_model_candidates()[1] / "silero_vad.onnx"
+            if candidate.is_file():
+                local = candidate
+        cfg["vad_model"] = str(local)
     if missing and initialize:
         _initialize(path, cfg, source_env)
     return cfg

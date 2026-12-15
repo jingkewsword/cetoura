@@ -269,3 +269,38 @@ class UserSettingsTests(unittest.TestCase):
         self.assertEqual(paths.models_dir(), second / "models")
         self.assertEqual(loaded["model_dir"], str(folder))
         self.assertEqual(loaded["vad_model"], str(vad))
+
+    def test_unbundled_versions_reuse_configured_models_without_discovery(self):
+        from app import asr, gpu
+        with patch.object(paths, "dsh_model_candidates", side_effect=AssertionError("unrelated path")):
+            (self.first / "models/model.int8.onnx").unlink()
+            cfg = config.load(initialize=True)
+            self.assertEqual(Path(cfg["model_dir"]), self.user / "models")
+            root = self.root / "shared"
+            for name in (*config.MODEL_ASSETS, *("x-asr/" + f for f in asr.STREAM_FILES),
+                         "qwen3-asr/conv_frontend.onnx", "qwen3-asr/encoder.int8.onnx",
+                         "qwen3-asr/decoder.int8.onnx", "qwen3-asr/tokenizer/vocab.json",
+                         "qwen3-asr/tokenizer/merges.txt", "qwen3-asr/tokenizer/tokenizer_config.json",
+                         "qwen-17-fp16/config.json", "qwen-fp16/config.json"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            config.save(dict(cfg, model_dir=str(root)))
+            second = self.start("v2")
+            c = config.load()
+            self.assertEqual(Path(c["model_dir"]), root)
+            self.assertTrue(asr.streaming_ready(c["model_dir"]))
+            self.assertTrue(asr.qwen_ready(c["model_dir"]))
+            for backend, folder in gpu.FOLDERS.items():
+                self.assertEqual(gpu.weights(backend, c["model_dir"]), root / folder)
+            self.assertEqual(gpu.component(), second / "cuda")
+            other = self.start("portable")
+            (other / "portable.flag").touch()
+            (other / "models/model.int8.onnx").unlink()
+            self.assertEqual(Path(config.load()["model_dir"]), other / "models")
+
+    def test_disconnected_custom_directory_is_not_replaced(self):
+        missing = self.root / "disconnected"
+        config.save(dict(config.DEFAULTS, model_dir=str(missing)))
+        self.assertEqual(Path(config.load()["model_dir"]), missing)
+        self.assertFalse(missing.exists())

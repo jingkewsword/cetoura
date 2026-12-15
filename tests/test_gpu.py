@@ -3,6 +3,8 @@
 from io import BytesIO
 import struct
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -12,6 +14,29 @@ from app.asr import AsrEngine
 
 
 class CudaTests(unittest.TestCase):
+    def test_runtime_and_scripts_stay_with_program_when_weights_are_elsewhere(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "program" / "cuda"
+            models = Path(temp) / "ASR 语音听写"
+            weights = models / "qwen-17-fp16"
+            for path in (root / "runtime/python.exe", root / "cuda_worker.py",
+                         root / "native_asr.py", weights / "config.json"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            proc = Mock(stdout=BytesIO(b'{"ready":"cuda17","protocol":1}\n'), stdin=BytesIO())
+            proc.poll.return_value = None
+            with patch.object(gpu, "component", return_value=root), patch("subprocess.Popen", return_value=proc) as launch:
+                worker = gpu.CudaWorker("cuda17")
+                worker.model_dir = str(models)
+                worker._load()
+                self.assertTrue(worker.ready)
+                args = launch.call_args.args[0]
+                self.assertEqual(Path(args[0]), root / "runtime/python.exe")
+                self.assertEqual(Path(args[-3]), root / "cuda_worker.py")
+                self.assertEqual(Path(args[-1]), weights.resolve())
+                worker.close()
+                self.assertFalse(gpu.installed("cuda06", models))
+
     def test_existing_config_and_choices(self):
         self.assertEqual(gpu.selection({}), "fast")
         self.assertEqual(gpu.selection({"qwen_final": True}), "cpu")

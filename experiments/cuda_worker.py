@@ -21,7 +21,7 @@ def run():
 
     name = {"cuda06": "qwen-fp16", "cuda17": "qwen-17-fp16"}[sys.argv[1]]
     torch.set_num_threads(4)
-    model = FP16(ROOT / name)
+    model = FP16(Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / name)
     model.decode(np.zeros(16000, dtype=np.float32))
     if model.last_mode != "graph":
         raise RuntimeError("Graph warmup failed")

@@ -6,10 +6,12 @@
 "Could not create temporary directory!"。目录版不需要解包、不写 TEMP，稳定得多。
 
 总是新建输出目录，避免清除上次便携包里的个人数据。
-可选 -ModelRoot 指向备好的本机模型目录，仅用于个人离线测试。
+默认不带模型。-NoModels 显式排除权重，-ModelRoot 仅用于完整离线测试。
+-LocalCudaRuntime 只供本机试用复用已有运行环境，生成的目录不可直接分发。
 #>
 
 param([string]$ModelRoot, [string]$Name = "cetoura", [switch]$Trial,
+      [switch]$NoModels, [string]$LocalCudaRuntime,
       [string]$BuildPython, [string]$CudaPython, [string]$SettingsExe, [string]$OverlayExe,
       [string]$CudaModelRoot = (Join-Path $PSScriptRoot "models"))
 if ($Name -notmatch '^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$') { throw "Invalid name" }
@@ -18,7 +20,17 @@ Set-Location -LiteralPath $PSScriptRoot
 
 $python = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 if ($BuildPython) { $python = $BuildPython }
-if ($CudaPython -and -not $Trial) { throw "CUDA is an optional trial component. Use -Trial." }
+if (($CudaPython -or $LocalCudaRuntime) -and -not $Trial) { throw "CUDA is an optional trial component. Use -Trial." }
+if ($LocalCudaRuntime) {
+    if ($CudaPython -or ($ModelRoot -and -not $NoModels)) {
+        throw "Local runtime requires an unbundled trial without -CudaPython."
+    }
+    $LocalCudaRuntime = (Resolve-Path -LiteralPath $LocalCudaRuntime).Path
+    if (-not (Test-Path -LiteralPath (Join-Path $LocalCudaRuntime 'python.exe') -PathType Leaf)) {
+        throw "Expected a staged CUDA runtime containing python.exe."
+    }
+}
+$includeModels = $ModelRoot -and -not $NoModels
 if (-not (Test-Path $python)) {
     Write-Host "[!] 找不到 .venv，先执行：" -ForegroundColor Red
     Write-Host "    uv venv .venv --python 3.13"
@@ -73,7 +85,7 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "[3/3] 整理产物..."
 $out = Join-Path $PSScriptRoot "dist\$appName"
 # 不分发 dict.txt，防止解压升级时覆盖便携词库。首次启动按所选位置创建。
-if ($ModelRoot) {
+if ($includeModels) {
     $models = Join-Path $out "models"
     New-Item -ItemType Directory -Path $models | Out-Null
     foreach ($file in @("model.int8.onnx", "tokens.txt", "silero_vad.onnx")) {
@@ -98,8 +110,13 @@ if ($ModelRoot) {
     }
 }
 if ($CudaPython) {
-    & $CudaPython -I -B -u tools\stage_cuda.py (Join-Path $out "cuda") --models $CudaModelRoot
+    $stageArgs = if ($includeModels) { @("--models", $CudaModelRoot) } else { @("--no-models") }
+    & $CudaPython -I -B -u tools\stage_cuda.py (Join-Path $out "cuda") @stageArgs
     if ($LASTEXITCODE) { throw "CUDA component build failed" }
+}
+if ($LocalCudaRuntime) {
+    $cuda = New-Item -ItemType Directory -Path (Join-Path $out "cuda")
+    Copy-Item -LiteralPath 'experiments\native_asr.py','experiments\cuda_worker.py' -Destination $cuda.FullName
 }
 Copy-Item -LiteralPath $SettingsExe -Destination (Join-Path $out "cetoura-settings.exe")
 Copy-Item -LiteralPath $OverlayExe -Destination (Join-Path $out "cetoura-gpui-overlay.exe")
@@ -112,15 +129,26 @@ if ($Trial) {
         qwen_final = [bool]$CudaPython -or (Test-Path -LiteralPath (Join-Path $out 'models\qwen3-asr\decoder.int8.onnx'))
         stream_preview = Test-Path -LiteralPath (Join-Path $out 'models\x-asr\decoder.onnx')
     }
+    if ($LocalCudaRuntime) {
+        $cfg.final_backend = 'cuda17'
+        $cfg.qwen_final = $true
+        $cfg.stream_preview = $true
+    }
     $cfg | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'defaults.json') -Encoding utf8NoBOM
 }
 Copy-Item (Join-Path $PSScriptRoot "使用说明.txt") (Join-Path $out "使用说明.txt") -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\models.md') -Destination $out
 $privateFiles = Get-ChildItem -LiteralPath $out -Recurse -Force | Where-Object {
     $_.Name -in @('dict.txt', 'dict.example.txt', 'debug-sessions', 'logs', 'manifest.jsonl') -or
-    $_.Name -like '.env*' -or $_.Name -like 'diag-*.txt' -or $_.Name -like '*.wav'
+    $_.Name -like '.env*' -or $_.Name -like 'diag-*.txt' -or $_.Name -like '*.wav' -or
+    (-not $includeModels -and $_.Extension -in @('.onnx', '.safetensors', '.gguf', '.pt', '.pth', '.ckpt'))
 }
 if ($privateFiles -or (Test-Path -LiteralPath (Join-Path $out 'config.json'))) {
-    throw "打包目录含个人配置、词库、凭据或运行数据，请检查构建输入。"
+    throw "打包目录含个人数据或未请求的模型，请检查构建输入。"
+}
+if ($LocalCudaRuntime) {
+    New-Item -ItemType Junction -Path (Join-Path $out 'cuda\runtime') -Target $LocalCudaRuntime | Out-Null
+    Write-Warning "本机试用目录引用外部 CUDA 运行环境，请勿压缩分发。"
 }
 Get-Item (Join-Path $out "$appName.exe") | Select-Object Name, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }
-Write-Host "完成：dist\$appName\$appName.exe（整个文件夹一起拷走即可用）" -ForegroundColor Green
+Write-Host "完成：dist\$appName\$appName.exe" -ForegroundColor Green
