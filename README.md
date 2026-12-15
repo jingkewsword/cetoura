@@ -2,6 +2,8 @@
 
 **0.0.3 试用版** · [安装与本版变化](docs/trial-0.0.3.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
 
+[设置设计讨论稿](docs/settings-design.md)逐页说明何时生效、哪些数据会联网或写入文件，以及对应的代码入口。[离线交互版](docs/settings-design.html)可单独下载后用浏览器打开，切换听写方案、文字清理和留存方式，比较数据去向。
+
 Windows 上的本地语音输入。源码默认用右 Ctrl，短按切换录音，长按松开上屏。默认在 CPU 上识别，试用版可选 CUDA 或在线服务定稿。
 
 支持麦克风听写、离线 WAV 转写和可选的手动文字整理。见[听写流程与验证计划](docs/cetoura-roadmap.md)和[模型对照](docs/local-asr-check.md)。
@@ -19,10 +21,13 @@ Windows 上的本地语音输入。源码默认用右 Ctrl，短按切换录音�
 ```powershell
 uv venv .venv --python 3.13
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+cargo build --locked --manifest-path experiments/gpui-overlay/Cargo.toml --bins
+if ($LASTEXITCODE) { throw 'GPUI build failed' }
+Copy-Item experiments/gpui-overlay/target/debug/cetoura-*.exe .
 .venv\Scripts\python.exe -m app.main
 ```
 
-需要 Windows 10/11 64 位、Python 3.13、一个麦克风。
+需要 Windows 10/11 64 位、Python 3.13、Rust MSVC 工具链、Windows SDK 和一个麦克风。
 
 ## 需要自己准备什么
 
@@ -63,7 +68,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 - 短按开始、再按结束。按住至少 350 毫秒，松开结束。可在设置中单选一种或并用。点击“应用”后设置窗口保持打开。
 - 托盘图标右键：开始/停止听写、设置、词典管理、打开日志、生成诊断报告、以管理员身份重启、重新加载模型、关于、退出
-- [GPUI 设置](experiments/gpui-overlay/README.md#常用设置) 已包含听写方案、本地识别、文字整理、模型服务、词库、调试和隐私选项。仅使用 Python 时仍可打开兼容设置。
+- [GPUI 设置](experiments/gpui-overlay/README.md#常用设置) 已包含听写方案、本地识别、文字整理、模型服务、词库、调试和隐私选项。词库、整理上一段和关于页也在同一窗口打开。
 
 ## 流式预览与分段定稿
 
@@ -81,14 +86,14 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 | 用途 | 位置 | 行为 |
 | --- | --- | --- |
 | 仓库示例 | [docs/dict.example.txt](docs/dict.example.txt) | 仅供参考，程序不读取，构建时不复制 |
-| 随程序携带 | 可执行文件旁的 `dict.txt`，开发时在项目根目录 | 默认位置，移动整个程序目录时会一同带走 |
-| 当前 Windows 用户 | `%APPDATA%\jksword\cetoura\dict.txt` | 由当前用户的各份安装共用，程序目录不可写时使用此位置 |
+| 随程序携带 | 可执行文件旁的 `dict.txt`，开发时在项目根目录 | 没有个人词库时默认选用，移动整个程序目录时会一同带走 |
+| 当前 Windows 用户 | `%APPDATA%\jksword\cetoura\dict.txt` | 打包版优先选用已有的用户词库。手动切换后记住选择，程序目录只读时使用用户词库 |
 
 **发布包不含任何词典文件。** 首次使用时在选中的位置创建空文件。已有词典保留原样，切换位置不会自动复制、合并或覆盖。分享程序请使用全新构建目录。升级旧版源码前，如已修改 Git 原先跟踪的 `dict.txt`，先把它备份到仓库外，升级后再放回所选位置。
 
-切换时若有可补充的词条，程序会列出两边各自新增的数量。选“否”仅切换，选“是”将双方缺少的词条各补一次，选“取消”放弃本次设置。合并会把本机独有的词条写入便携目录，请留意共享设备上的隐私。相同匹配条件指向不同写法时各自保留。注释不跨文件复制，之后不会后台同步。
+切换时若有可补充的词条，程序会列出两边各自新增的数量。选“只切换位置”保留两边的词条，选“合并并切换”将双方缺少的词条各补一次，选“取消”返回草稿。合并会把本机独有的词条写入便携目录，请留意共享设备上的隐私。相同匹配条件指向不同写法时各自保留。注释不跨文件复制，之后不会后台同步。
 
-在“浮窗与词库”中选择位置并点击“应用”。词典管理可预览导入 UTF-8 或 UTF-16 文本的首列普通词条。普通中文词同音替换需单独开启。手写规则每行一条，`#` 开头为注释。
+在“浮窗与词库”中选择位置并点击“应用”。管理当前词库时，添加、修改和删除词条会直接写入当前文件。可预览导入 UTF-8 或 UTF-16 文本的首列普通词条。普通中文词同音替换需单独开启。手写规则每行一条，`#` 开头为注释。
 
 ```text
 错误写法=>正确写法
@@ -99,7 +104,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## 听写引擎
 
-在「设置 → 听写方案」或「识别 → 管理方案」里添加、编辑或删除配置。选中方案后，点击应用或保存后生效。取消会丢弃未应用的更改。
+在「设置 → 听写方案」或「识别 → 管理方案」里添加、编辑或删除配置。选中方案后，点击「应用」或「确定」后生效。取消会丢弃未应用的更改。
 
 - 本地默认沿用「识别」页参数。添加本地配置可以指定另一套相同格式的模型目录。
 - 百炼方案需要对应地域的 API Key。北京默认使用共享域名，可展开填写业务空间 ID。新加坡需填写业务空间 ID。千问 3.1 Flash 非流式在录音结束时一次提交，最长 5 分钟。千问可选保留方言，模型仍可能整理口语。
@@ -135,7 +140,7 @@ $target = (cargo metadata --no-deps --format-version 1 --manifest-path experimen
 pwsh -File build.ps1 -SettingsExe (Join-Path $target 'debug\cetoura-settings.exe')
 ```
 
-传入 `-SettingsExe` 的构建不携带旧设置页与旧向导，并会带上同目录的 `cetoura-gpui-overlay.exe`。也可用 `-OverlayExe` 单独指定浮窗程序。只运行 Python 或不传设置组件时，可使用兼容设置。
+不传 `-SettingsExe` 时，打包脚本会先构建 GPUI 设置和浮窗。已指定设置程序时，默认从同一目录复制浮窗，可用 `-OverlayExe` 单独指定。
 
 主程序优先使用旁边的 [GPUI 浮窗](experiments/gpui-overlay/README.md)。组件缺失、启动失败或中途退出时，切换至 Win32 分层窗口。识别、上屏和剪贴板操作始终由主程序负责。
 
@@ -146,7 +151,7 @@ pwsh -File build.ps1 -SettingsExe (Join-Path $target 'debug\cetoura-settings.exe
 
 - 本地引擎不上传音频，服务定稿向配置地址发送音频
 - 默认不存录音、不在日志里写识别文本
-- 只有手动开启「调试与语料」，最近若干条才会写到程序目录的 `debug-sessions\`
+- 在「调试与语料」开启归档后，录音、识别结果和导出清单保存在配置目录下的 `debug-sessions`。普通打包版跨版本共用同一份历史，关闭保存不会清除历史。
 - 默认听写无需联网。下载模型需要网络，在线 API 清理和手动生成预览会发送文字
 
 打包版默认把 `config.json` 和 `.env` 放在 `%APPDATA%\jksword\cetoura`，便于换目录升级。可在程序旁创建空文件 `portable.flag` 后重启，独立保存设置。词库位置单独选择。详见[数据和升级](docs/trial-0.0.3.md#数据和升级)。

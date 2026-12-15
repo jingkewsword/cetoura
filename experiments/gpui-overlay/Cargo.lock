@@ -767,6 +767,7 @@ name = "cetoura-gpui-overlay"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "gpui-kit",
  "gpui-pre",
  "gpui-pre-platform",

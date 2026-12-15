@@ -31,7 +31,7 @@ class SettingsFlow(unittest.TestCase):
         c.lexicon_path = paths.prepare_dict("portable")
         c.state, c.session, c.capturing_key = "idle", 1, False
         c.register_hotkeys, c.reload_model, c.post = Mock(), Mock(), Mock()
-        c.words_win = c.tray = c.review = c.lexicon = None
+        c.tray = c.lexicon = None
         c.engine, c.overlay, c.recorder = Mock(), Mock(), Mock()
         c.engine.final_status = "就绪"
         c.archive = Archive(self.folder, c.cfg)

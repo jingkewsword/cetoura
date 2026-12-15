@@ -1,45 +1,26 @@
-import sys
-import tkinter as tk
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from app import about, ui_setup
+from app.main import Controller
+from app.settings_bridge import NativeSettings
+from app.settings_tools import resource
 
 
-@unittest.skipUnless(sys.platform == "win32", "Windows Tk window ownership")
 class AboutTests(unittest.TestCase):
-    def setUp(self):
-        self.root = tk.Tk()
-        self.addCleanup(self.root.destroy)
-        self.root.withdraw()
-        self.root.update()
+    def test_packaged_resources_are_readable(self):
+        self.assertIn("MIT", resource("license")[1]["document"])
+        self.assertIn("GPUI", resource("third_party")[1]["document"])
+        with self.assertRaises(KeyError):
+            resource(".env")
 
-    def test_tray_owner_is_hidden(self):
-        window = about.open_about(self.root)
-        self.root.update()
-        self.assertTrue(window.winfo_viewable())
-        self.assertFalse(self.root.winfo_viewable())
-        window.withdraw()
-        self.assertIs(about.open_about(self.root), window)
-        self.root.update()
-        self.assertTrue(window.winfo_viewable())
-        window.destroy()
-        self.assertIsNot(about.open_about(self.root), window)
-
-    def test_settings_owner_is_visible(self):
-        settings = tk.Toplevel(self.root)
-        self.root.update()
-        window = about.open_about(settings)
-        self.root.update()
-        self.assertTrue(window.winfo_viewable())
-        self.assertEqual(str(window.transient()), str(settings))
-        settings.destroy()
-        self.assertFalse(window.winfo_exists())
-
-    def test_first_run_is_visible_and_keeps_local_provider(self):
-        with patch.object(ui_setup, "dsh_model_dir", return_value=None):
-            dialog = ui_setup.SetupDialog({"llm_provider": "local"}, self.root)
-        self.root.update()
-        self.assertTrue(dialog.winfo_viewable())
-        self.assertEqual(dialog.provider_var.get(), dialog._provider_label("local"))
-        dialog.destroy()
+    def test_tray_routes_use_one_gpui_window(self):
+        c = Controller.__new__(Controller)
+        c.last_dictation = "模拟听写"
+        c.native_settings = bridge = NativeSettings(c)
+        bridge.process = Mock()
+        bridge.process.poll.return_value = None
+        with patch("app.settings_bridge._activate") as activate, patch.object(bridge, "_send") as send:
+            for event, page in (("open_dict", "manage_words"), ("about", "about"), ("review", "review")):
+                c.handle(event, None)
+                self.assertEqual(send.call_args.args[1]["navigate"], page)
+            self.assertEqual(activate.call_count, 3)

@@ -266,7 +266,7 @@ impl Editor {
                 el.child(self.choices(
                     "dict_location",
                     |s| &mut s.dict_location,
-                    &[("portable", "随程序携带"), ("user", "当前 Windows 用户")],
+                    &[("user", "当前 Windows 用户"), ("portable", "随程序携带")],
                     cx,
                 ))
             })
@@ -280,7 +280,7 @@ impl Editor {
             }))
             .when(d.portable_available, |el| {
                 el.child(hint(
-                    "点击「应用」后切换。有不同词条时可选择合并一次，之后两份词库各自保存。",
+                    "点「应用」或「确定」切换位置。可选择合并一次，之后两份词库各自保存。",
                 ))
             });
         let dictionary = panel()
@@ -317,7 +317,7 @@ impl Editor {
         let capture = panel()
             .child(self.switch(
                 "保存最近的录音和识别结果",
-                "默认关闭。开启后，有文字结果的录音会连同原文和处理结果写入本机 debug-sessions 目录。",
+                "开启后保存录音、识别原文和处理结果。关闭后保留已有记录。",
                 |s| &mut s.debug_capture,
                 cx,
             ))
@@ -335,8 +335,12 @@ impl Editor {
             ))
             .child(divider())
             .child(row(
-                "归档目录",
-                "关闭保存后，已有文件仍会保留。",
+                if self.draft.archive_shared {
+                    "归档目录 · 当前 Windows 用户的各版本共用"
+                } else {
+                    "归档目录 · 随当前配置保存"
+                },
+                self.draft.archive_path.clone(),
                 self.command("open_archive", "打开归档目录", cx),
             ))
             .child(divider())
@@ -348,7 +352,7 @@ impl Editor {
             .child(divider())
             .child(row(
                 "删除归档",
-                "删除归档目录中的录音、识别结果和清单。",
+                "清空上方目录的录音、识别结果和清单，包括旧版本留下的记录。",
                 self.purge_button(cx),
             ));
         div()
@@ -381,7 +385,7 @@ impl Editor {
             .child(divider())
             .child("本机文件")
             .child(hint("打包版默认把 config.json 和 .env 保存在 %APPDATA%\\jksword\\cetoura。程序目录中有 portable.flag 时，这两个文件随程序保存。"))
-            .child(hint("个人词库 dict.txt 的位置单独设置。删除程序不会删除当前 Windows 用户目录中的词库。"))
+            .child(hint("录音和识别结果保存在配置目录下的 debug-sessions。个人词库 dict.txt 的位置单独设置，不改变录音归档位置。"))
             .child(hint("密钥可来自环境变量、本机 .env 文件或 DSH。诊断报告在本机生成，含设备名和路径，分享前请检查。"));
         div()
             .child(section("日志与归档").child(storage))

@@ -29,7 +29,7 @@ def bundled(name: str) -> Path:
 
 @lru_cache(maxsize=1)
 def base_dir() -> Path:
-    """日志和录音等运行数据优先放在程序目录，不可写才回退至 %APPDATA%。"""
+    """运行日志和诊断报告优先放在程序目录，不可写才回退至 %APPDATA%。"""
     if packaged():
         exe_dir = program_dir()
         try:
@@ -50,7 +50,7 @@ def program_dir() -> Path:
 
 @lru_cache(maxsize=1)
 def _settings_dir(program: Path, user: Path) -> Path:
-    # 在启动时确定一次，防止运行中增删标记让配置与密钥写到不同位置。
+    # 启动时确定一次，避免运行中增删标记让配置、密钥和录音归档分离。
     return program if (program / "portable.flag").is_file() else user
 
 

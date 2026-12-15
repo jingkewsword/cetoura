@@ -41,7 +41,7 @@ class QwenHttpTests(unittest.TestCase):
         from app.main import Controller
 
         c = Controller.__new__(Controller)
-        c.state, c.session, c.root, c.recorder = "recording", 3, Mock(), Mock()
+        c.state, c.session, c.after, c.recorder = "recording", 3, Mock(), Mock()
         c.stop_recording = Mock()
         c.recorder.seconds.return_value = 299.1
         c.recorder.snapshot.return_value = np.zeros(0)

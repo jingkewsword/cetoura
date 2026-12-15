@@ -1,23 +1,18 @@
 import base64
 import json
-import os
-import tempfile
 import threading
-import tkinter as tk
 import unittest
 import wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
 
-from app import config, envfile, online_asr as api
+from app import config, settings_profiles, online_asr as api
 from app.main import Controller
 from app.llm import PostEditor
 from app.segments import LiveTranscript
-from app.ui_settings import SettingsWindow
 
 
 QWEN = dict(kind="qwen", workspace="ws-demo", region="北京", id="one", name="test")
@@ -76,7 +71,7 @@ class OnlineTests(unittest.TestCase):
         c = Controller.__new__(Controller)
         c.cfg = dict(config.DEFAULTS, asr_active="one", asr_profiles=[dict(QWEN, fallback=True)])
         c.state, c.session, c.last_trigger = "idle", 0, "tray"
-        c.root, c.overlay, c.engine, c.recorder = Mock(), Mock(), Mock(), Mock()
+        c.after, c.overlay, c.engine, c.recorder = Mock(), Mock(), Mock(), Mock()
         c.tray, c.lexicon = None, None
         c.engine.new_preview.return_value = None
         c.post = Mock()
@@ -123,131 +118,22 @@ class OnlineTests(unittest.TestCase):
 
 
 class SettingsTests(unittest.TestCase):
-    def test_cleanup_switch_is_per_profile(self):
-        root = tk.Tk()
-        self.addCleanup(root.destroy)
-        root.withdraw()
-        cfg = dict(config.DEFAULTS, asr_profiles=[QWEN])
-        settings = SettingsWindow(Mock(root=root, cfg=cfg))
-        settings.open()
-        page = settings.engines
-        self.assertEqual(page.cleanup.current(), 0)
-        page.cleanup.current(1)
-        page.cleanup.event_generate("<<ComboboxSelected>>")
-        root.update()
-        saved = dict(cfg)
-        page.apply(saved)
-        self.assertTrue(api.active(saved)["clean_pauses"])
-        self.assertFalse(api.active(saved)["polish"])
-        page.table.selection_set("one")
-        root.update()
-        self.assertEqual(page.cleanup.current(), 0)
-        page.table.selection_set("local")
-        root.update()
-        self.assertEqual(page.cleanup.current(), 1)
-        settings._close()
+    def test_bailian_text_credentials(self):
+        cfg = dict(config.DEFAULTS)
+        values = dict(settings_profiles.snapshot(cfg), provider="qwen", llm_workspace="ws-demo",
+                      llm_key="example-secret")
+        saved, keys = settings_profiles.prepare_service(cfg, values)
+        self.assertNotIn("example-secret", json.dumps(saved))
+        self.assertIn("example-secret", keys.values())
+        editor = PostEditor(dict(saved, llm_enabled=True, llm_task="polish"))
+        self.assertEqual(editor._url(), "https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions")
+        self.assertFalse(editor._payload("一段文字")["enable_thinking"])
+        with self.assertRaises(ValueError):
+            settings_profiles.prepare_service(saved, dict(values, llm_key="", llm_workspace="ws-other"))
 
     def test_service_key_only_for_chosen_provider(self):
-        root = tk.Tk()
-        self.addCleanup(root.destroy)
-        root.withdraw()
-        c = Mock(root=root, cfg=dict(config.DEFAULTS))
-        settings = SettingsWindow(c)
-        settings.open("service")
-        self.assertEqual(settings.edit_tabs.index("current"), 1)
-        settings.var_llm_provider.set("deepseek")
-        settings.service_key.set("example-secret")
-        cfg = settings._ai_config()
-        self.assertEqual(settings._service_credentials(cfg), {"DEEPSEEK_API_KEY": "example-secret"})
-        self.assertNotIn("example-secret", json.dumps(cfg))
-        settings.var_llm_provider.set("opencode-go")
-        self.assertFalse(settings._service_credentials(settings._ai_config()))
-        settings._close()
-
-    def test_bailian_text_credentials(self):
-        root = tk.Tk()
-        self.addCleanup(root.destroy)
-        root.withdraw()
-        c = Mock(root=root, cfg=dict(config.DEFAULTS))
-        settings = SettingsWindow(c)
-        settings.open()
-        settings.var_llm_provider.set("qwen")
-        settings.workspace.set("ws-demo")
-        settings.qwen_key.set("example-secret")
-        cfg = settings._ai_config()
-        keys = settings._qwen_credentials(cfg)
-        self.assertNotIn("example-secret", json.dumps(cfg))
-        with patch.dict(os.environ, keys):
-            editor = PostEditor(dict(cfg, llm_enabled=True, llm_task="polish"))
-            self.assertTrue(editor.available())
-            self.assertEqual(editor._url(), "https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions")
-            self.assertFalse(editor._payload("一段文字")["enable_thinking"])
-        c.cfg = cfg
-        settings.workspace.set("ws-another")
-        self.assertFalse(settings.qwen_key.get())
-        with self.assertRaises(ValueError):
-            settings._qwen_credentials(settings._ai_config())
-        settings._close()
-
-    @patch("tkinter.messagebox.showerror")
-    def test_profiles(self, error):
-        root = tk.Tk()
-        self.addCleanup(root.destroy)
-        root.withdraw()
-        c = Mock(root=root, cfg=dict(config.DEFAULTS))
-        settings = SettingsWindow(c)
-        settings.open()
-        page = settings.engines
-        book = page.body.master.master
-        book.select(page.body.master)
-        root.update()
-        self.assertTrue(page.table.winfo_viewable())
-        page.edit()
-        root.update()
-        win = root.grab_current()
-        form = win.winfo_children()[0]
-        def entry(row):
-            return form.grid_slaves(row=row)[0].winfo_children()[1]
-        def accept():
-            buttons = form.grid_slaves(row=12)[0].winfo_children()
-            next(b for b in buttons if b.cget("text") == "确定").invoke()
-            root.update()
-            error.assert_not_called()
-        entry(0).insert(0, "百炼")
-        entry(4).insert(0, "ws-test")
-        entry(7).insert(0, "dummy-test-key")
-        accept()
-        cfg = dict(c.cfg)
-        keys = page.apply(cfg)
-        self.assertEqual(len(keys), 1)
-        self.assertNotIn("dummy-test-key", json.dumps(cfg))
-        self.assertTrue(api.remote(cfg))
-        self.assertNotIn("asr_active", c.cfg)
-        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ), \
-                patch.object(envfile, "env_path", return_value=Path(d)/".env"), \
-                patch("app.paths.config_path", return_value=Path(d)/"config.json"):
-            envfile.upsert(keys)
-            config.save(cfg)
-            c.cfg = config.load()
-            settings._close()
-            settings.open()
-            page = settings.engines
-            root.update()
-            self.assertEqual(page.current, cfg["asr_active"])
-            self.assertEqual(api.credential(api.active(c.cfg)), "dummy-test-key")
-            page.edit(page.current)
-            root.update()
-            form = root.grab_current().winfo_children()[0]
-            entry(1).current(2)
-            entry(6).insert(0, "whisper")
-            accept()
-            updated = dict(c.cfg)
-            page.apply(updated)
-            self.assertNotIn("key_ref", api.active(updated))
-            envfile.remove_asr_keys(c.cfg, updated)
-            self.assertFalse(envfile.read())
-            with patch("tkinter.messagebox.askyesno", return_value=True):
-                page.delete()
-            page.apply(updated)
-            self.assertFalse(api.remote(updated))
-            settings._close()
+        cfg = dict(config.DEFAULTS)
+        values = dict(settings_profiles.snapshot(cfg), provider="deepseek", llm_key="example-secret")
+        saved, keys = settings_profiles.prepare_service(cfg, values)
+        self.assertEqual(keys, {"DEEPSEEK_API_KEY": "example-secret"})
+        self.assertNotIn("example-secret", json.dumps(saved))

@@ -20,7 +20,7 @@ def _replace(path: Path, before: bytes | None, after: bytes) -> None:
     try:
         temp.write_bytes(after)
         if _snapshot(path) != before:
-            raise ValueError("词库已被修改，请重新检查后再合并。")
+            raise ValueError("词库已被修改，请重新打开词库后再试。")
         if before is None:
             temp.rename(path)  # Windows 上目标已存在时会失败
         else:

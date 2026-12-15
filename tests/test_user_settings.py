@@ -5,9 +5,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from app import config, envfile, paths
+import numpy as np
+
+from app import __version__, config, envfile, paths
+from app.main import Controller
 
 
 class UserSettingsTests(unittest.TestCase):
@@ -32,6 +35,91 @@ class UserSettingsTests(unittest.TestCase):
         paths.base_dir.cache_clear()
         paths._settings_dir.cache_clear()
         return program
+
+    def controller(self):
+        # 走真实配置、归档、设置桥和定稿流程，不打开麦克风、浮窗或在线服务。
+        with patch.object(Controller, "_make_overlay", return_value=Mock()), \
+                patch("app.main.AsrEngine") as engine, patch("app.main.audio.Recorder"):
+            engine.return_value.final_status = "就绪"
+            engine.return_value.decode.return_value = "模拟听写。"
+            c = Controller()
+        c.native_settings.devices = [("系统默认", None)]
+        return c
+
+    def test_shared_archive_survives_new_program_and_capture_toggle(self):
+        sys.executable = str(self.first / "cetoura-0.0.3-abcdef1.exe")
+        config.save(dict(config.DEFAULTS, debug_capture=True, debug_keep=17, trim_period=True,
+                         dict_location="portable", dict_location_explicit=True, overlay_enabled=False,
+                         mode="hold", hotkey="f7", llm_task="light", language="yue"))
+        first = self.controller()
+        folder = self.user / "debug-sessions"
+        self.assertEqual(first.archive.base_dir, folder)
+        self.assertFalse(folder.exists())
+        first.state = "decoding"
+        first._decode_worker(np.ones(1600, dtype=np.float32), None, first.session)
+        self.assertEqual(first.archive.stats()[0], 1)
+        self.assertFalse((self.first / "debug-sessions").exists())
+        second = self.start("v2")
+        (second / "config.json").write_text('{"debug_capture":false,"debug_keep":10,"mode":"toggle"}')
+        (second / "defaults.json").write_text('{"hotkey":"f9"}')
+        current = self.controller()
+        snapshot = current.native_settings._snapshot()
+        self.assertEqual(snapshot["archive_path"], str(folder))
+        self.assertTrue(snapshot["archive_shared"] and snapshot["debug_capture"])
+        self.assertIn("1 条", snapshot["archive_status"])
+        for field in ("mode", "debug_keep", "hotkey", "llm_task", "overlay_enabled", "language",
+                      "trim_period", "dict_location"):
+            self.assertEqual(snapshot[field], first.cfg[field])
+        self.assertEqual(current.lexicon_path, second / "dict.txt")
+        current.register_hotkeys = Mock()
+        current.reload_model = Mock()
+        current.native_settings._apply(dict(snapshot, debug_capture=False))
+        third = self.controller()
+        self.assertFalse(third.cfg["debug_capture"])
+        third.state = "decoding"
+        third._decode_worker(np.ones(1600, dtype=np.float32), None, third.session)
+        self.assertEqual(third.archive.stats()[0], 1)
+        manifest = third.archive.export_manifest()
+        self.assertEqual(manifest, folder / "manifest.jsonl")
+        item = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual((item["version"], item["build"]), (__version__, "abcdef1"))
+        self.assertTrue((folder / (item["record_id"] + ".wav")).is_file())
+        self.assertEqual((item["meta"]["raw"], item["text"]), ("模拟听写。", "模拟听写"))
+        self.assertEqual(item["meta"]["asr_kind"], "local")
+        self.assertFalse(item["meta"]["local_retry"])
+
+    def test_portable_archive_cannot_rotate_or_purge_personal_history(self):
+        config.save(dict(config.DEFAULTS, debug_capture=True, debug_keep=10))
+        shared = self.controller().archive
+        shared.save(np.ones(50), "个人记录")
+        portable = self.start("standalone")
+        (portable / "portable.flag").touch()
+        config.save(dict(config.DEFAULTS, dict_location="user", debug_capture=True, debug_keep=10))
+        c = self.controller()
+        self.assertFalse(c.native_settings._snapshot()["archive_shared"])
+        self.assertEqual(c.archive.base_dir, portable / "debug-sessions")
+        self.assertEqual(c.archive.stats()[0], 0)
+        c.archive.save(np.ones(50), "便携记录")
+        self.assertEqual(c.archive.purge(), 2)
+        self.assertEqual(shared.stats()[0], 1)
+        self.assertFalse(c.archive.stats()[0])
+
+    def test_shared_retention_counts_prior_versions_and_reads_legacy_json(self):
+        config.save(dict(config.DEFAULTS, debug_capture=True, debug_keep=10))
+        folder = self.controller().archive.base_dir
+        folder.mkdir()
+        for i in range(10):
+            name = f"20250101-110000_{i:03d}"
+            (folder / (name + ".wav")).touch()
+            (folder / (name + ".json")).write_text(json.dumps({"text": f"old-{i}"}))
+        self.start("new")
+        archive = self.controller().archive
+        archive.save(np.ones(50), "new")
+        self.assertEqual(archive.stats()[0], 10)
+        self.assertFalse(list(folder.glob("20250101-110000_000.*")))
+        rows = archive.export_manifest().read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(row)["text"] for row in rows],
+                         [f"old-{i}" for i in range(1, 10)] + ["new"])
 
     def test_trial_then_upgrade_uses_shared_settings_and_current_models(self):
         (self.first / "defaults.json").write_text(json.dumps(dict(
@@ -141,6 +229,30 @@ class UserSettingsTests(unittest.TestCase):
         self.start("portable")
         self.assertEqual(config.load()["hotkey"], "f8")
         self.assertEqual(envfile.read(), {"TEST_CETOURA": "mine"})
+
+    def test_personal_dictionary_precedes_legacy_default_but_respects_manual_switch(self):
+        portable = self.first / "dict.txt"
+        personal = self.user / "dict.txt"
+        portable.write_bytes(b"Portable")
+        config.save(dict(hotkey="f8", dict_location="portable"))
+        self.assertEqual(config.load()["dict_location"], "portable")
+        personal.write_bytes(b"Personal")
+        self.assertEqual(config.load()["dict_location"], "user")
+        config.save(dict(dict_location="portable", dict_location_explicit=True))
+        self.start("v1")
+        self.assertEqual(config.load()["dict_location"], "portable")
+        self.assertEqual((personal.read_bytes(), portable.read_bytes()), (b"Personal", b"Portable"))
+
+    def test_legacy_settings_fallback_does_not_override_existing_user_dictionary(self):
+        self.user.mkdir(parents=True)
+        (self.user / "dict.txt").touch()
+        (self.first / "config.json").write_text('{"hotkey":"f9","dict_location":"portable"}')
+        cfg = config.load(initialize=True)
+        self.assertEqual((cfg["hotkey"], cfg["dict_location"]), ("f9", "user"))
+        self.assertFalse((self.first / "dict.txt").exists())
+        other = self.start("isolated")
+        (other / "portable.flag").touch()
+        self.assertEqual(config.load()["dict_location"], "portable")
 
     def test_custom_paths_stay_explicit_and_program_may_be_readonly(self):
         folder = self.root / "custom"

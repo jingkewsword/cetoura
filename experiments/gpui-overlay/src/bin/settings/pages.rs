@@ -1,5 +1,13 @@
 use super::*;
 
+pub(super) const TASKS: &[(&str, &str)] = &[
+    ("none", "不整理"),
+    ("light", "轻度整理"),
+    ("format", "只分段"),
+    ("strict", "严格分条"),
+    ("points", "提取要点"),
+];
+
 pub(super) fn section(title: impl Into<SharedString>) -> Div {
     div().flex().flex_col().gap(px(10.)).mb(px(22.)).child(
         div()
@@ -248,18 +256,7 @@ impl Editor {
                                 .flex_col()
                                 .gap(px(10.))
                                 .child("托盘菜单的默认档位")
-                                .child(self.choices(
-                                    "task",
-                                    |s| &mut s.llm_task,
-                                    &[
-                                        ("none", "不整理"),
-                                        ("light", "轻度整理"),
-                                        ("format", "只分段"),
-                                        ("strict", "严格分条"),
-                                        ("points", "提取要点"),
-                                    ],
-                                    cx,
-                                )),
+                                .child(self.choices("task", |s| &mut s.llm_task, TASKS, cx)),
                         ),
                 ),
             )

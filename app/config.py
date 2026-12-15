@@ -140,8 +140,11 @@ def load(*, initialize: bool = False) -> dict:
     elif paths.packaged():
         initial, source_env = _first_run(path)
         cfg.update(initial)
-    if cfg.get("dict_location") not in ("user", "portable"):
-        cfg["dict_location"] = "portable"
+    # 旧版会把默认值 portable 也写进配置。只有用户主动切换后才固定便携位置。
+    if cfg.get("dict_location") != "user" and not (
+            cfg.get("dict_location") == "portable" and cfg.get("dict_location_explicit") is True):
+        shared = paths.packaged() and path.parent == paths.user_dir()
+        cfg["dict_location"] = "user" if shared and paths.dict_path("user").is_file() else "portable"
     if paths.base_dir() != paths.dict_path("portable").parent:
         # 程序目录只读时无法使用便携词库。
         cfg["dict_location"] = "user"
