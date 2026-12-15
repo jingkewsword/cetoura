@@ -129,17 +129,19 @@ class CudaWorker:
     def close(self, reason=None):
         with self._guard:
             if self.state == "closed" or (reason and self.state == "failed"):
-                return
+                return self._process is None
             self.state = "failed" if reason else "closed"
             proc, self._process = self._process, None
         if reason:
             log.warning("CUDA 定稿不可用（%s），回退 CPU", reason)
+        exited = True
         if proc:
             try:
                 if proc.poll() is None:
                     proc.kill()
                 proc.wait(timeout=2)
             except (OSError, subprocess.TimeoutExpired):
+                exited = False
                 log.warning("CUDA 进程退出延迟")
             finally:
                 for pipe in (proc.stdin, proc.stdout):
@@ -148,6 +150,7 @@ class CudaWorker:
                     except OSError:
                         pass
         self.started.set()
+        return exited
 
     def decode(self, samples):
         with self._guard:

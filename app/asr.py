@@ -47,6 +47,8 @@ class AsrEngine:
         self._final = None
         self._online = None
         self.gpu = None
+        self.game_mode = False
+        self._shutdown = False
         self.last_backend = None
         self._lock = threading.Lock()
         self._preview_lock = threading.Lock()
@@ -68,7 +70,24 @@ class AsrEngine:
     def stop_gpu(self):
         worker, self.gpu = self.gpu, None
         if worker is not None:
-            worker.close()
+            return worker.close()
+        return True
+
+    def shutdown_gpu(self):
+        # A queued tray action must not restart CUDA during application exit.
+        with self._lock:
+            self._shutdown = True
+            self.stop_gpu()
+
+    def set_game_mode(self, enabled):
+        """Only suspend local CUDA. Keep CPU and preview models, and the saved choice."""
+        with self._lock:
+            self.game_mode = enabled
+            if enabled:
+                return self.stop_gpu(), None
+            if self.loaded:
+                self._select_gpu()
+            return True, self.gpu
 
     def switch_backend(self):
         """切换千问时保留已加载的 CPU 模型与流式预览。"""
@@ -76,6 +95,8 @@ class AsrEngine:
             self._select_gpu()
 
     def _select_gpu(self):
+        if self.game_mode or self._shutdown:
+            return
         backend = selection(self.cfg)
         if self.gpu is not None and self.gpu.backend == backend:
             return
@@ -91,6 +112,8 @@ class AsrEngine:
         cpu = BACKENDS["cpu" if self._final else "fast"]
         if not self.loaded:
             return "正在加载本地模型…"
+        if self.game_mode and selection(self.cfg) in FOLDERS:
+            return "游戏模式 · 暂用 " + cpu
         if gpu is None:
             return "当前定稿  " + cpu
         if gpu.ready:
