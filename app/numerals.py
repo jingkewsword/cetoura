@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from .text_spans import QUOTES
+
 
 _DIGITS = str.maketrans("零〇一二三四五六七八九幺壹", "0012345678911")
 _SERIAL = re.compile(r"[0-9零〇一二三四五六七八九幺壹么]{2,}")
@@ -13,10 +15,24 @@ _LABEL = re.compile(
     re.I,
 )
 _DEVICE = re.compile(r"[ \t]*(?:[KMGTP]i?B|[kMG]?Hz|fps|[Ww]|[Gg]|XT|Ti)(?![a-zA-Z0-9_])")
+_DIGIT = r"[零〇一二三四五六七八九0-9]"
+_DECIMAL = rf"{_DIGIT}{{1,2}}[点.]{_DIGIT}{{1,3}}"
+_END = r"(?![零〇一二三四五六七八九0-9十百千万亿点分时刻秒半]|[.][0-9]|开会|下课|再说)"
 _VERSION = re.compile(
-    r"(?P<name>版本(?:号)?|Python|Rust|(?<![A-Za-z])v)[ \t]*(?:是|为)?[ \t]*"
-    r"(?P<value>[零〇一二三四五六七八九0-9]+(?:点[零〇一二三四五六七八九0-9]+){1,3})"
-    r"(?![零〇一二三四五六七八九0-9十百千万亿点])", re.I,
+    r"(?:版本号?|千问|(?<![A-Za-z])(?:Qwen|Python|Rust|v))[ \t]*"
+    r"(?:是|为|升级到|更新到|升到|改到|改为|换到|换成)?[ \t]*"
+    rf"(?P<value>{_DIGIT}+(?:点{_DIGIT}+){{1,3}}){_END}", re.I,
+)
+_SIZE = re.compile(
+    rf"(?<![零〇一二三四五六七八九十百千万亿两点0-9A-Za-z_.几])"
+    rf"({_DECIMAL})[ \t]*([Bb])(?![A-Za-z0-9_站/／])"
+)
+_MODEL_PAIR = re.compile(
+    rf"((?:模型|参数量)(?:从|由|是|用)?[ \t]*)({_DECIMAL})(换成|切到|改成|和|跟|到)({_DECIMAL}){_END}"
+)
+_GPU_MEMORY = re.compile(
+    rf"((?:显卡|RTX|GTX|RX)[ \t]*(?:是|为)?[ \t]*)({_DIGIT}{{4}})"
+    r"([一二三四五六七八九两十]{1,3})[ \t]*([Gg][Bb]?[ \t]*显存)", re.I,
 )
 
 
@@ -42,9 +58,16 @@ def _serial(match: re.Match[str]) -> str:
     return match[0]
 
 
+def _decimal(raw: str) -> str:
+    return raw.translate(_DIGITS).replace("点", ".")
+
+
 def _version(match: re.Match[str]) -> str:
+    # 多个小数点紧接 B 可能是说到一半改口，不拼成一个参数量。
+    if match["value"].count("点") > 1 and re.match(r"[ \t]*[Bb](?![a-zA-Z])", match.string[match.end():]):
+        return match[0]
     prefix = match[0][:-len(match["value"])]
-    return prefix + match["value"].translate(_DIGITS).replace("点", ".")
+    return prefix + _decimal(match["value"])
 
 
 _PLACES = {"千": 1000, "百": 100, "十": 10}
@@ -54,7 +77,7 @@ _CANDIDATE = re.compile(
     rf"(?<![{_CHARS}0-9A-Za-z_几])"
     rf"(?:百分之(?P<percent>[{_CHARS}]+)(?![{_CHARS}0-9%％])"
     rf"|(?P<number>[{_CHARS}]+)(?P<unit>"
-    r"[ \t]*(?:[KMGTP]i?B|B|[kMG]?Hz|ms|fps|[Gg]|[Ww])(?![A-Za-z0-9_])"
+    r"[ \t]*(?:[KMGTP]i?B|B(?!站|[/／])|[kMG]?Hz|ms|fps|[Gg]|[Ww])(?![A-Za-z0-9_])"
     r"|毫秒|秒钟?|分钟|个?小时|个月|年(?!级)|月|日|天(?!下)|帧|像素|瓦(?!片)|兆赫|赫兹"
     r"|美元|欧元|港元|元(?!素|旦|组|次)|块钱|公里|厘米|毫米|米|公斤|千克|毫升|摄氏度))"
 )
@@ -111,6 +134,24 @@ def _replace(match: re.Match[str]) -> str:
     return number + unit
 
 
-def normalize_numbers(text: str) -> str:
+def _gpu_memory(match: re.Match[str]) -> str:
+    # 仅在显卡型号和显存单位同时出现时拆开连读的两组数。
+    capacity = _integer(match[3])
+    if not capacity:
+        return match[0]
+    return match[1] + match[2].translate(_DIGITS) + "，" + capacity + match[4]
+
+
+def _normalize_chunk(text: str) -> str:
+    text = _GPU_MEMORY.sub(_gpu_memory, text)
+    text = _SIZE.sub(lambda m: _decimal(m[1]) + m[2], text)
     text = _VERSION.sub(_version, text)
+    text = _MODEL_PAIR.sub(lambda m: m[1] + _decimal(m[2]) + m[3] + _decimal(m[4]), text)
     return _CANDIDATE.sub(_replace, _SERIAL.sub(_serial, text))
+
+
+def normalize_numbers(text: str) -> str:
+    parts = QUOTES.split(text)
+    for i in range(0, len(parts), 2):
+        parts[i] = _normalize_chunk(parts[i])
+    return "".join(parts)

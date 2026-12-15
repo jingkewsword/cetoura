@@ -1,9 +1,10 @@
 """在本机清理听写中的停顿和重复，不跨引文或换行改写。"""
 import re
 
+from .text_spans import QUOTES
+
 
 _COMMA = r"[，,][ \t]*"
-_QUOTES = re.compile(r'(“[^“”\n]*”|‘[^‘’\n]*’|「[^「」\n]*」|『[^『』\n]*』|"[^"\n]*"|`[^`\n]*`)')
 _OPENING = re.compile(rf"(^|[。！？；!?;\n])([ \t]*)(?:嗯{_COMMA})?(?:呃+{_COMMA})+(?!嗯|啊|呃)(?=\w)")
 _GAP = re.compile(r"([，,。][ \t]*)((?:(?:嗯|啊|呃+)[，,。][ \t]*)*)")
 _BREAK = re.compile(r"[，,。！？；：!?;:\n…]")
@@ -124,7 +125,7 @@ def _deduplicate(chunk: str) -> str:
 
 def clean_repeats(text: str) -> str:
     """单独清理口吃、重复起句和成段重复的识别结果。"""
-    parts = _QUOTES.split(text)
+    parts = QUOTES.split(text)
     for i in range(0, len(parts), 2):
         parts[i] = _deduplicate(parts[i])
     return "".join(parts)
@@ -132,7 +133,7 @@ def clean_repeats(text: str) -> str:
 
 def clean_pauses(text: str, *, repeats: bool = False) -> str:
     """清理停顿，可选择同时移除重复。"""
-    parts = _QUOTES.split(text)
+    parts = QUOTES.split(text)
     for i in range(0, len(parts), 2):
         chunk = _OPENING.sub(r"\1\2", parts[i])
         chunk = _INLINE.sub(r"\1", chunk)
