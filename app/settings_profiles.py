@@ -44,7 +44,7 @@ def _public_url(url):
     return url
 
 
-def _profile_snapshot(p):
+def _profile_snapshot(p, cfg):
     try:
         has_key = bool(api.credential(p)) if p["kind"] != "local" else False
     except ValueError:
@@ -54,7 +54,7 @@ def _profile_snapshot(p):
                 workspace=p.get("workspace", ""), url=_public_url(p.get("url", "http://127.0.0.1:8000/v1")),
                 model=p.get("model", ""), key="", has_key=has_key,
                 fallback=p.get("fallback", True), keep_dialect=p.get("keep_dialect", False),
-                **cleanup.options(p))
+                **cleanup.options(p, cfg))
 
 
 def _provider(cfg):
@@ -78,14 +78,21 @@ def snapshot(cfg):
     """显式列出设置窗口能读到的字段。密钥与引用都留在主进程。"""
     active = api.active(cfg)
     provider = _provider(cfg)
-    return dict(asr_active=active["id"], asr_profiles=[_profile_snapshot(p) for p in _profiles(cfg).values()],
+    return dict(asr_active=active["id"], asr_profiles=[_profile_snapshot(p, cfg) for p in _profiles(cfg).values()],
+                smart_slots=_slots(cfg.get("smart_slots", [])),
                 provider=provider, llm_key="", llm_has_key=_service_has_key(cfg, provider),
                 llm_model=cfg.get("llm_model") or "", llm_prompt_custom=cfg.get("llm_prompt_custom") or "",
                 llm_local_url=_public_url(cfg.get("llm_local_url") or llm.PROVIDERS["local"]["endpoint"]),
                 llm_local_model=cfg.get("llm_local_model") or "", llm_workspace=cfg.get("llm_workspace") or "",
                 llm_region=cfg.get("llm_region") or "北京", llm_timeout=int(cfg.get("llm_timeout") or 8),
                 llm_qwen_model=cfg.get("llm_qwen_model") or llm.PROVIDERS["qwen"]["model"],
-                **cleanup.options(active))
+                **cleanup.options(active, cfg))
+
+
+def _slots(slots):
+    if not isinstance(slots, list) or len(slots) > 3:
+        raise ValueError("请检查智能整理预设。")
+    return [cleanup.smart_options(s) if s is not None else None for s in slots]
 
 
 def _profile(row, old, *, validate):
@@ -221,22 +228,29 @@ def prepare(cfg, values, *, validate=True):
         mode = options.get("cleanup")
         pauses, repeats = _flag(options, "pauses"), _flag(options, "repeats")
         if validate and mode == "local" and not (pauses or repeats):
-            raise ValueError("请至少选择一项本机规则，或关闭上屏前处理。")
+            raise ValueError("自然听写请至少保留一项清理规则，或切换到原文。")
         cleanup.select(p, mode, pauses, repeats)
+        p["context"] = _flag(options, "context", True)
+        p["smart"] = cleanup.smart_options(options.get("smart", {}))
+        if mode == "api" and p["smart"]["task"] == "points":
+            raise ValueError("提取要点可能省略细节，请改用手动预览。")
+        for field in cleanup.FORMAT_KEYS:
+            p[field] = _flag(options, field, cfg.get(field, field == "normalize_cjk_spaces"))
         profiles.append(p)
         keys.update(pending)
     if not active or "local" not in seen:
         raise ValueError("请保留本地默认方案，并选择听写方案。")
-    check = validate and (cfg.get("llm_enabled") or active["polish"])
+    smart = active["edit_mode"] in ("api", "preview")
+    check = validate and (cfg.get("llm_enabled") or smart)
     result, pending = prepare_service(cfg, values, validate=check)
-    result.update(asr_profiles=profiles, asr_active=active["id"])
+    result.update(asr_profiles=profiles, asr_active=active["id"], smart_slots=_slots(values.get("smart_slots", [])))
     if validate:
         if active.get("folder") and not api.local_files(result):
             raise ValueError("本地目录缺少模型文件或 tokens.txt。")
         if active.get("key_ref") and active["key_ref"] not in keys and not api.credential(active):
             raise ValueError("请重新填写听写 API Key。")
-        if active["polish"] and not result["llm_provider"]:
-            raise ValueError("请在文字整理的服务设置里明确选择 API。")
+        if smart and not result["llm_provider"]:
+            raise ValueError("请在「整理服务」明确选择本机模型或在线服务。")
         if check and not pending and not llm.PostEditor(dict(result, llm_enabled=True, llm_task="format")).available():
             raise ValueError("请检查整理服务的模型名称和 API Key。")
     return result, keys | pending

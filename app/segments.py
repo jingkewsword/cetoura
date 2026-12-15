@@ -116,6 +116,11 @@ class LiveTranscript:
         self._cancelled.set()
         self._end()
 
+    @property
+    def parts(self) -> tuple[str, ...]:
+        """定稿完成后提供各段原文，供文字整理核对拼接位置。"""
+        return tuple(self._parts)
+
     def finish(self) -> str:
         self._end()
         if self._thread is not None:

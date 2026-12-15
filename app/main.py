@@ -30,6 +30,7 @@ from . import winutil
 from .archive import Archive
 from .asr import AsrEngine, ModelMissing
 from .segments import LiveTranscript
+from .pauses import join_segments
 from .llm import PostEditor
 from .gpui_overlay import GpuiOverlay
 from .pillwin import PillWindow
@@ -421,22 +422,37 @@ class Controller:
                 raw = self.engine.decode(samples)
             if not current():
                 return
-            text = postprocess.normalize(raw, self.cfg, self.lexicon)
+            mode = cleanup.mode_for(profile)
+            fmt = dict(self.cfg, **{k: profile[k] for k in cleanup.FORMAT_KEYS if k in profile})
+            # 原文和手动预览均不改动本次上屏。旧版关闭清理时仍沿用单独的格式开关。
+            untouched = mode in ("raw", "preview") or (
+                mode == "api" and profile.get("smart", {}).get("task") == "format")
+            text = raw if untouched else postprocess.normalize(raw, fmt, self.lexicon)
             if not postprocess.has_content(text):
                 text = ""
             original = text
             if not current():
                 return
-            if text and (profile.get("clean_pauses") or profile.get("clean_repeats")):
+            if text and mode == "local":
+                if (profile.get("clean_pauses") and profile.get("context", True)
+                        and isinstance(live, LiveTranscript) and not online_asr.remote(self.cfg)):
+                    parts = live.parts
+                    if len(parts) > 1 and " ".join(parts) == raw:
+                        joined = join_segments(parts)
+                        if joined != raw:
+                            text = postprocess.normalize(joined, fmt, self.lexicon)
                 text = cleanup.local_edit(text, profile)
-            elif text and profile.get("polish") and self.cfg.get("llm_provider") not in (None, "", "auto"):
+            elif text and mode == "api" and self.cfg.get("llm_provider") not in (None, "", "auto"):
                 try:
-                    editor = PostEditor(dict(self.cfg, llm_enabled=True, llm_task="polish"))
-                    text = editor.edit(text)
+                    smart = cleanup.smart_options(profile.get("smart", {}))
+                    if smart["task"] != "points" and current():
+                        editor = PostEditor(dict(self.cfg, llm_enabled=True, llm_task=smart["task"], smart=smart))
+                        text = editor.edit(text)
                 except Exception:
                     log.warning("接口清理失败，使用原文")
-            service_changed = bool(profile.get("polish") and text != original)
-            if self.cfg.get("trim_period"):
+            service_changed = mode == "api" and text != original
+            trim = not untouched and fmt.get("trim_period", False)
+            if trim:
                 text = cleanup.trim_ending(text)
             if not current():
                 return
@@ -450,7 +466,8 @@ class Controller:
                     "language": self.cfg.get("language"),
                     "raw": raw,
                     "llm": service_changed,
-                    "trim_period": bool(self.cfg.get("trim_period")),
+                    "trim_period": trim,
+                    "edit_mode": mode,
                     "clean_pauses": bool(profile.get("clean_pauses")),
                     "clean_repeats": bool(profile.get("clean_repeats")),
                 })
@@ -613,8 +630,10 @@ class Controller:
             except Exception as exc:  # noqa: BLE001
                 lines.append(f"麦克风测试失败：{exc}")
             try:
-                available = PostEditor(dict(self.cfg, llm_task="format")).available() if self.cfg.get("llm_enabled") else False
-                lines.append(f"模型整理：开关={self.cfg.get('llm_enabled')} 配置可用={available}")
+                mode = cleanup.mode_for(online_asr.active(self.cfg))
+                enabled = self.cfg.get("llm_enabled") or mode in ("api", "preview")
+                available = enabled and PostEditor(dict(self.cfg, llm_enabled=True, llm_task="format")).available()
+                lines.append(f"听写整理={mode} 其他手动任务={self.cfg.get('llm_enabled')} 模型配置可用={available}")
             except Exception as exc:  # noqa: BLE001
                 lines.append(f"AI 整理检查失败：{exc}")
             try:
