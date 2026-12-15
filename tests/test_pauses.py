@@ -5,6 +5,44 @@ from app.pauses import clean_pauses, clean_repeats
 
 
 class PauseTests(unittest.TestCase):
+    def test_connect_unfinished_questions_and_modifiers(self):
+        for raw, expected in (
+            ("这次测试的。结果怎么样？", "这次测试的结果怎么样？"),
+            ("视频转换的。速度还行。", "视频转换的速度还行。"),
+            ("本地的。整理算法，表现如何？", "本地的整理算法，表现如何？"),
+            ("有没有办法。先把报表存下来？", "有没有办法先把报表存下来？"),
+            ("我还是觉得，嗯，这个比较好哈。", "我还是觉得这个比较好哈。"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(clean_pauses(raw), expected)
+                self.assertEqual(clean_repeats(raw), raw)
+                self.assertEqual(clean_pauses(expected, repeats=True), expected)
+
+    def test_only_collapse_repeats_in_clear_context(self):
+        for raw, expected in (
+            ("不过我我我更喜欢蓝色呀。", "不过我更喜欢蓝色呀。"),
+            ("我我比较倾向于周三。", "我比较倾向于周三。"),
+            ("把字幕翻译翻译成英文。", "把字幕翻译成英文。"),
+            ("请将表格输出输出为图片哦。", "请将表格输出为图片哦。"),
+            ("文件保存 保存为草稿", "文件保存为草稿"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(clean_pauses(raw), raw)
+                self.assertEqual(clean_repeats(raw), expected)
+                self.assertEqual(clean_pauses(raw, repeats=True), expected)
+                self.assertEqual(clean_repeats(expected), expected)
+
+    def test_ambiguous_restarts_and_real_boundaries(self):
+        for raw in (
+            "他说这是本地的。整理算法先别动。", "这是我测试的。结果他没来。",
+            "我没办法。做一个吧。", "我还是觉得。这样吗？", "我爸和我我都喜欢。",
+            "请读“字幕翻译翻译成”，再说「我我更喜欢」。", "把输出输出成什么样？",
+            "文件输出输出成本", "注意输入和输出输出成分", "字幕翻译，翻译成英文。",
+            "我还是觉得，嗯，真的吗？", "这次生成的。\n质量还行。", "不，不要改啊！",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(clean_pauses(raw, repeats=True), raw)
+
     def test_particles_and_replies_in_long_dictation(self):
         for text in (
             "别忘了带钥匙哦，哈。啊，是么？那我现在回去拿。", "好，啊，是么？",
