@@ -400,12 +400,14 @@ impl Editor {
         });
         let area = Textarea::new(preview).disabled(self.pending.is_some());
         let mut tasks = div().flex().flex_wrap().gap(px(6.));
-        for (task, label) in TASKS {
+        let smart = [("smart", "智能整理")];
+        for (task, label) in smart.iter().filter(|_| r.smart).chain(TASKS) {
+            let task = *task;
             tasks = tasks.child(
-                self.tool_button(*task, *label, cx, move |s, _| {
+                self.tool_button(task, *label, cx, move |s, _| {
                     s.tool_request("review_task", json!({"task":task}))
                 })
-                .when(*task == r.task, |el| {
+                .when(task == r.task, |el| {
                     el.bg(rgb(TINT)).border_color(rgb(ACCENT))
                 }),
             );

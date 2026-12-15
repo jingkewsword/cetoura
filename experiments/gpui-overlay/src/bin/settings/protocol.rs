@@ -9,6 +9,30 @@ pub const ASR_ENGINES: &[(&str, &str)] = &[
     ("local", "本地模型"),
 ];
 
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct Smart {
+    pub task: String,
+    pub voice: bool,
+    pub fillers: bool,
+    pub corrections: bool,
+    pub protect: bool,
+    pub custom: String,
+}
+
+impl Default for Smart {
+    fn default() -> Self {
+        Self {
+            task: "polish".into(),
+            voice: true,
+            fillers: true,
+            corrections: false,
+            protect: true,
+            custom: String::new(),
+        }
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct Profile {
@@ -28,6 +52,11 @@ pub struct Profile {
     pub cleanup: String,
     pub pauses: bool,
     pub repeats: bool,
+    pub context: bool,
+    pub smart: Smart,
+    pub trim_period: bool,
+    pub normalize_numbers: bool,
+    pub normalize_cjk_spaces: bool,
 }
 
 impl Profile {
@@ -59,6 +88,12 @@ impl Profile {
 // Keep a whitelist: never reflect unknown data from the host back into a request.
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct Settings {
+    #[serde(default)]
+    pub smart: Smart,
+    #[serde(default)]
+    pub smart_slots: Vec<Option<Smart>>,
+    #[serde(default)]
+    pub context: bool,
     pub hotkey: String,
     pub mode: String,
     pub paste: bool,
@@ -121,6 +156,17 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub fn use_smart(&mut self, smart: Smart) {
+        self.smart = smart;
+        if self.smart.task == "points" {
+            self.cleanup = "preview".into();
+        }
+    }
+
+    pub fn smart_mode(&self) -> bool {
+        matches!(self.cleanup.as_str(), "preview" | "api")
+    }
+
     // A key may follow the same profile between Bailian models at the same address.
     // Return whether the editor also needs to discard its masked input.
     pub fn change_engine(&mut self, kind: &str) -> bool {
@@ -177,6 +223,11 @@ impl Settings {
             p.cleanup.clone_from(cleanup);
             p.pauses = *pauses;
             p.repeats = *repeats;
+            p.context = self.context;
+            p.smart.clone_from(&self.smart);
+            p.trim_period = self.trim_period;
+            p.normalize_numbers = self.normalize_numbers;
+            p.normalize_cjk_spaces = self.normalize_cjk_spaces;
         }
     }
 
@@ -189,6 +240,11 @@ impl Settings {
             self.cleanup.clone_from(&p.cleanup);
             self.pauses = p.pauses;
             self.repeats = p.repeats;
+            self.context = p.context;
+            self.smart.clone_from(&p.smart);
+            self.trim_period = p.trim_period;
+            self.normalize_numbers = p.normalize_numbers;
+            self.normalize_cjk_spaces = p.normalize_cjk_spaces;
         }
     }
 
@@ -250,6 +306,8 @@ pub struct WordPage {
 
 #[derive(Default, Deserialize)]
 pub struct Review {
+    #[serde(default)]
+    pub smart: bool,
     pub source: String,
     pub task: String,
     pub route: String,
@@ -385,6 +443,25 @@ mod tests {
         assert!(s.active().key.is_empty());
         assert!(s.change_engine("local"));
         assert!(!s.remote);
+    }
+
+    #[test]
+    fn profile_changes_keep_prompts_and_never_auto_summarize() {
+        let mut s = sample();
+        s.cleanup = "api".into();
+        s.normalize_numbers = true;
+        s.context = true;
+        s.use_smart(Smart {
+            task: "points".into(),
+            custom: "按日期分组".into(),
+            ..Default::default()
+        });
+        assert!(s.smart_mode() && s.cleanup == "preview");
+        s.select("test");
+        assert!(s.smart.custom.is_empty() && !s.normalize_numbers);
+        s.select("local");
+        assert!(s.context && s.normalize_numbers && s.smart.custom == "按日期分组");
+        assert!(s.cleanup == "preview" && s.smart.task == "points");
     }
 
     #[test]

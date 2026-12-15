@@ -12,6 +12,9 @@ pub(super) const STREAMING_NOTICE: &str =
 impl Editor {
     fn select_profile(&mut self, id: &str) {
         self.draft.select(id);
+        self.smart_prompt = None;
+        self.preview.clear();
+        self.advanced = false;
         self.inputs.retain(|key, _| !key.starts_with("profile_"));
         self.notice = None;
         self.deleting = false;
@@ -39,8 +42,12 @@ impl Editor {
             kind: "qwen".into(),
             region: "北京".into(),
             url: "http://127.0.0.1:8000/v1".into(),
-            cleanup: "off".into(),
+            cleanup: "raw".into(),
             pauses: true,
+            context: true,
+            repeats: true,
+            normalize_cjk_spaces: true,
+            normalize_numbers: true,
             fallback: true,
             ..Default::default()
         });
