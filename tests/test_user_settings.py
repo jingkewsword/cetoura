@@ -142,6 +142,30 @@ class UserSettingsTests(unittest.TestCase):
         self.assertEqual(config.load()["hotkey"], "f8")
         self.assertEqual(envfile.read(), {"TEST_CETOURA": "mine"})
 
+    def test_personal_dictionary_precedes_legacy_default_but_respects_manual_switch(self):
+        portable = self.first / "dict.txt"
+        personal = self.user / "dict.txt"
+        portable.write_bytes(b"Portable")
+        config.save(dict(hotkey="f8", dict_location="portable"))
+        self.assertEqual(config.load()["dict_location"], "portable")
+        personal.write_bytes(b"Personal")
+        self.assertEqual(config.load()["dict_location"], "user")
+        config.save(dict(dict_location="portable", dict_location_explicit=True))
+        self.start("v1")
+        self.assertEqual(config.load()["dict_location"], "portable")
+        self.assertEqual((personal.read_bytes(), portable.read_bytes()), (b"Personal", b"Portable"))
+
+    def test_legacy_settings_fallback_does_not_override_existing_user_dictionary(self):
+        self.user.mkdir(parents=True)
+        (self.user / "dict.txt").touch()
+        (self.first / "config.json").write_text('{"hotkey":"f9","dict_location":"portable"}')
+        cfg = config.load(initialize=True)
+        self.assertEqual((cfg["hotkey"], cfg["dict_location"]), ("f9", "user"))
+        self.assertFalse((self.first / "dict.txt").exists())
+        other = self.start("isolated")
+        (other / "portable.flag").touch()
+        self.assertEqual(config.load()["dict_location"], "portable")
+
     def test_custom_paths_stay_explicit_and_program_may_be_readonly(self):
         folder = self.root / "custom"
         folder.mkdir()

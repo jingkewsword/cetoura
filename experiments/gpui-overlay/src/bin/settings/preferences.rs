@@ -266,7 +266,7 @@ impl Editor {
                 el.child(self.choices(
                     "dict_location",
                     |s| &mut s.dict_location,
-                    &[("portable", "随程序携带"), ("user", "当前 Windows 用户")],
+                    &[("user", "当前 Windows 用户"), ("portable", "随程序携带")],
                     cx,
                 ))
             })
@@ -280,7 +280,7 @@ impl Editor {
             }))
             .when(d.portable_available, |el| {
                 el.child(hint(
-                    "点击「应用」后切换。有不同词条时可选择合并一次，之后两份词库各自保存。",
+                    "点「应用」或「确定」切换位置。可选择合并一次，之后两份词库各自保存。",
                 ))
             });
         let dictionary = panel()

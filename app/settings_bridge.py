@@ -67,6 +67,8 @@ def prepare(cfg, values, devices):
                device=devices[values["device"]][1], qwen_hotwords=words,
                final_backend=values["backend"], qwen_final=values["backend"] != "fast",
                **{k: values[k] for k in (*FLAGS, *LIMITS)})
+    if new["dict_location"] != cfg["dict_location"]:
+        new["dict_location_explicit"] = True
     if (folder / "silero_vad.onnx").is_file():
         new["vad_model"] = str(folder / "silero_vad.onnx")
     new, pending = settings_profiles.prepare(new, values)

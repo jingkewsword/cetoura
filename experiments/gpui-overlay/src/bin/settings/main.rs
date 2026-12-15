@@ -490,9 +490,9 @@ impl Editor {
             );
         }
         for (label, action) in [
-            ("取消", None),
             ("应用", Some("apply")),
-            ("保存", Some("save")),
+            ("取消", None),
+            ("确定", Some("save")),
         ] {
             let primary = action == Some("save");
             bar = bar.child(
@@ -502,6 +502,7 @@ impl Editor {
                 })
                 .h(px(36.))
                 .w(px(76.))
+                .when(action == Some("apply"), |s| s.mr(px(16.)))
                 .child(label)
                 .when(primary, |s| {
                     s.bg(rgb(ACCENT))
