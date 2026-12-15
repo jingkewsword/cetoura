@@ -68,6 +68,9 @@ def stage(target, models):
     copy_packages(runtime / "Lib" / "site-packages")
     for name in ("native_asr.py", "cuda_worker.py"):
         shutil.copyfile(ROOT / "experiments" / name, temp / name)
+    if models is None:
+        temp.rename(target)
+        return
     for name, shards in MODELS.items():
         directory = temp / name
         directory.mkdir()
@@ -90,5 +93,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", type=Path)
     parser.add_argument("--models", type=Path, default=ROOT / "models")
+    parser.add_argument("--no-models", action="store_true", help="Stage the runtime without ASR weights")
     args = parser.parse_args()
-    stage(args.target.resolve(), args.models.resolve())
+    stage(args.target.resolve(), None if args.no_models else args.models.resolve())

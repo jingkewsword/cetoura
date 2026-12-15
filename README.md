@@ -50,11 +50,7 @@ Copy-Item experiments/gpui-overlay/target/debug/cetoura-*.exe .
 | `tokens.txt` | 词表 |
 | `silero_vad.onnx` | 旧版语音活动检测，新版按能量切段 |
 
-三种取得方式，任选一种：
-
-1. **已有模型**。进入「设置 → 识别」并选择目录。
-2. **装了 DSH（DeepSeek Harness）且下过这套模型**：自动复用，不用再下一次。
-3. **都没有**：设置 → 识别 → 「下载 / 补齐模型」，或手动从下载页取。
+已有模型时，在「设置 → 识别」选择模型目录并应用。首次使用可以点击「下载或补齐模型」获取基础模型。预览、千问 CPU 和 CUDA 权重分别放在同一目录的子目录中，见[下载链接和目录布局](docs/models.md)。普通安装沿用当前用户的选择，便携模式单独配置。
 
 下载地址写在 `app/config.py` 的 `MODEL_ASSETS`，主源和镜像各一份。
 
@@ -137,14 +133,14 @@ OPENCODE_GO_API_KEY=你的key
 cargo build --locked --manifest-path experiments/gpui-overlay/Cargo.toml --bins
 if ($LASTEXITCODE) { throw 'Settings build failed' }
 $target = (cargo metadata --no-deps --format-version 1 --manifest-path experiments/gpui-overlay/Cargo.toml | ConvertFrom-Json).target_directory
-pwsh -File build.ps1 -SettingsExe (Join-Path $target 'debug\cetoura-settings.exe')
+pwsh -File build.ps1 -NoModels -SettingsExe (Join-Path $target 'debug\cetoura-settings.exe')
 ```
 
 不传 `-SettingsExe` 时，打包脚本会先构建 GPUI 设置和浮窗。已指定设置程序时，默认从同一目录复制浮窗，可用 `-OverlayExe` 单独指定。
 
 主程序优先使用旁边的 [GPUI 浮窗](experiments/gpui-overlay/README.md)。组件缺失、启动失败或中途退出时，切换至 Win32 分层窗口。识别、上屏和剪贴板操作始终由主程序负责。
 
-输出 `dist\cetoura\`，已有同名目录时另建带时间戳的目录。不会打包当前词库和凭据。
+输出 `dist\cetoura\`，已有同名目录时另建带时间戳的目录。公开分发使用默认无模型包，附带 [models.md](docs/models.md)。不分发个人配置、词库、凭据或模型权重。
 本机多模型测试可用 `pwsh -File build.ps1 -ModelRoot .\models`，根目录准备 SenseVoice 和 VAD 三个文件，另在 `qwen3-asr/` 放置 [sherpa-onnx 版千问](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) 的三个 ONNX 文件及 tokenizer 目录。识别页可选千问定稿和热词，如需使用右 Alt 和随包可用的千问定稿、X-ASR 预览，可追加 `-Trial`。
 
 ## 隐私
