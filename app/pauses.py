@@ -1,9 +1,10 @@
 """在本机清理听写中的停顿和重复，不跨引文或换行改写。"""
 import re
 
+from .text_spans import QUOTES
+
 
 _COMMA = r"[，,][ \t]*"
-_QUOTES = re.compile(r'(“[^“”\n]*”|‘[^‘’\n]*’|「[^「」\n]*」|『[^『』\n]*』|"[^"\n]*"|`[^`\n]*`)')
 _OPENING = re.compile(rf"(^|[。！？；!?;\n])([ \t]*)(?:嗯{_COMMA})?(?:呃+{_COMMA})+(?!嗯|啊|呃)(?=\w)")
 _GAP = re.compile(r"([，,。][ \t]*)((?:(?:嗯|啊|呃+)[，,。][ \t]*)*)")
 _BREAK = re.compile(r"[，,。！？；：!?;:\n…]")
@@ -27,10 +28,20 @@ _REPLY = ("是么", "是吗", "是啊", "是呀", "是的", "对啊", "对呀", 
           "我明白了", "收到", "谢谢")
 _TOOL = re.compile(r"(?:然后|再|先|可以|需要|直接)?(?:用|使用|通过)[ \t]*[A-Za-z][A-Za-z0-9 \t_-]*")
 _REQUEST = re.compile(r"(?:看|查|试|找|参考|检查|确认|考虑|处理|调整|修改|解释|对比)一下$")
+_MODIFIER = re.compile(r"(?:识别|整理|转换|生成|输出|测试|处理|本地)的$")
+_SUBJECT = re.compile(
+    r"(?:整理算法|效果|情况|质量|速度|结果|算法|准确率|过程)"
+    r"(?:怎么样|如何|能不能|能改|有没有|还行|挺好|很|比较|发挥)"
+)
 
 
 def _unfinished(left: str, right: str) -> bool:
     """句号只在搭配明确时去掉，避免把相邻的两句短话拼起来。"""
+    if _MODIFIER.search(left):
+        # “测试的。结果怎么样”与“测试的。结果他没来”中的“结果”用法不同。
+        return bool(_SUBJECT.match(right)) or (left.endswith("本地的") and right == "整理算法")
+    if left.endswith("有没有办法"):
+        return right.startswith(("做一个", "用这个", "通过", "先把", "先用"))
     if left in ("而且", "并且", "以及", "因为", "所以", "但是", "如果", "假如", "至少", "起码"):
         return True
     if left.endswith(("我觉得", "我认为", "我希望", "我们把", "先把", "想把", "需要把",
@@ -52,6 +63,8 @@ def _connected(left: str, right: str, period: bool, filler: bool) -> bool:
         return True
     if period:
         return False
+    if left.endswith("我还是觉得"):
+        return right.startswith(("这样", "这个", "应该", "可以"))
     if (_REQUEST.search(left) and (filler or right.startswith(_OBJECT))
             and not right.startswith(("我", "你", "他", "她", "别", "不", "再", "等", "行吗", "好吗", "明天"))):
         return True
@@ -106,6 +119,15 @@ def _close_gap(match: re.Match) -> str:
 
 # 单字重复限于起句且后接谓语，避免把“我，我爸”视作口吃。
 _STUTTER = re.compile(r"(?<![\w、])([我你他她])(?:[，, \t]*\1)+(?=们?[想觉说还不没再要会得能先把希准])")
+_PREFERENCE = re.compile(
+    r"(?P<before>(?<![\w、])|但是|可是|其实|因为|所以|然后|不过|只是)"
+    r"我(?:[ \t]*我)+(?=(?:更|比较)(?:倾向于|喜欢))"
+)
+# 仅在宾语和结果补语明确时收起相邻重复，保留“想想”“看看”等口语。
+_VERB_REPEAT = re.compile(
+    r"(数字|文字|结果|内容|字幕|表格|格式|文件)"
+    r"(输出|转换|识别|整理|翻译|生成|保存)(?:[ \t]*\2)+(?=成(?!分|本|果|就)|为)"
+)
 _ADVERB = re.compile(r"也(?:[，, \t]*也)+(?=不|没|应该|可以|需要|要|能|会|得|想|希望)")
 _RESTART = re.compile(
     r"(能不能|可不可以|要不要|(?<![\w、])(?:是不是|我觉得|我认为|我想说|我的意思是|我想(?=[，,])|我们|咱们|然后|就是|因为|但是))"
@@ -118,13 +140,15 @@ _DUPLICATE = re.compile(r"(?<!\w)([\u4e00-\u9fff]{8,64}?)(?:[，,。 \t]*\1)+(?=
 def _deduplicate(chunk: str) -> str:
     chunk = _DUPLICATE.sub(r"\1", chunk)
     chunk = _STUTTER.sub(r"\1", chunk)
+    chunk = _PREFERENCE.sub(r"\g<before>我", chunk)
+    chunk = _VERB_REPEAT.sub(r"\1\2", chunk)
     chunk = _ADVERB.sub("也", chunk)
     return _RESTART.sub(r"\1", chunk)
 
 
 def clean_repeats(text: str) -> str:
     """单独清理口吃、重复起句和成段重复的识别结果。"""
-    parts = _QUOTES.split(text)
+    parts = QUOTES.split(text)
     for i in range(0, len(parts), 2):
         parts[i] = _deduplicate(parts[i])
     return "".join(parts)
@@ -132,7 +156,7 @@ def clean_repeats(text: str) -> str:
 
 def clean_pauses(text: str, *, repeats: bool = False) -> str:
     """清理停顿，可选择同时移除重复。"""
-    parts = _QUOTES.split(text)
+    parts = QUOTES.split(text)
     for i in range(0, len(parts), 2):
         chunk = _OPENING.sub(r"\1\2", parts[i])
         chunk = _INLINE.sub(r"\1", chunk)

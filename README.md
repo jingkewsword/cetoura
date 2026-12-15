@@ -78,7 +78,7 @@ Copy-Item experiments/gpui-overlay/target/debug/cetoura-*.exe .
 - 使用 [X-ASR 480 ms INT8](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) 时，把 `encoder.int8.onnx`、`decoder.onnx`、`joiner.int8.onnx` 和 `tokens.txt` 放进 `models/x-asr/`。在“识别”里选择流式预览。缺少文件或加载失败则使用 SenseVoice。
 - X-ASR 只负责浮窗预览。按下开始后，后台每积累 12.2 秒音频，在第 8 至 11 秒寻找相对安静的切点，将前段交给定稿模型，余下音频继续累积。松开后处理剩余部分，原文一次性上屏。没有静音也会切分，可能影响跨段术语。
 - 千问某一段无有效文本或解码异常时，用快速模型重新识别该段。预览不会直接覆盖全文。
-- “识别”里的数字转换默认关闭。开启后支持计量、日期、百分比和逐位口述的编号，例如「幺二幺四」和「版本零点零点二」。普通词语和约数尽量保留。
+- 「文字整理」里的数字转换默认关闭。开启后可转换计量、日期、百分比、编号、模型大小和版本号，例如「一点五b → 1.5b」「版本升级到一点二点五 → 版本升级到1.2.5」。没有单位或上下文的「一点五」、约数和成对引文会尽量保留。
 - 开发验证可运行 `python -m unittest discover -s tests -p "test_*.py"`。三套模型就绪后，用 `python -m tests.replay_local 文件.wav` 按原速测预览与收尾耗时，不访问麦克风或剪贴板。
 
 ## 词库

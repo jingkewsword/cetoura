@@ -107,7 +107,7 @@ if ($Trial) {
     $cfg = [ordered]@{
         hotkey = 'right alt'
         mode = 'hybrid'
-        final_backend = if ($CudaPython) { 'cuda06' } else { 'cpu' }
+        final_backend = if ($CudaPython) { 'cuda17' } else { 'cpu' }
         num_threads = 4
         qwen_final = [bool]$CudaPython -or (Test-Path -LiteralPath (Join-Path $out 'models\qwen3-asr\decoder.int8.onnx'))
         stream_preview = Test-Path -LiteralPath (Join-Path $out 'models\x-asr\decoder.onnx')
