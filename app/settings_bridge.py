@@ -13,6 +13,8 @@ import threading
 import time
 
 from . import __version__, asr, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
+from .dict_merge import DictionaryMerge
+from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
 log = logging.getLogger("cetoura")
@@ -121,6 +123,7 @@ class NativeSettings:
         self.devices = []
         self.busy = False
         self.probe = None
+        self.question = self.words = self.review = None
 
     def _status(self):
         c = self.controller
@@ -143,6 +146,11 @@ class NativeSettings:
 
     def open(self, initial_page=""):
         if self.process and self.process.poll() is None:
+            if initial_page:
+                try:
+                    self._send(self.process, dict(ok=True, message="", navigate=initial_page))
+                except OSError:
+                    return False
             _activate(self.process.pid)
             return True
         exe = executable()
@@ -185,7 +193,7 @@ class NativeSettings:
         threading.Thread(target=read, daemon=True).start()
         return True
 
-    def _apply(self, values):
+    def _apply(self, values, answer=None):
         c = self.controller
         if c.state != "idle" or c.capturing_key:
             raise ValueError("请先结束听写或按键检测。")
@@ -193,11 +201,46 @@ class NativeSettings:
         plan = None
         target = paths.dict_path(cfg["dict_location"])
         if target != c.lexicon_path:
-            plan = settings_actions.confirm_merge(c.lexicon_path, target)
-            if plan is False:
-                raise ValueError("已取消切换，设置未应用。")
+            if answer is None:
+                plan = DictionaryMerge(c.lexicon_path, target)
+                left, right = map(len, plan.additions)
+                if left or right or plan.conflicts:
+                    raise Question(
+                        f"当前词库将新增 {left} 条\n{c.lexicon_path}\n目标词库将新增 {right} 条\n{target}\n"
+                        f"跳过 {plan.conflicts} 组冲突。合并后，便携词库中的词条可随程序带走。"
+                        "只切换位置不会复制词条。", "合并并切换", plan)
+                plan = None
+            elif isinstance(answer, DictionaryMerge):
+                plan = answer
         c.apply_settings(cfg, merge=plan, asr_keys=keys)
+        self.words = self.review = None
         return dict(ok=True, message="已应用", settings=self._snapshot())
+
+    def _tool(self, action, values, background, progress, answer):
+        c = self.controller
+        if action == "manage_words":
+            if values.get("dict_location") != c.cfg["dict_location"]:
+                raise ValueError("请先应用词库位置变更，再管理词条。")
+            self.words = WordBook(c.lexicon_path)
+            return "", self.words.view()
+        if action.startswith("words_"):
+            if not self.words:
+                raise ValueError("请先打开当前词库。")
+            return self.words.change(c, action, values, answer)
+        if action == "review":
+            self.review = Review(c)
+            return self.review.select(self.review.task)
+        if action in ("review_task", "generate"):
+            if not self.review or self.review.cfg is not c.cfg:
+                raise ValueError("设置已改变，请重新载入听写原文。")
+            if action == "review_task":
+                return self.review.select(values.get("task"))
+            if values.get("task") != self.review.task:
+                raise ValueError("请重新选择整理档位。")
+            return background(self.review.generate)
+        if action in ("license", "third_party"):
+            return resource(action)
+        return settings_actions.run_action(c, action, values, background, progress, answer)
 
     @staticmethod
     def _result(command):
@@ -317,8 +360,19 @@ class NativeSettings:
                     return
                 if not isinstance(action, str) or not isinstance(values, dict):
                     raise ValueError("设置请求无效。")
+                question, self.question = self.question, None
+                answer = None
+                if action in ("accept", "switch_only", "dismiss"):
+                    if question is None or action == "dismiss":
+                        raise ValueError("操作已取消。")
+                    decision = action
+                    action, values, answer = question
+                    if decision == "switch_only":
+                        if not isinstance(answer, DictionaryMerge):
+                            raise ValueError("操作无效。")
+                        answer = False
                 if action in ("apply", "save"):
-                    reply = self._apply(values)
+                    reply = self._apply(values, answer)
                 elif action == "refresh_status":
                     reply = dict(ok=True, message="已刷新", patch=self._status())
                 else:
@@ -333,11 +387,15 @@ class NativeSettings:
                     def progress(message):
                         self.controller.post("settings_progress", (proc, message))
 
-                    result = settings_actions.run_action(self.controller, action, values, background, progress)
+                    result = self._tool(action, values, background, progress, answer)
                     if result is None:
                         return
                     message, changes = result
                     reply = dict(ok=True, message=message, patch=changes)
+            except Question as question:
+                self.question = (action, values, question.payload)
+                reply = dict(ok=False, message=str(question), question=question.label,
+                             merge=isinstance(question.payload, DictionaryMerge))
             except (ValueError, online_asr.RecognitionError) as exc:
                 reply = dict(ok=False, message=str(exc))
             except Exception as exc:
@@ -350,6 +408,7 @@ class NativeSettings:
             log.warning("设置窗口已关闭")
 
     def close(self):
+        self.question = self.words = self.review = None
         self._stop_probe()
         proc, self.process = self.process, None
         if proc:

@@ -5,13 +5,12 @@ import json
 import os
 from pathlib import Path
 import time
-from tkinter import filedialog, messagebox
 from urllib.parse import urlsplit
 
 import numpy as np
 
-from . import about, audio, download, hotkeys, online_asr, paths, settings_profiles
-from .dict_merge import DictionaryMerge
+from . import audio, download, hotkeys, online_asr, paths, settings_profiles
+from .settings_tools import Question
 from .llm import PRESETS, PostEditor, light_edit
 
 
@@ -37,27 +36,6 @@ def archive_status(archive):
     return f"已保存 {count} 条，约 {mb:.1f} MB"
 
 
-def confirm_merge(current, target, parent=None):
-    plan = DictionaryMerge(current, target)
-    current_count, target_count = map(len, plan.additions)
-    if not (current_count or target_count):
-        if plan.conflicts:
-            messagebox.showinfo("切换词库", f"有 {plan.conflicts} 组冲突规则，各自保留。", parent=parent)
-        return None
-    answer = messagebox.askyesnocancel(
-        "切换个人词库",
-        f"是否将两份词库合并一次？\n\n"
-        f"当前词库将新增 {current_count} 条\n{current}\n\n"
-        f"目标词库将新增 {target_count} 条\n{target}\n\n"
-        f"跳过 {plan.conflicts} 组冲突，各自保留原规则。\n"
-        "是：双方补齐缺少的词条，便携词库会随目录一起带走。\n"
-        "否：只切换，不复制词条。\n取消：不应用本次设置。",
-        default=messagebox.NO, parent=parent)
-    if answer is None:
-        return False
-    return plan if answer else None
-
-
 def prompt_preview(values):
     task = values.get("llm_task")
     if task not in PRESETS:
@@ -69,11 +47,6 @@ def prompt_preview(values):
         return f"本机处理。去掉明显的停顿、重复起句和明确的日期改口。\n原文　{example}\n预览　{light_edit(example)}"
     editor = PostEditor(dict(llm_task=task, llm_prompt_custom=values.get("llm_prompt_custom", "")))
     return "\n\n".join(editor.preview_prompts())
-
-
-def _confirmed(title, explanation):
-    if not messagebox.askokcancel(title, explanation, default=messagebox.CANCEL):
-        raise ValueError("已取消。")
 
 
 def prepare_test(cfg, action, values, cancelled):
@@ -134,7 +107,7 @@ def prepare_test(cfg, action, values, cancelled):
             f"{target.scheme}://{target.netloc} · {editor.model}"), probe_service
 
 
-def run_action(controller, action, values, background, progress):
+def run_action(controller, action, values, background, progress, answer=None):
     """同步操作返回消息与局部更新。耗时操作交给工作线程，完成后回到事件队列。"""
     if action in ("record_hotkey", "selftest"):
         if controller.capturing_key or controller.state != "idle":
@@ -154,16 +127,14 @@ def run_action(controller, action, values, background, progress):
     if action == "restart_admin":
         if controller.state != "idle":
             raise ValueError("请先结束听写。")
-        _confirmed("以管理员身份重启", "将退出当前实例，未应用的更改会丢失。是否继续？")
+        if not answer:
+            raise Question("将退出当前实例，未应用的更改会丢失。", "以管理员身份重启")
         controller.post("elevate")
         return "正在请求重启。", {}
-    if action in ("browse_model", "browse_profile"):
-        folder = filedialog.askdirectory(title="选择含 model.int8.onnx 和 tokens.txt 的目录")
-        key = "model_dir" if action == "browse_model" else "profile_folder"
-        return ("已选择目录，应用后生效。", {key: folder}) if folder else ("未更改。", {})
     if action == "download_models":
         directory = Path(values.get("model_dir", "").strip() or paths.models_dir())
-        _confirmed("下载基础语音模型", f"下载约 240 MB 到\n{directory}\n大小不符的同名文件会被替换。")
+        if not answer:
+            raise Question(f"下载约 240 MB 到\n{directory}\n大小不符的同名文件会被替换。", "下载模型")
 
         def fetch():
             last = None
@@ -187,14 +158,6 @@ def run_action(controller, action, values, background, progress):
         return f"本机参数检查通过，未发送请求。{editor.provider} / {editor.model}", {}
     if action == "preview_prompt":
         return "已更新档位说明。", {"prompt_preview": prompt_preview(values)}
-    if action == "manage_words":
-        if values["dict_location"] != controller.cfg["dict_location"]:
-            raise ValueError("请先应用词库位置变更，再管理词条。")
-        controller.open_dict()
-        return "已打开当前词库。", {}
-    if action == "about":
-        about.open_about(controller.root)
-        return "", {}
     if action == "open_archive":
         directory = controller.archive.base_dir
         directory.mkdir(parents=True, exist_ok=True)
@@ -206,7 +169,8 @@ def run_action(controller, action, values, background, progress):
     if action == "purge_archive":
         if controller.state != "idle":
             raise ValueError("请先结束听写。")
-        _confirmed("清空归档", "将删除本机调试归档目录中的录音、文字结果和导出清单，无法撤销。")
+        if not answer:
+            raise Question("将删除本机调试归档目录中的录音、文字结果和导出清单，无法撤销。", "确认清空")
         count = controller.archive.purge()
         return f"已清理 {count} 个归档文件。", {"archive_status": archive_status(controller.archive)}
     raise ValueError("未知的设置操作，请检查设置组件版本。")

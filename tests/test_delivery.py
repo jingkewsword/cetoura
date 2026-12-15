@@ -7,7 +7,7 @@ import numpy as np
 
 from app import config, online_asr
 from app.main import Controller
-from app.ui_engines import EnginePage
+from app import settings_profiles
 
 TARGET = (1, 2, 3, 4)
 
@@ -15,7 +15,7 @@ TARGET = (1, 2, 3, 4)
 def controller():
     c = Controller.__new__(Controller)
     c.cfg = dict(config.DEFAULTS)
-    c.engine, c.overlay, c.root = Mock(), Mock(), Mock()
+    c.engine, c.overlay, c.after = Mock(), Mock(), Mock()
     c.tray = c.lexicon = c._finishing = None
     c.state, c.session = "decoding", 3
     c.paste_target = TARGET
@@ -177,10 +177,8 @@ class DeliveryTests(unittest.TestCase):
         c.post.assert_called_with("final", (3, ("本地", "本地")))
 
     def test_polish_needs_a_specific_provider_and_credentials(self):
-        page = EnginePage.__new__(EnginePage)
-        page.current = "local"
-        page.items = {"local": dict(online_asr.LOCAL, polish=True)}
-        page.keys = {}
+        cfg = dict(config.DEFAULTS)
+        values = dict(settings_profiles.snapshot(cfg), cleanup="api")
         for provider in ("auto", "", "local"):
             with self.assertRaises(ValueError):
-                page.apply(dict(config.DEFAULTS, llm_task="none", llm_provider=provider))
+                settings_profiles.prepare(cfg, dict(values, provider=provider))

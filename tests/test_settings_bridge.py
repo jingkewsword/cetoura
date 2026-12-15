@@ -95,15 +95,13 @@ class SettingsBridgeTests(unittest.TestCase):
         keep.write_text("{}", encoding="utf-8")
         recording = arc.base_dir/"20260101-112233_123.wav"
         recording.touch()
-        with patch.object(settings_actions.messagebox, "askokcancel", return_value=False):
-            self.assertFalse(self.submit("purge_archive")["ok"])
+        self.assertIn("question", self.submit("purge_archive"))
+        self.assertFalse(self.submit("dismiss")["ok"])
         self.assertTrue(recording.exists())
-        with patch.object(settings_actions.messagebox, "askokcancel", return_value=True):
-            self.assertTrue(self.submit("purge_archive")["ok"])
+        self.assertIn("question", self.submit("purge_archive"))
+        self.assertTrue(self.submit("accept")["ok"])
         self.assertFalse(recording.exists())
         self.assertTrue(keep.exists())
-        with patch.object(settings_actions.filedialog, "askdirectory", return_value=str(self.folder)):
-            self.assertEqual(self.submit("browse_profile")["patch"]["profile_folder"], str(self.folder))
         self.assertIn("status", self.submit("refresh_status")["patch"])
         self.assertIn("prompt_preview", self.submit("preview_prompt")["patch"])
         self.c.apply_settings.assert_not_called()
@@ -115,8 +113,7 @@ class SettingsBridgeTests(unittest.TestCase):
 
     def test_test_connection_requires_confirmation(self):
         values = dict(self.data, asr_active="test")
-        with patch.object(settings_actions.messagebox, "askokcancel", return_value=False), \
-                patch.object(online_asr, "transcribe") as send:
+        with patch.object(online_asr, "transcribe") as send:
             self.assertFalse(self.submit("test_asr", values)["ok"])
             send.assert_not_called()
         self.c.apply_settings.assert_not_called()

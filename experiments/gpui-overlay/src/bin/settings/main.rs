@@ -5,6 +5,7 @@ mod forms;
 mod pages;
 mod preferences;
 mod protocol;
+mod tools;
 
 use gpui::Entity;
 use gpui_kit::component::input::{InputState, TextareaState};
@@ -54,6 +55,7 @@ struct Probe {
 }
 
 struct Editor {
+    tools: tools::Tools,
     draft: Settings,
     saved: Settings,
     page: usize,
@@ -128,10 +130,29 @@ impl Editor {
     }
 
     fn request(&mut self, action: &'static str, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.tools.question.is_some() {
             return;
         }
         self.stop_probe();
+        match action {
+            "about" => {
+                self.open_tool("about");
+                return;
+            }
+            "browse_profile" | "browse_model" | "words_import" => return self.browse(action, cx),
+            "manage_words" | "review" | "generate" | "license" | "third_party" | "words_prev"
+            | "words_next" | "words_clear" => {
+                self.tool_request(
+                    action,
+                    serde_json::json!({
+                        "dict_location": self.draft.dict_location,
+                        "task": self.tools.review.task,
+                    }),
+                );
+                return;
+            }
+            _ => {}
+        }
         let writing = matches!(action, "apply" | "save");
         let service = matches!(action, "check_service" | "test_service");
         if writing && !self.draft.valid_cleanup() {
@@ -211,6 +232,11 @@ impl Editor {
     }
 
     fn received(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        if let Some(page) = reply.navigate {
+            self.navigate(&page, cx);
+            cx.notify();
+            return;
+        }
         if let Some(id) = reply.probe_id {
             let Some(probe) = self.probe.as_mut().filter(|p| p.id == id) else {
                 return;
@@ -235,6 +261,16 @@ impl Editor {
         let Some(action) = self.pending.take() else {
             return;
         };
+        if let Some(label) = reply.question {
+            self.tools.question = Some(tools::Question {
+                action,
+                label,
+                message: reply.message,
+                merge: reply.merge,
+            });
+            cx.notify();
+            return;
+        }
         if reply.ok {
             if action == "save" {
                 cx.quit();
@@ -251,7 +287,8 @@ impl Editor {
                 self.saved = settings.clone();
                 self.draft = settings;
             }
-            let patch = reply.patch;
+            let mut patch = reply.patch;
+            self.tool_response(action, &mut patch);
             for (key, value) in [
                 ("model_dir", patch.model_dir),
                 ("profile_folder", patch.profile_folder),
@@ -274,11 +311,13 @@ impl Editor {
                 self.preview = text
             }
         }
-        self.notice = Some((reply.message, !reply.ok));
+        self.notice = (!reply.message.is_empty())
+            .then_some((reply.message, !reply.ok && action != "dismiss"));
         cx.notify();
     }
 
     fn go(&mut self, page: &str) {
+        self.tools.page = None;
         self.page = PAGES.iter().position(|p| p.0 == page).unwrap_or(0);
         self.selecting_device = false;
         self.deleting = false;
@@ -459,6 +498,16 @@ impl Editor {
                     .text_color(rgb(if error { 0xb33922 } else { MUTED }))
                     .child(message),
             );
+        if self.tools.page.is_some() {
+            return bar.child(
+                self.button("back", cx, |s, _| s.back())
+                    .h(px(36.))
+                    .px(px(16.))
+                    .border_color(rgb(LINE))
+                    .hover(|el| el.bg(rgb(TINT)))
+                    .child("返回设置"),
+            );
+        }
         if let Some(probe) = &self.probe {
             let id = probe.id;
             bar = bar.child(
@@ -532,7 +581,11 @@ impl Render for Editor {
             self.stop_probe();
         }
         let (page, title, _) = PAGES[self.page];
+        let (page, title) = self.tools.page.unwrap_or((page, title));
         let contents = match page {
+            "manage_words" => self.word_page(window, cx),
+            "review" => self.review_page(window, cx),
+            "about" => self.about_page(cx),
             "dictate" => self.dictate(window, cx),
             "asr" => self.recognize(window, cx),
             "cleanup" => self.cleanup(cx),
@@ -542,7 +595,7 @@ impl Render for Editor {
             "debug" => self.debug(window, cx),
             _ => self.privacy(window, cx),
         };
-        div()
+        let root = div()
             .size_full()
             .flex()
             .bg(rgb(WHITE))
@@ -554,6 +607,15 @@ impl Render for Editor {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 match stroke.key.as_str() {
+                    "escape" if this.tools.question.is_some() => {
+                        this.answer("dismiss");
+                        cx.notify();
+                    }
+                    _ if this.tools.question.is_some() => return,
+                    "escape" if this.tools.page.is_some() && this.pending.is_none() => {
+                        this.back();
+                        cx.notify();
+                    }
                     "tab" if stroke.modifiers.shift => window.focus_prev(cx),
                     "tab" => window.focus_next(cx),
                     "escape" if this.probe.is_some() => {
@@ -561,50 +623,52 @@ impl Render for Editor {
                         cx.notify();
                     }
                     "escape" if this.pending.is_none() => cx.quit(),
-                    "s" if stroke.modifiers.control => {
+                    "s" if stroke.modifiers.control && this.tools.page.is_none() => {
                         this.request("save", cx);
                         cx.notify();
                     }
                     _ => return,
                 }
                 cx.stop_propagation();
-            }))
-            .child(self.sidebar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .h_full()
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(28.))
-                            .h(px(78.))
-                            .child(
-                                div()
-                                    .text_size(px(25.))
-                                    .line_height(px(36.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(title),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .px(px(28.))
-                            .pb(px(20.))
-                            .child(contents)
-                            .overflow_y_scrollbar()
-                            .id(("page", self.page)),
-                    )
-                    .child(self.footer(cx)),
-            )
+            }));
+        if let Some(q) = &self.tools.question {
+            return root.child(self.confirmation(q, cx));
+        }
+        root.child(self.sidebar(cx)).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .h_full()
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(28.))
+                        .h(px(78.))
+                        .child(
+                            div()
+                                .text_size(px(25.))
+                                .line_height(px(36.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(title),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(28.))
+                        .pb(px(20.))
+                        .child(contents)
+                        .overflow_y_scrollbar()
+                        .id(SharedString::from(format!("page-{page}"))),
+                )
+                .child(self.footer(cx)),
+        )
     }
 }
 
@@ -640,7 +704,8 @@ fn main() -> std::io::Result<()> {
                         let _ = this.update(cx, |_, cx| cx.quit());
                     })
                     .detach();
-                    Editor {
+                    let mut editor = Editor {
+                        tools: tools::Tools::default(),
                         saved: settings.clone(),
                         draft: settings.clone(),
                         page: PAGES
@@ -657,7 +722,9 @@ fn main() -> std::io::Result<()> {
                         next_probe_id: 0,
                         notice: None,
                         focus,
-                    }
+                    };
+                    editor.navigate(&settings.initial_page, cx);
+                    editor
                 })
             });
             cx.spawn(async move |_| {

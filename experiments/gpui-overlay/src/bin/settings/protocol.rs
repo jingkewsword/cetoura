@@ -223,12 +223,33 @@ impl Settings {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Patch {
+    pub words: Option<WordPage>,
+    pub review: Option<Review>,
+    pub review_result: Option<String>,
+    pub document: Option<String>,
     pub hotkey: Option<String>,
     pub model_dir: Option<String>,
     pub archive_status: Option<String>,
     pub status: Option<String>,
     pub profile_folder: Option<String>,
     pub prompt_preview: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub struct WordPage {
+    pub path: String,
+    pub total: usize,
+    pub page: usize,
+    pub pages: usize,
+    pub rows: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub struct Review {
+    pub source: String,
+    pub task: String,
+    pub route: String,
+    pub enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -252,6 +273,10 @@ impl Request<'_> {
 
 #[derive(Deserialize)]
 pub struct Reply {
+    pub navigate: Option<String>,
+    pub question: Option<String>,
+    #[serde(default)]
+    pub merge: bool,
     pub probe_id: Option<u64>,
     #[serde(default)]
     pub confirm: bool,
@@ -277,6 +302,9 @@ pub fn connect() -> io::Result<(Settings, async_channel::Receiver<Reply>)> {
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             let reply = serde_json::from_str(&line).unwrap_or_else(|_| Reply {
+                navigate: None,
+                question: None,
+                merge: false,
                 probe_id: None,
                 confirm: false,
                 progress: false,

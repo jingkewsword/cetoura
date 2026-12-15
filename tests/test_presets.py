@@ -1,17 +1,13 @@
 """合成听写与模拟模型回复。测试不接触麦克风、网络或系统剪贴板。"""
 import json
-import sys
-import time
-import tkinter as tk
 import unittest
-from tkinter import ttk
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import config
 from app.llm import MODEL_TASKS, PRESETS, PostEditor, light_edit
-from app.ui_review import ReviewWindow
-from app.ui_settings import SettingsWindow
+from app.settings_tools import Review
+from app.settings_actions import prompt_preview
 
 
 SOURCE = "呃，我觉得，我觉得先别改 Rust 1.85 吧。等验证完再说。"
@@ -108,58 +104,22 @@ class PresetTests(unittest.TestCase):
                 self.assertEqual(editor.provider, provider)
 
 
-@unittest.skipUnless(sys.platform == "win32", "Windows Tk")
-class PresetWindowTests(unittest.TestCase):
-    def setUp(self):
-        self.root = tk.Tk()
-        self.root.withdraw()
-        self.addCleanup(self.root.destroy)
-        request = patch.object(PostEditor, "_request", return_value=response("模拟回复"))
-        self.send = request.start()
-        self.addCleanup(request.stop)
-
-    def test_settings_round_trip(self):
-        cfg = dict(LOCAL, llm_task="legacy")
-        settings = SettingsWindow(SimpleNamespace(root=self.root, cfg=cfg))
-        nb = ttk.Notebook(self.root)
-        settings._page_ai(nb, cfg)
-        self.assertEqual(settings._ai_config()["llm_task"], "none")
-        for key, label in PRESETS.items():
-            settings.preset.set(label)
-            settings._refresh_prompt_preview()
-            saved = settings._ai_config()
-            self.assertEqual(saved["llm_task"], key)
-            self.assertEqual(saved["llm_local_model"], "demo")
-            self.assertNotIn("失败", settings.txt_prompt.get("1.0", "end"))
-        self.send.assert_not_called()
-
-    def test_switch_never_sends_and_stale_window_keeps_edits(self):
-        review = ReviewWindow(self.root, dict(LOCAL, llm_task="light"), SOURCE)
-        review.win.withdraw()
-        with patch.object(review.win, "clipboard_clear") as clear, \
-                patch.object(review.win, "clipboard_append") as append:
-            self.assertEqual(review.task.get(), PRESETS["light"])
-            review.run.invoke()
-            deadline = time.monotonic() + 3
-            while review.busy and time.monotonic() < deadline:
-                self.root.update()
-            self.assertEqual(review.preview.get("1.0", "end-1c"), LIGHT)
-            review.preview.insert("end", "保留")
-            review.task.set(PRESETS["points"])
-            review.task.event_generate("<<ComboboxSelected>>")
+class ReviewTests(unittest.TestCase):
+    def test_preview_without_sending(self):
+        with patch.object(PostEditor, "_request") as send:
+            for key in PRESETS:
+                self.assertTrue(prompt_preview(dict(llm_task=key)))
+            review = Review(SimpleNamespace(cfg=dict(LOCAL, llm_task="light"), last_dictation=SOURCE))
+            self.assertEqual(review.task, "light")
+            review.select("light")
+            self.assertEqual(review.generate()[1]["review_result"], LIGHT)
+            review.select("points")
             self.assertEqual(review.editor.task, "points")
-            review.invalidate()
-            review.generate()
-            self.assertEqual(review.preview.get("1.0", "end-1c"), LIGHT + "保留")
-            self.send.assert_not_called()
-            clear.assert_not_called()
-            append.assert_not_called()
+            send.assert_not_called()
 
     def test_service_disabled_still_allows_light(self):
-        review = ReviewWindow(self.root, dict(llm_task="strict"), SOURCE)
-        review.win.withdraw()
-        self.assertTrue(review.run.instate(["disabled"]))
-        review.task.set(PRESETS["light"])
-        review.task.event_generate("<<ComboboxSelected>>")
-        self.assertFalse(review.run.instate(["disabled"]))
-        self.send.assert_not_called()
+        review = Review(SimpleNamespace(cfg={}, last_dictation=SOURCE))
+        self.assertFalse(review.select("strict")[1]["review"]["enabled"])
+        with self.assertRaises(ValueError):
+            review.generate()
+        self.assertTrue(review.select("light")[1]["review"]["enabled"])

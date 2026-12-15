@@ -21,12 +21,10 @@ def run(models, component, sample, directory, backends=("cuda06", "cuda17")):
                          model_dir=str(models), num_threads=4))
         c = Controller(demo=True)
         c.register_hotkeys = lambda: None
-        failures = []
-        c.root.report_callback_exception = lambda *args: failures.append(args[0])
         try:
             c.engine.load()
             assert c.engine.streaming and c.engine._final is not None
-            c.root.after(10, c.poll)
+            c.after(10, c.poll)
             settings = c.native_settings
             settings.devices = [("系统默认", None)]
             preview = c.engine._online
@@ -43,7 +41,7 @@ def run(models, component, sample, directory, backends=("cuda06", "cuda17")):
                 t0 = time.perf_counter()
                 assert c.engine.decode_segment(audio) and c.engine.last_backend == "cpu"
                 while not worker.started.is_set() and time.perf_counter()-t0 < 100:
-                    c.root.update()
+                    c.timers.run(blocking=False)
                     time.sleep(.03)
                 assert worker.ready, c.engine.final_status
                 print(name, "warmup seconds", round(time.perf_counter()-t0, 2), flush=True)
@@ -57,7 +55,7 @@ def run(models, component, sample, directory, backends=("cuda06", "cuda17")):
                     c.stop_recording()
                     t0 = time.perf_counter()
                     while c.state != "idle" and time.perf_counter()-t0 < 15:
-                        c.root.update()
+                        c.timers.run(blocking=False)
                         time.sleep(.01)
                     assert len(delivered) == 1 and c.engine.last_backend == name
                     print(name, "mock delivery ms", round((time.perf_counter()-t0)*1000), flush=True)
@@ -68,7 +66,6 @@ def run(models, component, sample, directory, backends=("cuda06", "cuda17")):
                 previous = worker
                 assert settings._apply(dict(settings._snapshot(), backend="cpu"))["ok"]
                 assert previous.state == "closed" and c.engine.gpu is None
-            assert not failures, failures
         finally:
             c.quit()
 

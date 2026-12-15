@@ -14,7 +14,7 @@ import queue
 import sys
 import threading
 import time
-import tkinter as tk
+import sched
 import wave
 from pathlib import Path
 
@@ -31,11 +31,9 @@ from .archive import Archive
 from .asr import AsrEngine, ModelMissing
 from .segments import LiveTranscript
 from .llm import PostEditor
-from .overlay import Overlay
 from .gpui_overlay import GpuiOverlay
 from .pillwin import PillWindow
 from .settings_bridge import NativeSettings
-from .ui_words import WordListWindow
 
 log = logging.getLogger("cetoura")
 _MUTEX = None
@@ -99,23 +97,19 @@ def read_wav(path: Path) -> np.ndarray:
 class Controller:
     def __init__(self, demo: bool = False):
         self.demo = demo
-        self.root = tk.Tk()
-        self.root.withdraw()
-        self.root.title("cetoura")
+        self.timers = sched.scheduler()
+        self.stopping = False
         self.cfg = cfg_mod.load(initialize=True)
         self.needs_setup = not demo and not online_asr.remote(self.cfg) and not online_asr.local_files(self.cfg)
         self.engine = AsrEngine(online_asr.local_config(self.cfg))
         self.recorder = audio.Recorder(self.cfg)
         self.q: queue.Queue = queue.Queue()
         self.overlay = self._make_overlay()
-        self.settings_win = None
         self.native_settings = NativeSettings(self)
-        self.words_win: WordListWindow | None = None
         self.lexicon_path = paths.prepare_dict(self.cfg["dict_location"])
         self.lexicon = postprocess.load_lexicon(self.lexicon_path)
         self.archive = Archive(paths.base_dir(), self.cfg)
         self.last_dictation = ""
-        self.review = None
         self.capturing_key = False
         self._press_time = None
         self.state = "idle"
@@ -148,10 +142,9 @@ class Controller:
             if pill.start():
                 log.info("胶囊浮窗：分层窗口模式")
                 return pill
-        except Exception:  # noqa: BLE001
-            log.exception("分层窗口不可用，回退 Tk 浮窗")
-        log.info("胶囊浮窗：Tk 回退模式")
-        return Overlay(self.root, self.cfg)
+        except Exception:
+            log.exception("无法启动应急浮窗")
+        raise RuntimeError("无法打开听写浮窗，请检查程序文件和显示驱动。")
 
     def set_overlay_callbacks(self) -> None:
         self.overlay.on_cancel = lambda: self.post("cancel")
@@ -172,7 +165,7 @@ class Controller:
                     print(f"[error] {cmd}: {exc}")
         except queue.Empty:
             pass
-        self.root.after(40, self.poll)
+        self.after(40, self.poll)
 
     def handle(self, cmd: str, payload) -> None:
         if cmd == "overlay_exit":
@@ -262,9 +255,7 @@ class Controller:
             if self.state == "idle":
                 self.reload_model()
         elif cmd == "about":
-            from . import about
-
-            about.open_about(self.root)
+            self.open_settings("about")
         elif cmd == "quit":
             self.quit()
         elif cmd == "diag":
@@ -334,8 +325,8 @@ class Controller:
         self.overlay.start_listening()
         tray_mod.set_state(self.tray, True)
         if poll_local:
-            self.root.after(120, self.partial_tick, self.session)
-        self.root.after(120, self.level_tick, self.session)
+            self.after(120, self.partial_tick, self.session)
+        self.after(120, self.level_tick, self.session)
         log.info("开始录音（来源：%s）", self.last_trigger or "unknown")
 
     def stop_recording(self) -> None:
@@ -471,16 +462,7 @@ class Controller:
         if not self.last_dictation:
             self.overlay.flash("请先完成一段听写")
             return
-        from .ui_review import ReviewWindow
-        if self.review is not None and self.review.win.winfo_exists():
-            self.review.win.lift()
-            return
-        self.review = ReviewWindow(self.root, self.cfg, self.last_dictation)
-        self.review.win.bind("<Destroy>", self._review_closed)
-
-    def _review_closed(self, event) -> None:
-        if self.review and event.widget is self.review.win:
-            self.review = None
+        self.open_settings("review")
 
     def on_final(self, text: str) -> None:
         if not text:
@@ -547,7 +529,7 @@ class Controller:
         if snap.size:
             tail = snap[-4800:]
             self.overlay.set_level(min(1.0, self.recorder.rms(tail) * 6.0))
-        self.root.after(110, self.level_tick, session)
+        self.after(110, self.level_tick, session)
 
     def partial_tick(self, session) -> None:
         if self.state != "recording" or session != self.session:
@@ -558,7 +540,7 @@ class Controller:
                 self._partial_busy = True
                 threading.Thread(target=self._partial_worker, args=(snap, session), daemon=True).start()
         interval = int(float(self.cfg.get("partial_interval", 0.7)) * 1000)
-        self.root.after(max(200, interval), self.partial_tick, session)
+        self.after(max(200, interval), self.partial_tick, session)
 
     def _partial_worker(self, snap: np.ndarray, session) -> None:
         try:
@@ -688,22 +670,12 @@ class Controller:
 
     # -- 设置 ----------------------------------------------------------
     def open_settings(self, page="") -> None:
-        if self.settings_win is not None and self.settings_win.win is not None:
-            self.settings_win.open()
-        elif not self.native_settings.open(page):
+        if not self.native_settings.open(page):
             self.settings_unavailable()
 
     def settings_unavailable(self) -> None:
-        # 只在未安装原生组件的开发环境或兼容构建中使用旧窗口。
-        try:
-            from .ui_settings import SettingsWindow
-        except ImportError:
-            from tkinter import messagebox
-            messagebox.showerror("鲸尾设置", "无法打开设置。请检查程序目录中的 cetoura-settings.exe 是否完整且版本匹配。")
-            return
-        if self.settings_win is None:
-            self.settings_win = SettingsWindow(self)
-        self.settings_win.open("engine" if self.needs_setup else "dictate")
+        ctypes.windll.user32.MessageBoxW(
+            None, "无法打开设置。请检查程序目录中的 cetoura-settings.exe 是否完整且版本匹配。", "鲸尾设置", 0x10)
 
     def apply_settings(self, new_cfg: dict, merge=None, asr_keys=None) -> None:
         if self.state != "idle" or self.capturing_key:
@@ -732,12 +704,6 @@ class Controller:
             envfile.remove_asr_keys(self.cfg, new_cfg)
         except OSError:
             self.post("notice", "配置已保存，旧密钥未能从 .env 清除")
-        if target != self.lexicon_path and self.words_win:
-            self.words_win._close()
-        # 整理窗口持有创建时的配置，切换服务后不得继续使用旧地址。
-        if self.review and any(self.cfg.get(k) != new_cfg.get(k)
-                               for k in self.cfg.keys() | new_cfg.keys() if k.startswith("llm_")):
-            self.review.invalidate()
         self.lexicon_path, self.lexicon = target, lexicon
         self.cfg = new_cfg
         self.engine.cfg = online_asr.local_config(new_cfg)
@@ -784,10 +750,7 @@ class Controller:
         threading.Thread(target=self._safe_load, daemon=True).start()
 
     def open_dict(self) -> None:
-        """打开内置词典管理窗口（不再依赖 os.startfile）。"""
-        if self.words_win is None:
-            self.words_win = WordListWindow(self)
-        self.words_win.open()
+        self.open_settings("manage_words")
 
     # -- 热键 ----------------------------------------------------------
     def register_hotkeys(self) -> None:
@@ -860,11 +823,13 @@ class Controller:
         except Exception:
             pass
         log.info("退出")
-        try:
-            self.root.quit()
-            self.root.destroy()
-        except Exception:
-            pass
+        self.stopping = True
+        for event in self.timers.queue:
+            self.timers.cancel(event)
+
+    def after(self, ms, callback, *args):
+        if not self.stopping:
+            self.timers.enter(ms / 1000, 0, callback, args)  # 与托盘事件在同一线程处理。
 
     # -- 演示（用于截图/自检）------------------------------------------
     def _demo(self) -> None:
@@ -875,10 +840,10 @@ class Controller:
         ]
         self.overlay.start_listening()
         for idx, text in enumerate(samples):
-            self.root.after(900 * (idx + 1), lambda t=text: (
+            self.after(900 * (idx + 1), lambda t=text: (
                 self.overlay.set_level(0.8), self.overlay.set_text(t)))
-        self.root.after(3600, lambda: self.overlay.set_text(samples[-1], state="confirm"))
-        self.root.after(7500, self.quit)
+        self.after(3600, lambda: self.overlay.set_text(samples[-1], state="confirm"))
+        self.after(7500, self.quit)
 
     # -- 主循环 --------------------------------------------------------
     def run(self) -> None:
@@ -886,15 +851,20 @@ class Controller:
         tray_mod.start(self.tray)
         self.register_hotkeys()
         if self.needs_setup:
-            self.root.after(60, self.open_settings, "engine")
+            self.after(60, self.open_settings, "engine")
         else:
             threading.Thread(target=self._safe_load, daemon=True).start()
-        self.root.after(40, self.poll)
+        self.after(40, self.poll)
         log.info("启动完成，数据目录 %s", paths.base_dir())
         log.info("权限：%s", winutil.describe())
         if self.demo:
-            self.root.after(600, self._demo)
-        self.root.mainloop()
+            self.after(600, self._demo)
+        while not self.stopping:
+            try:
+                self.timers.run()
+                break
+            except Exception:
+                log.exception("定时任务失败")
 
 
 # --------------------------------------------------------------------------

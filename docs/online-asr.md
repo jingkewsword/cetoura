@@ -57,7 +57,7 @@ https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/genera
 
 ## 评估时的实现和接入点
 
-- [设置](../app/ui_settings.py#L132)、首次配置和词库用 Python 的 Tkinter/ttk，中文文案写在控件里。“语言”传给识别器，建议改名“识别语言”。[胶囊](../app/main.py#L134)优先用 Win32 分层窗口与 Pillow，自绘失败回退到 Tk Canvas。两者都可以沿用。
+- 评估时的设置、首次配置和词库用 Python 的 Tkinter/ttk，中文文案写在控件里。“语言”传给识别器，建议改名“识别语言”。[胶囊](../app/main.py#L134)优先用 Win32 分层窗口与 Pillow，自绘失败回退到 Tk Canvas。两者都可以沿用。
 - [本地引擎](../app/asr.py)通过 sherpa-onnx 运行 SenseVoice 或 Paraformer。[主流程](../app/main.py#L279)拿到识别结果后做规范化、词库替换和可选 AI 整理。在线识别和文本整理应分开配置，默认关闭云端原生润色，避免两次改写。
 - ef86390 的预览默认每 0.7 秒重算最近 12 秒音频。直接把这段逻辑搬到云端，长时间连续说话且每次请求能及时完成时，同一段音频可能重复发送约 17 次。短音频接口只在松键后发一次。实时接口每帧只送一次。
 - 43fcd1e 已有 new_preview、decode_segment 和会话标识。建议以此为实现基础。长句分段时明确哪一端负责定稿，避免逐段上传后再发整段。仅云端模式要跳过首次本地模型下载和启动加载，混合模式缺模型时允许关闭预览。

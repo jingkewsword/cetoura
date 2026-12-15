@@ -32,23 +32,23 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "dist\$appName")) {
     $appName += "-" + (Get-Date -Format "yyyyMMdd-HHmmss-fff")
 }
 
-# 携带新设置组件时，移除旧设置实现。未编译 Rust 的开发环境仍可单独构建。
-$settingsArgs = @()
-if ($SettingsExe) {
-    $SettingsExe = (Resolve-Path -LiteralPath $SettingsExe -ErrorAction Stop).Path
-    $settingsArgs = @("--exclude-module", "app.ui_settings", "--exclude-module", "app.ui_engines",
-                      "--exclude-module", "app.ui_setup")
+# 每个包都要有 GPUI 界面。默认从当前源码构建，仍支持显式指定同版组件。
+if (-not $SettingsExe) {
+    $manifest = Join-Path $PSScriptRoot "experiments/gpui-overlay/Cargo.toml"
+    cargo build --locked --bins --manifest-path $manifest
+    if ($LASTEXITCODE) { throw "GPUI build failed" }
+    $target = (cargo metadata --locked --no-deps --format-version 1 --manifest-path $manifest | ConvertFrom-Json).target_directory
+    $SettingsExe = Join-Path $target "debug/cetoura-settings.exe"
 }
-if ($OverlayExe) {
-    $OverlayExe = (Resolve-Path -LiteralPath $OverlayExe -ErrorAction Stop).Path
-} elseif ($SettingsExe) {
-    $sibling = Join-Path (Split-Path -Parent $SettingsExe) 'cetoura-gpui-overlay.exe'
-    if (Test-Path -LiteralPath $sibling -PathType Leaf) { $OverlayExe = $sibling }
+$SettingsExe = (Resolve-Path -LiteralPath $SettingsExe -ErrorAction Stop).Path
+if (-not $OverlayExe) {
+    $OverlayExe = Join-Path (Split-Path -Parent $SettingsExe) 'cetoura-gpui-overlay.exe'
 }
+$OverlayExe = (Resolve-Path -LiteralPath $OverlayExe -ErrorAction Stop).Path
 
 Write-Host "[2/3] PyInstaller 打包（目录版）..."
 $iconPath = Join-Path $PSScriptRoot "assets\icon.ico"
-& $python -m PyInstaller @settingsArgs `
+& $python -m PyInstaller --exclude-module tkinter `
     --noconfirm --clean --onedir --noconsole `
     --name $appName `
     --icon $iconPath `
@@ -101,12 +101,8 @@ if ($CudaPython) {
     & $CudaPython -I -B -u tools\stage_cuda.py (Join-Path $out "cuda") --models $CudaModelRoot
     if ($LASTEXITCODE) { throw "CUDA component build failed" }
 }
-if ($SettingsExe) {
-    Copy-Item -LiteralPath $SettingsExe -Destination (Join-Path $out "cetoura-settings.exe")
-}
-if ($OverlayExe) {
-    Copy-Item -LiteralPath $OverlayExe -Destination (Join-Path $out "cetoura-gpui-overlay.exe")
-}
+Copy-Item -LiteralPath $SettingsExe -Destination (Join-Path $out "cetoura-settings.exe")
+Copy-Item -LiteralPath $OverlayExe -Destination (Join-Path $out "cetoura-gpui-overlay.exe")
 if ($Trial) {
     $cfg = [ordered]@{
         hotkey = 'right alt'

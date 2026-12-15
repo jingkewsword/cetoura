@@ -176,7 +176,7 @@ impl Editor {
 
     pub(super) fn engine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let kind = self.draft.active().kind.clone();
-        let selected = section("选择方案 · 应用或保存后生效").child(self.profile_picker(cx));
+        let selected = section("选择方案 · 应用或确定后生效").child(self.profile_picker(cx));
         if self.draft.asr_active == "local" {
             return div()
                 .child(selected)

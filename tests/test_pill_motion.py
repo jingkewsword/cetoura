@@ -3,11 +3,10 @@
 import statistics
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from app.overlay import Overlay
 from app.pillwin import BTN_R, H, MARGIN, PAD, PillWindow
 
 
@@ -138,21 +137,6 @@ class TestPillMotion(unittest.TestCase):
     def test_premultiplied_bgra(self):
         img = Image.new("RGBA", (1, 1), (100, 120, 130, 127))
         self.assertEqual(PillWindow._pixels(img), bytes([65, 60, 50, 127]))
-
-    def test_tk_fallback_wraps_notice_and_respects_short_deadline(self):
-        with patch("app.overlay.winutil.active_work_area", return_value=(0, 0, 480, 900)):
-            overlay = Overlay(Mock(), {})
-        overlay.win, overlay.canvas = Mock(), Mock()
-        overlay._font, overlay._font_small = Mock(), Mock()
-        overlay._font.measure.return_value = 310
-        message = "焦点已变，已复制，请按 Ctrl+V 粘贴"
-        overlay.flash(message)
-        options = overlay.canvas.create_text.call_args.kwargs
-        self.assertEqual(options["text"], message)
-        self.assertEqual(options["width"], 240)
-        self.assertIs(options["font"], overlay._font_small)
-        overlay.hide_after(.15)
-        overlay.win.after.assert_called_with(150, overlay.hide_now)
 
 
 def benchmark():
