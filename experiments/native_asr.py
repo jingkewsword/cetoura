@@ -45,7 +45,7 @@ class FP16:
             str(directory), local_files_only=True, fix_mistral_regex=True
         )
         self.model = backend.Qwen3ASRForConditionalGeneration.from_pretrained(
-            str(directory), local_files_only=True, dtype=torch.float16,
+            str(directory), local_files_only=True, use_safetensors=True, dtype=torch.float16,
             attn_implementation="sdpa",
         ).eval().to("cuda")
         assert all(p.is_cuda and p.dtype == torch.float16 for p in self.model.parameters())

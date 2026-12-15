@@ -89,7 +89,11 @@ def log_path() -> Path:
 
 
 def models_dir() -> Path:
-    return program_dir() / "models"
+    """无模型包随当前配置保存下载，开发目录及自带模型的包继续使用原位置。"""
+    bundled = program_dir() / "models"
+    if packaged() and not (bundled / "model.int8.onnx").is_file():
+        return settings_dir() / "models"
+    return bundled
 
 
 def dsh_model_candidates() -> list[Path]:

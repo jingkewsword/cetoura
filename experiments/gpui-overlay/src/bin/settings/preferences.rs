@@ -124,7 +124,7 @@ impl Editor {
     }
 
     pub(super) fn recognize(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let folder = self.field("model_dir", "SenseVoice 模型目录", false, window, cx);
+        let folder = self.field("model_dir", "本地听写模型目录", false, window, cx);
         let threads = self.field("num_threads", "2", false, window, cx);
         let profile = panel()
             .child(row(
@@ -175,7 +175,7 @@ impl Editor {
                             .child(self.command("browse_model", "浏览…", cx)),
                     )
                     .child(hint(
-                        "目录应包含 model.int8.onnx 和 tokens.txt。听写方案单独指定的目录优先。",
+                        "基础模型与可选的 X-ASR、千问模型共用此目录。听写方案单独指定的目录优先。详见随包 models.md。",
                     ))
                     .child(
                         controls()
@@ -212,7 +212,7 @@ impl Editor {
                 cx,
             )
         } else {
-            hint("未检测到 models/x-asr 下的完整模型，将使用 SenseVoice 预览。").py(px(14.))
+            hint("当前目录的 x-asr 文件不全，将使用 SenseVoice 预览。更换目录后请先应用。").py(px(14.))
         };
         div()
             .child(
@@ -227,7 +227,7 @@ impl Editor {
                     }),
             )
             .child(section("本地定稿引擎").child(panel().child(engine)))
-            .child(section("基础模型 · SenseVoice").child(model))
+            .child(section("本地模型").child(model))
             .child(
                 section("本地预览模型")
                     .child(panel().child(preview))

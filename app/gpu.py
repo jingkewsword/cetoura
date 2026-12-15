@@ -36,12 +36,21 @@ def component():
     return root / "cuda"
 
 
-def installed(backend):
+def weights(backend, model_dir=None):
+    # 旧的自带权重试用包把权重放在 CUDA 组件旁。
+    if model_dir:
+        folder = Path(model_dir) / FOLDERS[backend]
+        if folder.is_dir():
+            return folder
+    return component() / FOLDERS[backend]
+
+
+def installed(backend, model_dir=None):
     root = component()
     return ((root / "runtime/python.exe").is_file()
             and (root / "cuda_worker.py").is_file()
             and (root / "native_asr.py").is_file()
-            and (root / FOLDERS[backend] / "config.json").is_file())
+            and (weights(backend, model_dir) / "config.json").is_file())
 
 
 def _response(pipe):
@@ -61,6 +70,7 @@ class CudaWorker:
         if backend not in FOLDERS:
             raise ValueError("Unknown CUDA model")
         self.backend = backend
+        self.model_dir = None
         self.state = "loading"
         self._process = None
         self._guard = threading.Lock()
@@ -79,7 +89,7 @@ class CudaWorker:
 
     def _load(self):
         try:
-            if not installed(self.backend):
+            if not installed(self.backend, self.model_dir):
                 raise FileNotFoundError("CUDA component missing")
             root = component()
             with self._guard:
@@ -87,7 +97,7 @@ class CudaWorker:
                     return
                 self._process = proc = subprocess.Popen(
                     [str(root / "runtime/python.exe"), "-I", "-B", "-u", "-X", "utf8",
-                     str(root / "cuda_worker.py"), self.backend],
+                     str(root / "cuda_worker.py"), self.backend, str(weights(self.backend, self.model_dir).resolve())],
                     cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     env=dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),

@@ -36,7 +36,8 @@ def snapshot(cfg, status, devices=None, archive_status=""):
                 dict_portable_path=str(portable), dict_user_path=str(paths.dict_path("user")),
                 portable_available=portable.parent == paths.base_dir(), archive_status=archive_status,
                 model_dir=cfg.get("model_dir") or str(paths.models_dir()), language=cfg["language"],
-                stream_available=asr.streaming_ready(), qwen_hotwords=cfg.get("qwen_hotwords") or "",
+                stream_available=asr.streaming_ready(online_asr.local_config(cfg).get("model_dir")),
+                qwen_hotwords=cfg.get("qwen_hotwords") or "",
                 initial_page="", **settings_profiles.snapshot(cfg),
                 **{k: bool(cfg.get(k)) for k in FLAGS}, **{k: cfg[k] for k in LIMITS})
 
@@ -71,7 +72,7 @@ def prepare(cfg, values, devices):
                **{k: values[k] for k in (*FLAGS, *LIMITS)})
     if new["dict_location"] != cfg["dict_location"]:
         new["dict_location_explicit"] = True
-    if (folder / "silero_vad.onnx").is_file():
+    if folder != Path(cfg["model_dir"] or paths.models_dir()) or (folder / "silero_vad.onnx").is_file():
         new["vad_model"] = str(folder / "silero_vad.onnx")
     new, pending = settings_profiles.prepare(new, values)
     if not online_asr.remote(new) and not online_asr.local_files(new):

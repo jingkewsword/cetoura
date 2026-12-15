@@ -20,17 +20,18 @@ SAMPLE_RATE = 16000
 STREAM_FILES = ("tokens.txt", "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx")
 
 
-def streaming_ready() -> bool:
-    directory = paths.models_dir() / "x-asr"
+def streaming_ready(model_dir=None) -> bool:
+    directory = Path(model_dir or paths.models_dir()) / "x-asr"
     return all((directory / name).is_file() for name in STREAM_FILES)
 
 
-def qwen_dir() -> Path:
-    return paths.models_dir() / "qwen3-asr"
+def qwen_dir(model_dir=None) -> Path:
+    return Path(model_dir or paths.models_dir()) / "qwen3-asr"
 
 
-def qwen_ready() -> bool:
-    return all((qwen_dir() / name).is_file() for name in (
+def qwen_ready(model_dir=None) -> bool:
+    directory = qwen_dir(model_dir)
+    return all((directory / name).is_file() for name in (
         "conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
         "tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json"))
 
@@ -81,6 +82,7 @@ class AsrEngine:
         self.stop_gpu()
         if backend in FOLDERS:
             self.gpu = CudaWorker(backend)
+            self.gpu.model_dir = self.cfg.get("model_dir")
             self.gpu.start()
 
     @property
@@ -134,9 +136,9 @@ class AsrEngine:
             self._online = None
             if self.cfg.get("qwen_final"):
                 try:
-                    if not qwen_ready():
+                    if not qwen_ready(model_dir):
                         raise ModelMissing("缺少 Qwen3-ASR 文件")
-                    d = qwen_dir()
+                    d = qwen_dir(model_dir)
                     self._final = sherpa_onnx.OfflineRecognizer.from_qwen3_asr(
                         conv_frontend=str(d / "conv_frontend.onnx"),
                         encoder=str(d / "encoder.int8.onnx"),
@@ -151,9 +153,9 @@ class AsrEngine:
 
             if self.cfg.get("stream_preview") and self.cfg.get("partial_enabled", True):
                 try:
-                    if not streaming_ready():
+                    if not streaming_ready(model_dir):
                         raise ModelMissing("缺少 X-ASR 文件")
-                    folder = paths.models_dir() / "x-asr"
+                    folder = model_dir / "x-asr"
                     tokens, encoder, decoder, joiner = (str(folder / name) for name in STREAM_FILES)
                     self._online = sherpa_onnx.OnlineRecognizer.from_transducer(
                         tokens=tokens, encoder=encoder, decoder=decoder, joiner=joiner,
