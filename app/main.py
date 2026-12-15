@@ -32,6 +32,7 @@ from .asr import AsrEngine, ModelMissing
 from .segments import LiveTranscript
 from .llm import PostEditor
 from .gpui_overlay import GpuiOverlay
+from .game_mode import GameMode
 from .pillwin import PillWindow
 from .settings_bridge import NativeSettings
 
@@ -114,6 +115,7 @@ class Controller:
         self._press_time = None
         self.state = "idle"
         self.tray = None
+        self.game = GameMode(self)
         self.session = 0
         self._live = None
         self._finishing = None
@@ -160,6 +162,8 @@ class Controller:
                 cmd, payload = self.q.get_nowait()
                 try:
                     self.handle(cmd, payload)
+                    if self.game.pending and not self.stopping:
+                        self.game.apply_if_idle()
                 except Exception as exc:  # noqa: BLE001
                     log.exception("处理 %s 失败", cmd)
                     print(f"[error] {cmd}: {exc}")
@@ -205,7 +209,13 @@ class Controller:
                 payload = when
             self._handle_key(cmd, payload)
             return
-        if cmd == "toggle":
+        if cmd == "game_toggle":
+            self.game.toggle()
+        elif cmd == "game_changed":
+            self.game.changed(*payload)
+        elif cmd == "game_ready":
+            self.game.ready(payload)
+        elif cmd == "toggle":
             if self.state == "idle":
                 self.last_trigger = payload or "unknown"
                 self.paste_target = None
@@ -808,7 +818,7 @@ class Controller:
         self.session += 1
         if self._finishing:
             self._finishing.cancel()
-        self.engine.stop_gpu()
+        self.engine.shutdown_gpu()
         if self._live:
             self.recorder.stop()
             self._live.cancel()
