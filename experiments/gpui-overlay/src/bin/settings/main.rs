@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod editing;
 mod engines;
 mod forms;
 mod pages;
@@ -66,6 +67,8 @@ struct Editor {
     deleting: bool,
     inputs: HashMap<&'static str, Entity<InputState>>,
     prompt: Option<Entity<TextareaState>>,
+    smart_prompt: Option<Entity<TextareaState>>,
+    advanced: bool,
     preview: String,
     notice: Option<(String, bool)>,
     focus: FocusHandle,
@@ -284,6 +287,8 @@ impl Editor {
                 };
                 self.inputs.clear();
                 self.prompt = None;
+                self.smart_prompt = None;
+                self.preview.clear();
                 self.saved = settings.clone();
                 self.draft = settings;
             }
@@ -307,7 +312,12 @@ impl Editor {
                 self.saved.archive_status = status.clone();
                 self.draft.archive_status = status;
             }
-            if let Some(text) = patch.prompt_preview {
+            if let Some(text) = patch.prompt_preview.filter(|_| {
+                matches!(
+                    (action, PAGES[self.page].0),
+                    ("smart_prompt", "cleanup") | ("preview_prompt", "service")
+                )
+            }) {
                 self.preview = text
             }
         }
@@ -317,6 +327,7 @@ impl Editor {
     }
 
     fn go(&mut self, page: &str) {
+        self.preview.clear();
         self.tools.page = None;
         self.page = PAGES.iter().position(|p| p.0 == page).unwrap_or(0);
         self.selecting_device = false;
@@ -588,7 +599,7 @@ impl Render for Editor {
             "about" => self.about_page(cx),
             "dictate" => self.dictate(window, cx),
             "asr" => self.recognize(window, cx),
-            "cleanup" => self.cleanup(cx),
+            "cleanup" => self.cleanup(window, cx),
             "overlay" => self.overlay(window, cx),
             "engine" => self.engine(window, cx),
             "service" => self.service(window, cx),
@@ -716,6 +727,8 @@ fn main() -> std::io::Result<()> {
                         deleting: false,
                         inputs: HashMap::new(),
                         prompt: None,
+                        smart_prompt: None,
+                        advanced: false,
                         preview: String::new(),
                         pending: None,
                         probe: None,

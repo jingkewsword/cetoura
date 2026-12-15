@@ -4,14 +4,39 @@ import re
 
 from .pauses import clean_pauses, clean_repeats
 
-MODES = ("off", "local", "api")
+MODES = ("off", "raw", "local", "preview", "api")
+QUOTES = re.compile(r'(“[^”]*”|‘[^’]*’|"[^"]*"|「[^」]*」|『[^』]*』|`[^`]*`)')
+FORMAT_KEYS = ("normalize_numbers", "normalize_cjk_spaces", "trim_period")
+SMART_TASKS = ("polish", "format", "strict", "points")
+SMART_DEFAULTS = dict(task="polish", voice=True, fillers=True, corrections=False, protect=True, custom="")
 
 
-def options(profile):
+def smart_options(value):
+    if not isinstance(value, dict):
+        raise ValueError("请重新选择智能整理预设。")
+    result = {k: value.get(k, v) for k, v in SMART_DEFAULTS.items()}
+    if (any(type(result[k]) is not type(v) for k, v in SMART_DEFAULTS.items())
+            or result["task"] not in SMART_TASKS or len(result["custom"]) > 800 or "\0" in result["custom"]):
+        raise ValueError("请检查智能整理任务和附加要求（最多 800 字）。")
+    return result
+
+
+def mode_for(profile):
+    if "edit_mode" in profile:
+        return profile["edit_mode"]
+    if profile.get("clean_pauses") or profile.get("clean_repeats"):
+        return "local"
+    return "api" if profile.get("polish") else "off"
+
+
+def options(profile, cfg=None):
     pauses = bool(profile.get("clean_pauses"))
     repeats = bool(profile.get("clean_repeats"))
     local = pauses or repeats
-    return dict(cleanup="local" if local else "api" if profile.get("polish") else "off",
+    return dict(cleanup=mode_for(profile),
+                context=profile.get("context", True),
+                smart=smart_options(profile.get("smart", {})),
+                **{k: profile.get(k, (cfg or {}).get(k, k == "normalize_cjk_spaces")) for k in FORMAT_KEYS},
                 pauses=pauses if local else profile.get("prefer_pauses", True),
                 repeats=repeats if local else profile.get("prefer_repeats", False))
 
@@ -19,7 +44,7 @@ def options(profile):
 def select(profile, cleanup, pauses, repeats):
     if cleanup not in MODES:
         raise ValueError("请选择上屏前的处理方式。")
-    profile.update(clean_pauses=cleanup == "local" and pauses,
+    profile.update(edit_mode=cleanup, clean_pauses=cleanup == "local" and pauses,
                    clean_repeats=cleanup == "local" and repeats,
                    prefer_pauses=pauses, prefer_repeats=repeats,
                    polish=cleanup == "api")
@@ -41,8 +66,7 @@ def checked_edit(source, proposal):
     if not proposal or len(proposal) >= len(source) or len(source) > 4096:
         return source
     # 引文、代码和独立答复逐字保留。先分离引文，再校验相邻文本。
-    quotes = re.compile(r'(“[^”]*”|‘[^’]*’|"[^"]*"|「[^」]*」|『[^』]*』|`[^`]*`)')
-    before, after = quotes.split(source), quotes.split(proposal)
+    before, after = QUOTES.split(source), QUOTES.split(proposal)
     if before[1::2] != after[1::2]:
         return source
     for raw, edited in zip(before[::2], after[::2]):

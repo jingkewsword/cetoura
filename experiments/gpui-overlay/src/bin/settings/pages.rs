@@ -87,6 +87,7 @@ impl Editor {
             .button(label, cx, move |s, _| {
                 let value = field(&mut s.draft);
                 *value = !*value;
+                s.preview.clear();
                 s.notice = None;
             })
             .aria_label(format!("{label}，{}", if selected { "开" } else { "关" }))
@@ -122,9 +123,11 @@ impl Editor {
             .flex_wrap()
             .gap(px(6.))
             .children(values.iter().map(|&(value, label)| {
-                let on = selected == value;
+                let on =
+                    selected == value || (key == "tier" && value == "preview" && selected == "api");
+                let legacy = key == "tier" && value == "raw" && selected == "off";
                 self.button(format!("{key}-{value}"), cx, move |s, _| {
-                    if field(&mut s.draft) == value {
+                    if on {
                         return;
                     }
                     *field(&mut s.draft) = value.into();
@@ -138,127 +141,33 @@ impl Editor {
                             s.inputs.remove("llm_workspace");
                         }
                         "provider" => s.clear_service_key(),
-                        "task" => s.preview.clear(),
+                        "tier" => {
+                            s.advanced = false;
+                            if value == "local" && !s.draft.valid_cleanup() {
+                                s.draft.pauses = true;
+                            }
+                        }
+                        "smart-task" if value == "points" => s.draft.cleanup = "preview".into(),
                         _ => (),
                     }
-                    if key == "cleanup" && !s.draft.valid_cleanup() {
-                        s.draft.pauses = true;
-                    }
+                    s.preview.clear();
                     s.notice = None;
                 })
                 .px(px(12.))
                 .h(px(35.))
                 .text_size(px(14.))
-                .when(on, |s| {
+                .when(on || legacy, |s| {
                     s.bg(rgb(TINT))
                         .border_color(rgb(0x95b6f6))
                         .text_color(rgb(ACCENT))
                         .font_weight(FontWeight::SEMIBOLD)
                 })
-                .when(!on, |s| {
+                .when(!on && !legacy, |s| {
                     s.bg(rgb(WHITE))
                         .border_color(rgb(LINE))
                         .hover(|s| s.bg(rgb(0xeff4fd)))
                 })
-                .child(label)
+                .child(if legacy { "原文 · 兼容" } else { label })
             }))
-    }
-
-    pub(super) fn cleanup(&self, cx: &mut Context<Self>) -> Div {
-        let d = &self.draft;
-        let mode = panel()
-            .py(px(14.))
-            .child(self.choices(
-                "cleanup",
-                |s| &mut s.cleanup,
-                &[("off", "关闭"), ("local", "本机清理"), ("api", "API 清理")],
-                cx,
-            ))
-            .when(d.cleanup == "local", |s| {
-                s.child(self.switch(
-                    "清理句中停顿",
-                    "我觉得，嗯，应该 → 我觉得应该",
-                    |s| &mut s.pauses,
-                    cx,
-                ))
-                .child(divider())
-                .child(self.switch(
-                    "删除明显重复的内容",
-                    "能不能，能不能试试 → 能不能试试",
-                    |s| &mut s.repeats,
-                    cx,
-                ))
-                .when(!d.valid_cleanup(), |s| {
-                    s.child(warning("请至少选一项，或关闭自动整理。"))
-                })
-            })
-            .when(d.cleanup == "api", |s| {
-                let notice = match d.provider.as_str() {
-                    "" | "auto" | "未选择" => "请先配置服务。启用后会发送听写文字，清理句中停顿和明显重复的内容，可能产生费用。".to_owned(),
-                    name => format!("会将听写文字发给「{name}」清理句中停顿和明显重复的内容，可能产生费用。"),
-                };
-                s.child(warning(notice).mt(px(12.)))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .mt(px(6.))
-                        .child(self.link("service", "配置服务", cx).id("api-service")),
-                )
-            });
-        div()
-            .child(section(format!("上屏前处理 · {}", d.profile)).child(mode))
-            .child(
-                section("文字格式").child(
-                    panel()
-                        .child(self.switch(
-                            "去掉整段末尾的句号",
-                            "保留问号和感叹号。",
-                            |s| &mut s.trim_period,
-                            cx,
-                        ))
-                        .child(divider())
-                        .child(self.switch(
-                            "转换数字、单位和编号",
-                            "例如，将“幺二幺四”转为“1214”。",
-                            |s| &mut s.normalize_numbers,
-                            cx,
-                        ))
-                        .child(divider())
-                        .child(self.switch(
-                            "去掉中文里多余的空格",
-                            "",
-                            |s| &mut s.normalize_cjk_spaces,
-                            cx,
-                        )),
-                ),
-            )
-            .child(
-                section("手动整理上一段").child(
-                    panel()
-                        .child(row(
-                            "模型服务",
-                            d.provider.clone(),
-                            self.link("service", "配置服务", cx),
-                        ))
-                        .child(divider())
-                        .child(self.switch(
-                            "手动整理时允许使用模型服务",
-                            "分段、分条和提取要点会发送文字给所选服务，可能产生费用。",
-                            |s| &mut s.llm_enabled,
-                            cx,
-                        ))
-                        .child(divider())
-                        .child(
-                            div()
-                                .py(px(14.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(10.))
-                                .child("托盘菜单的默认档位")
-                                .child(self.choices("task", |s| &mut s.llm_task, TASKS, cx)),
-                        ),
-                ),
-            )
     }
 }

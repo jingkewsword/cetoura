@@ -166,17 +166,38 @@ impl Editor {
             })
     }
 
-    fn instructions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let prompt = self.prompt.get_or_insert_with(|| {
+    pub(super) fn instructions(
+        &mut self,
+        smart: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let value = if smart {
+            &self.draft.smart.custom
+        } else {
+            &self.draft.llm_prompt_custom
+        };
+        let state = if smart {
+            &mut self.smart_prompt
+        } else {
+            &mut self.prompt
+        };
+        let prompt = state.get_or_insert_with(|| {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .rows(3)
-                    .default_value(self.draft.llm_prompt_custom.clone())
-                    .placeholder("例如，按负责人归纳待办事项")
+                    .default_value(value.clone())
+                    .placeholder("例如，保留技术术语的英文写法")
             });
-            cx.subscribe(&input, |s, entity, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) && s.prompt.as_ref() == Some(&entity) {
-                    s.draft.llm_prompt_custom = entity.read(cx).value().to_string();
+            cx.subscribe(&input, move |s, entity, event: &InputEvent, cx| {
+                let current = if smart { &s.smart_prompt } else { &s.prompt };
+                if matches!(event, InputEvent::Change) && current.as_ref() == Some(&entity) {
+                    let text = entity.read(cx).value().to_string();
+                    if smart {
+                        s.draft.smart.custom = text;
+                    } else {
+                        s.draft.llm_prompt_custom = text;
+                    }
                     s.preview.clear();
                     s.notice = None;
                     cx.notify();
@@ -258,7 +279,7 @@ impl Editor {
                 ));
         } else if provider == "auto" {
             form = form.child(hint(
-                "手动整理时自动匹配已有服务。使用上屏前 API 清理时需明确选择服务。",
+                "仅供托盘的其他手动任务自动匹配已有服务。智能整理需明确选择服务。",
             ));
         }
         form = form
@@ -293,7 +314,7 @@ impl Editor {
             .py(px(16.))
             .gap(px(10.))
             .child("提取要点的附加要求（可选）")
-            .child(self.instructions(window, cx))
+            .child(self.instructions(false, window, cx))
             .child(divider())
             .child(
                 div()
@@ -308,7 +329,7 @@ impl Editor {
             });
         div()
             .child(section("上屏前清理与手动整理共用的服务").child(form))
-            .child(section("手动整理").child(prompt))
+            .child(section("托盘手动整理 · 独立于智能整理预设").child(prompt))
     }
 }
 

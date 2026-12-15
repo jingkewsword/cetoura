@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from . import __version__, asr, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
+from . import __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .dict_merge import DictionaryMerge
 from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
@@ -38,7 +38,8 @@ def snapshot(cfg, status, devices=None, archive_status=""):
                 model_dir=cfg.get("model_dir") or str(paths.models_dir()), language=cfg["language"],
                 stream_available=asr.streaming_ready(), qwen_hotwords=cfg.get("qwen_hotwords") or "",
                 initial_page="", **settings_profiles.snapshot(cfg),
-                **{k: bool(cfg.get(k)) for k in FLAGS}, **{k: cfg[k] for k in LIMITS})
+                **{k: bool(cfg.get(k)) for k in FLAGS if k not in cleanup.FORMAT_KEYS},
+                **{k: cfg[k] for k in LIMITS})
 
 
 def prepare(cfg, values, devices):

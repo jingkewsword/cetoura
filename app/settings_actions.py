@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from . import audio, download, hotkeys, online_asr, paths, settings_profiles
+from . import audio, cleanup, download, hotkeys, online_asr, paths, settings_profiles
 from .settings_tools import Question
 from .llm import PRESETS, PostEditor, light_edit
 
@@ -156,6 +156,21 @@ def run_action(controller, action, values, background, progress, answer=None):
         if not (keys or editor.available()):
             raise ValueError("请检查模型名称和 API Key。")
         return f"本机参数检查通过，未发送请求。{editor.provider} / {editor.model}", {}
+    if action == "smart_prompt":
+        smart = cleanup.smart_options(values.get("smart"))
+        editor = PostEditor(dict(llm_task=smart["task"], smart=smart))
+        sample = "我觉得，嗯，先测一下 Rust 1.85 吧。等结果出来再决定。"
+        system, user = editor.preview_prompts(sample)
+        example = {
+            "format": sample.replace("。等", "。\n\n等"),
+            "polish": sample,
+            "strict": "1. " + sample.replace("。等", "。\n2. 等"),
+            "points": "先测 Rust 1.85，等结果出来再决定。",
+        }[smart["task"]]
+        if smart["fillers"] and smart["task"] in ("polish", "strict"):
+            example = example.replace("，嗯，", "")
+        preview = f"系统提示\n{system}\n\n输入示例\n{user}\n\n示意结果（未调用模型）\n{example}"
+        return "仅在本机预览，未发送请求。", {"prompt_preview": preview}
     if action == "preview_prompt":
         return "已更新档位说明。", {"prompt_preview": prompt_preview(values)}
     if action == "open_archive":

@@ -166,3 +166,32 @@ def clean_pauses(text: str, *, repeats: bool = False) -> str:
         chunk = _GAP.sub(_close_gap, chunk)
         parts[i] = _deduplicate(chunk) if repeats else chunk
     return "".join(parts)
+
+
+def join_segments(parts: tuple[str, ...]) -> str:
+    """只检查引擎切段时额外产生的标点，不在整篇文字里猜问句边界。"""
+    if len(parts) < 2:
+        return " ".join(parts)
+    result = list(parts)
+    for i, (before, after) in enumerate(zip(parts, parts[1:])):
+        left, right = before.rstrip(), after.lstrip()
+        if not left.endswith(("。", "？", "?")) or not right:
+            continue
+        # 引用、复述和明显的独立反应都保留。不要在同一识别段内删除问号。
+        if any(c in before + after for c in '“”‘’「」『』"`\r\n'):
+            continue
+        prefix = _BREAK.split(left[:-1])[-1].strip()
+        tail = _BREAK.split(right, 1)[0].strip()
+        if not tail or tail.startswith(_BOUNDARY + _THINK) or tail in _REPLY:
+            continue
+        if prefix.startswith(("你", "您", "他问", "我问", "她问")) or tail.endswith(("吧", "啊", "呀")):
+            continue
+        request = (prefix.endswith(("有没有办法", "能不能", "可不可以"))
+                   and tail.startswith(("做一个", "用这个", "通过", "先把", "先用"))
+                   and not tail.endswith(("给我看", "试试", "看看")))
+        noun = (prefix.endswith(("用什么", "选择什么", "选哪个"))
+                and tail.startswith(("引擎", "模型", "工具", "方法", "接口", "方案", "语言", "版本"))
+                and not tail.startswith(("模型是", "引擎是", "工具是", "方案是")))
+        if request or noun:
+            result[i] = left[:-1]
+    return " ".join(result)

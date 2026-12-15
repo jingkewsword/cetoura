@@ -4,7 +4,7 @@ from __future__ import annotations
 import codecs
 from pathlib import Path
 
-from . import about
+from . import about, cleanup, online_asr
 from .dict_merge import _replace
 from .llm import MODEL_TASKS, PRESETS, PostEditor, preset_key
 
@@ -145,36 +145,46 @@ class Review:
         if not self.source:
             raise ValueError("请先完成一段听写。")
         self.cfg = controller.cfg
-        self.task = preset_key(self.cfg.get("llm_task"))
+        profile = online_asr.active(self.cfg)
+        self.smart = profile.get("smart") if profile.get("edit_mode") in ("preview", "api") else None
+        self.task = "smart" if self.smart else preset_key(self.cfg.get("llm_task"))
         self.editor = None
 
     def select(self, task):
-        if task not in PRESETS:
+        if task not in PRESETS and not (task == "smart" and self.smart):
             raise ValueError("请选择整理档位。")
         self.task = task
         self.editor = None
         try:
             if task in MODEL_TASKS and not self.cfg.get("llm_enabled"):
                 raise ValueError("请先在「文字整理」允许使用模型并应用设置。")
-            editor = PostEditor(dict(self.cfg, llm_task=task))
+            if task == "smart":
+                if self.cfg.get("llm_provider") in ("auto", "", None):
+                    raise ValueError("请先明确选择整理服务。")
+                editor = PostEditor(dict(self.cfg, llm_task=self.smart["task"], smart=self.smart, llm_enabled=True))
+            else:
+                editor = PostEditor(dict(self.cfg, llm_task=task))
             if not editor.available():
                 raise ValueError("请先配置本机模型名称或服务密钥。")
-            if task in MODEL_TASKS:
+            if task in MODEL_TASKS or task == "smart":
                 where = "本机模型" if editor.provider == "local" else "在线服务"
                 route = f"生成时将原文发送到{where} · {editor.provider} / {editor.model[:50]}"
+                if task == "smart":
+                    route = PRESETS.get(editor.task, "保留原话清理") + " · " + route
             else:
                 route = "在本机处理，不调用模型。"
             self.editor = editor
         except ValueError as exc:
             route = str(exc)
-        return "", dict(review=dict(source=self.source, task=task, route=route, enabled=bool(self.editor)))
+        return "", dict(review=dict(source=self.source, task=task, route=route, enabled=bool(self.editor),
+                                    smart=bool(self.smart)))
 
     def generate(self):
         if self.editor is None:
             raise ValueError("请先选择可用的整理档位。")
         result = self.editor.edit(self.source)
         message = "预览可编辑，原输入框保持不变。"
-        if self.task in MODEL_TASKS and result == self.source:
+        if (self.task in MODEL_TASKS or self.task == "smart") and result == self.source:
             message = "没有获得可用的改动，已保留原文。"
         return message, dict(review_result=result)
 
