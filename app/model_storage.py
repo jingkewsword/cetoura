@@ -31,6 +31,10 @@ def _contains(parent: Path, path: Path) -> bool:
 
 def check_output(output: Path, inputs) -> None:
     output = output.absolute()
+    if __package__:
+        from . import dsh
+        if dsh.restricted(output):
+            raise ValueError("不能向 DSH 目录写入模型或缓存。")
     for part in (*reversed(output.parents), output):
         if part.name == "..":
             raise ValueError("请为模型工作目录使用规范路径。")
@@ -59,7 +63,9 @@ def read_roots(*configs):
         for row in cfg.get("asr_profiles", []):
             if row.get("kind") == "local" and row.get("folder"):
                 roots.add(Path(row["folder"]))
-    return roots
+    # 未授权的旧路径只做字面比较，避免 resolve / samefile 探测外部目录。
+    from . import dsh
+    return {path for path in roots if dsh.readable(configs[0], path)}
 
 
 def cache_environment(parent: Path, inputs) -> dict[str, str]:

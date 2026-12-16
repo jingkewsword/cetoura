@@ -180,6 +180,23 @@ impl Editor {
                 self.open_tool("about");
                 return;
             }
+            "dsh_models" | "dsh_credentials" => {
+                if self.draft != self.saved
+                    || self.inputs.iter().any(|(&key, input)| {
+                        self.draft.number(key).is_some_and(|(n, ..)| {
+                            input.read(cx).value().parse::<i32>().ok() != Some(*n)
+                        })
+                    })
+                {
+                    self.notice = Some((
+                        "请先应用其他更改，或取消并重新打开设置后再管理授权。".into(),
+                        true,
+                    ));
+                    return;
+                }
+                self.tool_request(action, serde_json::json!({}));
+                return;
+            }
             "clear_records" | "clear_keys" | "reset_settings" => {
                 self.tool_request(action, serde_json::json!({}));
                 return;
@@ -325,7 +342,10 @@ impl Editor {
                 cx.quit();
                 return;
             }
-            if matches!(action, "apply" | "clear_keys" | "reset_settings") {
+            if matches!(
+                action,
+                "apply" | "clear_keys" | "reset_settings" | "dsh_models" | "dsh_credentials"
+            ) {
                 let Some(settings) = reply.settings.filter(Settings::validate) else {
                     self.notice = Some(("无法读取新配置，请重新打开设置。".into(), true));
                     cx.notify();

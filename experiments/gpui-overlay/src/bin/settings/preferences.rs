@@ -428,9 +428,18 @@ impl Editor {
             .child(hint("「调试与语料」可另开耗时日志，仅保存在本机，不进诊断报告。它不改变在线听写发送的内容。"))
             .child(hint("打包版默认把 config.json 和 .env 保存在 %APPDATA%\\jksword\\cetoura。程序目录中有 portable.flag 时，这两个文件随程序保存。"))
             .child(hint("录音和识别结果保存在配置目录下的 debug-sessions。个人词库 dict.txt 的位置单独设置，不改变录音归档位置。"))
-            .child(hint("密钥可来自环境变量、本机 .env 文件或 DSH。诊断报告在本机生成，含设备名和路径，分享前请检查。"));
+            .child(hint("默认只用环境变量和本机 .env 文件。诊断报告在本机生成，含设备名和路径，分享前请检查。"));
         div()
             .child(section("管理本机数据 · 确认后立即执行").child(storage))
+            .child(section("高级 · DSH 只读访问").child(panel()
+                .child(path_row("听写模型与 VAD", &self.draft.dsh_model_path,
+                    self.command("dsh_models", if self.draft.dsh_models { "撤销模型授权" } else { "授权读取模型…" }, cx)))
+                .when(self.draft.dsh_models, |s| s.child(self.command("dsh_folder", "填入默认目录", cx)))
+                .child(hint("授权后才可选用 DSH 模型。请只加载可信来源的文件。模型更新或移除会影响识别。").py(px(10.)))
+                .child(divider())
+                .child(path_row("文字整理凭据", &self.draft.dsh_key_path,
+                    self.command("dsh_credentials", if self.draft.dsh_credentials { "撤销凭据授权" } else { "授权读取凭据…" }, cx)))
+                .child(hint("仅用于明确选择的 DeepSeek、OpenCode Go 官方接口，调用可能计费。授权和撤销经确认立即生效，不改动原件。").pb(px(14.)))))
             .child(section("隐私说明").child(panel().child(privacy)))
     }
 }

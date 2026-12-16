@@ -670,19 +670,6 @@ class Controller:
             except Exception as exc:  # noqa: BLE001
                 lines.append(f"输入设备枚举失败：{exc}")
             try:
-                import sounddevice as sd
-
-                rec = sd.rec(int(2.0 * audio.SAMPLE_RATE), samplerate=audio.SAMPLE_RATE,
-                             channels=1, dtype="float32")
-                sd.wait()
-                samples = rec[:, 0] if hasattr(rec, "ndim") else rec
-                rms = float(np.sqrt(np.mean(np.square(samples))))
-                peak = float(np.max(np.abs(samples)))
-                lines.append(f"2 秒麦克风采样：rms={rms:.5f} peak={peak:.3f}"
-                             f"{'（几乎无声，检查麦克风/权限/默认设备）' if peak < 0.02 else ''}")
-            except Exception as exc:  # noqa: BLE001
-                lines.append(f"麦克风测试失败：{exc}")
-            try:
                 mode = cleanup.mode_for(online_asr.active(self.cfg))
                 enabled = self.cfg.get("llm_enabled") or mode in ("api", "preview")
                 available = enabled and PostEditor(dict(self.cfg, llm_enabled=True, llm_task="format")).available()
@@ -778,7 +765,7 @@ class Controller:
         effective = online_asr.local_config(new_cfg)
         previous = online_asr.local_config(self.cfg)
         reload_model = any(previous.get(k) != effective.get(k) for k in
-                           ("model_dir", "model_file", "tokens_file", "language", "num_threads", "vad_model", "engine",
+                           ("_model_blocked", "model_dir", "model_file", "tokens_file", "language", "num_threads", "vad_model", "engine",
                             "qwen_final", "qwen_hotwords", "stream_preview", "partial_enabled"))
         switch_backend = self.cfg.get("final_backend") != new_cfg.get("final_backend")
         # Changing only text cleanup must not unload the resident speech model.
@@ -804,7 +791,7 @@ class Controller:
         self.register_hotkeys()
         if self.tray:
             self.tray.update_menu()
-        self.needs_setup = reset_scope is not None and not online_asr.local_files(new_cfg)
+        self.needs_setup = not online_asr.remote(new_cfg) and not online_asr.local_files(new_cfg)
         if self.needs_setup:
             self.engine.close()
         elif reload_model or (not online_asr.remote(self.cfg) and not self.engine.loaded):
@@ -931,7 +918,7 @@ class Controller:
         samples = [
             "项目速记，整理本周的工作要点",
             "项目速记，整理本周的工作要点，记录接下来的安排",
-            "项目速记，整理本周的工作要点，记录接下来的安排。把 DSH 的语音输入插件配置成快捷听写工具。",
+            "项目速记，整理本周的工作要点，记录接下来的安排。用快捷键开始下一段听写。",
         ]
         self.overlay.start_listening()
         for idx, text in enumerate(samples):
@@ -993,6 +980,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"录音归档 : {Archive.for_settings(cfg).base_dir}")
         print(f"日志     : {paths.log_path()}")
         print(f"模型目录 : {cfg['model_dir']}")
+        if cfg.get("_model_blocked"):
+            print("未授权读取 DSH 模型，请在设置中授权或选择其他目录。")
+            return 0
         model = Path(cfg["model_dir"]) / cfg.get("model_file", "model.int8.onnx")
         print(f"模型文件 : {model} -> {'OK' if model.exists() else '缺失'}")
         print(f"基础模型与词表 : {'OK' if online_asr.local_files(cfg) else '缺失'}")

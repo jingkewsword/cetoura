@@ -14,7 +14,7 @@ import time
 
 from . import __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .dict_merge import DictionaryMerge
-from . import config, download, envfile, privacy, timing
+from . import config, download, dsh, envfile, privacy, timing
 from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
@@ -36,7 +36,11 @@ def snapshot(cfg, status, devices=None, archive_status=""):
         folder = row.get("folder")
         row["folder_available"] = bool(row["kind"] == "local" and folder
                                        and online_asr.local_files(dict(base, model_dir=folder)))
-    return dict(local_available=online_asr.local_files(base), version=__version__, hotkey=cfg["hotkey"],
+    effective = online_asr.local_config(cfg)
+    return dict(dsh_models=dsh.granted(cfg, "dsh_models"),
+                dsh_credentials=dsh.granted(cfg, "dsh_credentials"),
+                dsh_model_path=str(dsh.models()), dsh_key_path=str(dsh.credentials()),
+                local_available=online_asr.local_files(base), version=__version__, hotkey=cfg["hotkey"],
                 mode=cfg["mode"], backend=gpu.selection(cfg),
                 profile=online_asr.active(cfg)["name"], remote=online_asr.remote(cfg), status=str(status),
                 llm_task=preset_key(cfg.get("llm_task")), dict_location=cfg["dict_location"],
@@ -46,7 +50,7 @@ def snapshot(cfg, status, devices=None, archive_status=""):
                 timing_path=str(timing.path()), log_path=str(timing.path().with_name("app.log")),
                 config_path=str(paths.config_path()), env_path=str(envfile.env_path()),
                 model_dir=cfg.get("model_dir") or str(paths.models_dir()), language=cfg["language"],
-                stream_available=asr.streaming_ready(online_asr.local_config(cfg).get("model_dir")),
+                stream_available=not effective.get("_model_blocked") and asr.streaming_ready(effective["model_dir"]),
                 qwen_hotwords=cfg.get("qwen_hotwords") or "",
                 initial_page="", **profiles,
                 **{k: bool(cfg.get(k)) for k in FLAGS if k not in cleanup.FORMAT_KEYS},
@@ -86,6 +90,8 @@ def prepare(cfg, values, devices):
     active_folder = Path(online_asr.active(new).get("folder") or "")
     if (folder == managed and folder != Path(cfg["model_dir"] or "")) or active_folder == managed:
         download.verify(managed)
+    if not online_asr.remote(new) and online_asr.local_config(new).get("_model_blocked"):
+        raise ValueError("未授权使用 DSH 模型，请在高级选项中授权或选择其他目录。")
     if not online_asr.remote(new) and not online_asr.local_files(new):
         raise ValueError("本地模型目录缺少模型或词表。请补齐模型，或选择在线方案。")
     return new, pending
@@ -145,6 +151,8 @@ class NativeSettings:
             status = mode + " · " + online_asr.active(c.cfg)["name"]
             if not online_asr.local_files(c.cfg):
                 status += " · 无本地预览或回退"
+        elif online_asr.local_config(c.cfg).get("_model_blocked"):
+            status = "尚未授权使用 DSH 模型，请在高级选项授权或另选目录。"
         elif getattr(c, "needs_setup", False) is True:
             status = "缺少本地模型，请选择目录或配置在线听写。"
         else:
@@ -243,6 +251,33 @@ class NativeSettings:
         if c.state != "idle" or c.capturing_key:
             raise ValueError("请先结束听写或按键检测。")
         self._stop_probe()
+        if action in ("dsh_models", "dsh_credentials"):
+            models = action == "dsh_models"
+            target = dsh.models() if models else dsh.credentials()
+            revoke = dsh.granted(c.cfg, action)
+            if answer is None:
+                detail = ("允许只读使用该目录中的模型和 Silero VAD。选择目录后应用才会更改默认模型。"
+                          if models else
+                          "只供明确选择的 DeepSeek 和 OpenCode Go 官方整理接口使用。"
+                          "本机没有对应密钥时，允许读取此文件的对应凭据并发送到官方接口，可能计费。"
+                          "不复制到鲸尾配置，不供自定义地址、自动选路或听写使用。")
+                if revoke:
+                    detail = "立即停止复用。依赖此授权的功能可能不可用。不会删除原件或撤回已发出的请求。"
+                raise Question(f"{detail}\n{target}\n确认后立即生效，关闭设置不会撤销。",
+                               "撤销授权" if revoke else "允许读取", (target, revoke))
+            if answer != (target, revoke):
+                raise ValueError("授权位置已变化，请重新确认。")
+            changed = c.cfg.copy()
+            if revoke:
+                changed.pop(action)
+            else:
+                changed[action] = str(target)
+            c.apply_settings(changed)
+            self.review = None
+            message = "已撤销，原件保留。" if revoke else "已授权。"
+            if models and not revoke:
+                message += "可点「填入默认目录」后应用。"
+            return dict(ok=True, message=message, settings=self._snapshot())
         if action == "clear_records":
             message = privacy.clear_records(c.archive, answer)
             c.last_dictation = c.pending_text = c._last_partial = ""
@@ -268,6 +303,13 @@ class NativeSettings:
 
     def _tool(self, action, values, background, progress, answer):
         c = self.controller
+        if action == "dsh_folder":
+            if not dsh.granted(c.cfg, "dsh_models"):
+                raise ValueError("请先授权读取 DSH 模型。")
+            folder = paths.dsh_model_candidates()[0]
+            if not all((folder / name).is_file() for name in ("model.int8.onnx", "tokens.txt")):
+                raise ValueError("DSH 快速模型或词表不完整，未更改目录。")
+            return "已填入默认模型目录，应用后生效。方案单独指定的目录仍优先。", {"model_dir": str(folder)}
         if action == "manage_words":
             if values.get("dict_location") != c.cfg["dict_location"]:
                 raise ValueError("请先应用词库位置变更，再管理词条。")
@@ -438,7 +480,7 @@ class NativeSettings:
                         answer = False
                 if action in ("apply", "save"):
                     reply = self._apply(values, answer)
-                elif action in ("clear_records", "clear_keys", "reset_settings"):
+                elif action in ("clear_records", "clear_keys", "reset_settings", "dsh_models", "dsh_credentials"):
                     reply = self._manage_data(action, answer)
                 elif action == "refresh_status":
                     reply = dict(ok=True, message="已刷新", patch=self._status())

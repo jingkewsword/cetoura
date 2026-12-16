@@ -23,7 +23,7 @@ class ModelStorageTests(unittest.TestCase):
         self.program = self.root / "程序"
         self.program.mkdir()
         self.enterContext(patch.dict(os.environ, APPDATA=str(self.root / "roaming"),
-                                     USERPROFILE=str(self.root), CETOURA_MODEL_ROOT=""))
+                                     USERPROFILE=str(self.root), DSH_HOME=str(self.root / ".dsh"), CETOURA_MODEL_ROOT=""))
         self.enterContext(patch.object(sys, "frozen", True, create=True))
         self.enterContext(patch.object(sys, "executable", str(self.program / "app.exe")))
         self.addCleanup(paths.base_dir.cache_clear)
@@ -76,6 +76,62 @@ class ModelStorageTests(unittest.TestCase):
         self.assertEqual(before, paths.config_path().read_bytes())
         self.assertTrue(self.c.needs_setup)
         return result["patch"][key]
+
+    def test_dsh_legacy_path_is_inert_until_confirmed_and_revocable(self):
+        from app import dsh, llm
+        folder = dsh.models() / "sensevoice-onnx"
+        folder.mkdir(parents=True)
+        for name, data in self.data.items():
+            (folder / name).write_bytes(data)
+        dsh.credentials().write_text("refs:\n  DEEPSEEK_API_KEY: synthetic-only\n")
+        config.save(dict(model_dir=str(folder), llm_provider="deepseek", llm_task="format"))
+        original = Path.stat
+        def guard(path, *a, **kw):
+            self.assertFalse(path.is_relative_to(dsh.home()), path)
+            return original(path, *a, **kw)
+        with patch.object(Path, "stat", guard), patch.object(llm, "read_credentials_refs", side_effect=AssertionError):
+            self.controller()
+            self.assertTrue(self.c.needs_setup)
+            self.assertFalse(self.values["local_available"])
+            self.assertIn("question", self.request("dsh_models"))
+            self.request("dismiss")
+            self.assertFalse(llm.PostEditor(dict(self.c.cfg, llm_enabled=True)).available())
+        self.request("dsh_models")
+        self.assertTrue(self.request("accept")["settings"]["local_available"])
+        self.assertEqual(self.request("dsh_folder")["patch"]["model_dir"], str(folder))
+        self.assertFalse(llm.PostEditor(dict(self.c.cfg, llm_enabled=True)).available())
+        self.request("dsh_credentials")
+        reply = self.request("accept")
+        self.assertNotIn("synthetic-only", str(reply))
+        self.assertNotIn("synthetic-only", paths.config_path().read_text("utf8"))
+        self.assertFalse(paths.config_path().with_name(".env").exists())
+        cfg = dict(config.load(), llm_enabled=True)
+        self.assertEqual(llm.PostEditor(cfg)._resolve_key(), "synthetic-only")
+        with patch.object(llm, "read_credentials_refs", side_effect=AssertionError):
+            for changes in (dict(llm_provider="auto"), dict(llm_endpoint="https://example.invalid"),
+                            dict(llm_key_ref="ANOTHER"), dict(llm_provider="opencode-go", llm_key_ref="DEEPSEEK_API_KEY")):
+                self.assertFalse(llm.PostEditor(dict(cfg, **changes)).available())
+            self.request("dsh_credentials")
+            self.assertTrue(self.request("accept")["ok"])
+            self.assertFalse(llm.PostEditor(dict(config.load(), llm_enabled=True)).available())
+        self.request("dsh_models")
+        self.assertFalse(self.request("accept")["settings"]["local_available"])
+        self.assertTrue(self.c.needs_setup)
+        self.assertTrue(dsh.credentials().exists())
+        self.assertEqual((folder / "tokens.txt").read_bytes(), self.data["tokens.txt"])
+
+    def test_shared_model_priority_and_offline_choice(self):
+        for folder in (paths.user_dir() / "models", self.program / "models"):
+            folder.mkdir(parents=True)
+            for name, data in self.data.items():
+                (folder / name).write_bytes(data)
+        self.assertEqual(paths.models_dir(), paths.user_dir() / "models")
+        missing = self.root / "offline"
+        config.save(dict(model_dir=str(missing)))
+        self.assertEqual(config.load()["model_dir"], str(missing))
+        sys.frozen = False
+        with patch.object(paths, "base_dir", return_value=paths.user_dir()):
+            self.assertEqual(config.load()["model_dir"], str(missing))
 
     def test_first_install_apply_restart_and_reuse(self):
         self.controller()

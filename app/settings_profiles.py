@@ -80,6 +80,8 @@ def _service_has_key(cfg, provider):
     elif provider in ("deepseek", "opencode-go"):
         service = dict(cfg)
         llm.select_provider(service, provider)
+        if llm.provider_name(cfg) == provider and cfg.get("dsh_credentials"):
+            return llm.PostEditor(dict(service, llm_enabled=True, llm_task="format")).available()
         ref = llm.service_key_ref(service, provider)
     else:
         return False

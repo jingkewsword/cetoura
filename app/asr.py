@@ -125,6 +125,8 @@ class AsrEngine:
         return "CUDA 不可用，已回退到 " + cpu
 
     def load(self) -> None:
+        if self.cfg.get("_model_blocked"):
+            raise ModelMissing("尚未授权读取 DSH 模型。请在设置的高级选项授权，或另选目录。")
         import sherpa_onnx
 
         if self.loaded:
@@ -134,7 +136,7 @@ class AsrEngine:
         tokens = model_dir / self.cfg.get("tokens_file", "tokens.txt")
         if not model.exists() or not tokens.exists():
             raise ModelMissing(
-                f"模型文件缺失：{model}\n请在「设置 → 识别」中下载基础模型或选择已有目录。"
+                f"模型文件缺失：{model}\n请在「设置 → 听写方案」中下载基础模型或选择已有目录。"
             )
         engine = self.cfg.get("engine", "sensevoice")
         common = dict(

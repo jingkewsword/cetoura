@@ -150,6 +150,14 @@ pub struct Settings {
     pub llm_prompt_custom: String,
     pub llm_timeout: i32,
     pub llm_has_key: bool,
+    #[serde(default, skip_serializing)]
+    pub dsh_models: bool,
+    #[serde(default, skip_serializing)]
+    pub dsh_credentials: bool,
+    #[serde(default, skip_serializing)]
+    pub dsh_model_path: String,
+    #[serde(default, skip_serializing)]
+    pub dsh_key_path: String,
     pub model_dir: String,
     #[serde(default, skip_serializing)]
     pub local_available: bool,

@@ -125,7 +125,7 @@ DEEPSEEK_API_KEY=你的key
 OPENCODE_GO_API_KEY=你的key
 ```
 
-依次读取进程环境变量、`.env` 和 DSH 凭据。模板见 `.env.example`。
+依次读取进程环境变量和 `.env`。默认不探测 DSH。模板见 `.env.example`。
 
 ## 打包
 

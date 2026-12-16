@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from . import envfile, paths
+from . import dsh, envfile, paths
 from .audio import SAMPLE_RATE
 from .postprocess import has_content
 
@@ -73,13 +73,23 @@ def local_config(cfg):
     local["model_dir"] = str(root)
     if cfg.get("model_dir") and root != Path(cfg["model_dir"]):
         local["_default_model_dir"] = cfg["model_dir"]
+    if not all(dsh.readable(cfg, path) for path in (
+            root, root / cfg.get("model_file", "model.int8.onnx"), root / cfg.get("tokens_file", "tokens.txt"))):
+        local["_model_blocked"] = True
+        return local
+    local.pop("_model_blocked", None)
+    if cfg.get("vad_model") and not dsh.readable(cfg, cfg["vad_model"]):
+        local["vad_model"] = str(root / "silero_vad.onnx")
     if override or root == paths.downloaded_models():
         local.update(engine="sensevoice", model_file="model.int8.onnx", tokens_file="tokens.txt",
                      vad_model=str(root / "silero_vad.onnx"))
     elif folder:
         vad = root / "silero_vad.onnx"
-        if vad.is_file() or not cfg.get("vad_model") or not Path(cfg["vad_model"]).is_file():
+        if vad.is_file() or not local.get("vad_model") or not Path(local["vad_model"]).is_file():
             local["vad_model"] = str(vad)
+    if dsh.granted(cfg, "dsh_models") and root == paths.dsh_model_candidates()[0]:
+        local.update(engine="sensevoice", model_file="model.int8.onnx", tokens_file="tokens.txt",
+                     vad_model=str(paths.dsh_model_candidates()[1] / "silero_vad.onnx"))
     if profile["kind"] == "local" and "qwen_hotwords" in profile:
         local["qwen_hotwords"] = profile["qwen_hotwords"]
     return local
@@ -87,7 +97,7 @@ def local_config(cfg):
 
 def local_files(cfg):
     c = local_config(cfg)
-    return all((Path(c["model_dir"]) / c[k]).is_file() for k in ("model_file", "tokens_file"))
+    return not c.get("_model_blocked") and all((Path(c["model_dir"]) / c[k]).is_file() for k in ("model_file", "tokens_file"))
 
 
 def endpoint(p):

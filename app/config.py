@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""配置读写 + 模型下载源（与 DSH 语音输入插件 assets.json 完全一致）。"""
+"""配置读写与固定版本的模型下载源。"""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ DEFAULTS: dict = {
     "save_transcript": False,
     "debug_keep": 100,
     "log_timing": False,
-    # LLM 后处理（默认关闭；key 复用 DSH）
+    # LLM 后处理（默认关闭）
     "llm_enabled": False,
     "llm_task": "none",
     "llm_provider": "",      # 空 = 自动探测（deepseek 官方 / opencode-go）
@@ -75,13 +75,7 @@ DEFAULTS: dict = {
 
 
 def default_model_dir() -> str:
-    local = paths.models_dir()
-    if paths.packaged() or ((local / "model.int8.onnx").is_file() and (local / "tokens.txt").is_file()):
-        return str(local)
-    sd, _ = paths.dsh_model_candidates()
-    if (sd / "model.int8.onnx").exists():
-        return str(sd)
-    return str(local)
+    return str(paths.models_dir())
 
 
 def _read(path: Path) -> dict:
@@ -181,17 +175,11 @@ def load(*, initialize: bool = False) -> dict:
     if paths.base_dir() != paths.dict_path("portable").parent:
         # 程序目录只读时无法使用便携词库。
         cfg["dict_location"] = "user"
-    model_dir = Path(cfg["model_dir"]) if cfg.get("model_dir") else None
-    if not model_dir or (not paths.packaged() and model_dir != paths.downloaded_models()
-                         and not model_dir.exists()):
+    # 保留不可用的外置目录。不能在用户拔盘时把另一个来源写回配置。
+    if not cfg.get("model_dir"):
         cfg["model_dir"] = default_model_dir()
-    if not cfg.get("vad_model") or not Path(cfg["vad_model"]).is_file():
-        local = Path(cfg["model_dir"]) / "silero_vad.onnx"
-        if not paths.packaged() and not local.is_file():
-            candidate = paths.dsh_model_candidates()[1] / "silero_vad.onnx"
-            if candidate.is_file():
-                local = candidate
-        cfg["vad_model"] = str(local)
+    if not cfg.get("vad_model"):
+        cfg["vad_model"] = str(Path(cfg["model_dir"]) / "silero_vad.onnx")
     if missing and initialize:
         # 只有全新配置才等待首次提示。旧版没有这个字段，升级时不补写。
         # 试用包的 defaults.json 属于发行预设，不代表用户已配置过。

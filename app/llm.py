@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import uuid
 from pathlib import Path
 
+from . import dsh
 from .pauses import clean_pauses
 from .cleanup import QUOTES, smart_options
 
@@ -184,13 +185,6 @@ def _smart_source(text, options):
 
 # DSH 密钥解析
 # ---------------------------------------------------------------------------
-def dsh_home() -> Path:
-    """DSH 用户目录：优先 DSH_HOME，否则 %USERPROFILE%\\.dsh。"""
-    env = os.environ.get("DSH_HOME")
-    home = Path(env) if env else Path(os.environ.get("USERPROFILE") or Path.home()) / ".dsh"
-    return home
-
-
 _REF_LINE = re.compile(r"^\s+(['\"]?)([A-Za-z_][A-Za-z0-9_.-]*)\1\s*:\s*(.*?)\s*$")
 
 
@@ -200,7 +194,7 @@ def read_credentials_refs(path: Path | None = None) -> dict[str, str]:
     只解析 ``refs:`` 这一段，不依赖 PyYAML（打包后少一个依赖），
     也刻意不碰 ``records:``。文件缺失/格式异常时返回空 dict。
     """
-    target = Path(path) if path is not None else dsh_home() / ".credentials.yaml"
+    target = Path(path) if path is not None else dsh.credentials()
     try:
         lines = target.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):
@@ -229,11 +223,8 @@ def read_credentials_refs(path: Path | None = None) -> dict[str, str]:
     return refs
 
 
-def resolve_api_key(ref: str, refs: dict[str, str] | None = None) -> tuple[str, str]:
-    """取 key，优先级：进程环境变量 > 本地 .env > DSH 的 .credentials.yaml。
-
-    返回 ``(key, 来源描述)``；找不到时返回 ``("", "")``。
-    """
+def resolve_api_key(ref: str, *, dsh_provider="") -> tuple[str, str]:
+    """环境变量和本工具 .env 优先。只有已授权、地址已核对的内置服务可继续查找。"""
     name = (ref or "").strip()
     if not name:
         return "", ""
@@ -248,20 +239,18 @@ def resolve_api_key(ref: str, refs: dict[str, str] | None = None) -> tuple[str, 
     if dotenv_value:
         return dotenv_value, ".env"
 
-    # 最后才回落到 DSH 已注册的凭据（装了 DSH 就零配置）
-    table = refs if refs is not None else read_credentials_refs()
-    value = (table.get(name) or "").strip()
-    if value:
-        return value, ".credentials.yaml"
+    if dsh_provider in ("opencode-go", "deepseek") and name == PROVIDERS[dsh_provider]["key_ref"]:
+        value = read_credentials_refs().get(name, "").strip()
+        if value and value.isascii() and value.isprintable() and " " not in value:
+            return value, ".credentials.yaml"
     return "", ""
 
 
 def detect_provider() -> str:
     """``llm_provider`` 留空时自动挑一个：谁有 key 用谁，都有则优先 opencode-go。"""
-    refs = read_credentials_refs()
-    if resolve_api_key("OPENCODE_GO_API_KEY", refs)[0]:
+    if resolve_api_key("OPENCODE_GO_API_KEY")[0]:
         return "opencode-go"
-    if resolve_api_key("DEEPSEEK_API_KEY", refs)[0]:
+    if resolve_api_key("DEEPSEEK_API_KEY")[0]:
         return "deepseek"
     return "opencode-go"
 
@@ -401,6 +390,11 @@ class PostEditor:
         # 用户自定义整理要求（config 里的 llm_prompt_custom），追加到系统提示末尾。
         self.custom = str(cfg.get("llm_prompt_custom") or "").strip()[:800]
 
+        self._dsh_provider = ""
+        if (not self.provider_auto and route in ("opencode-go", "deepseek")
+                and self.endpoint == spec["endpoint"] and self.key_ref == spec["key_ref"]
+                and dsh.granted(cfg, "dsh_credentials")):
+            self._dsh_provider = route
         self._key: str = ""
         self._key_checked = False
         self._opener: urllib.request.OpenerDirector | None = None
@@ -417,11 +411,11 @@ class PostEditor:
         if self._key_checked:
             return self._key
         self._key_checked = True
-        self._key, source = resolve_api_key(self.key_ref)
+        self._key, source = resolve_api_key(self.key_ref, dsh_provider=self._dsh_provider)
         if self._key:
             log.debug("整理服务的凭据来源为 %s", source)
             return self._key
-        log.info("LLM 后处理未找到 key（ref=%s），保持原文输出", self.key_ref)
+        log.info("整理服务未配置密钥，保持原文输出")
         return ""
 
     def available(self) -> bool:

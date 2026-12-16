@@ -9,7 +9,7 @@ import stat
 import urllib.request
 import uuid
 
-from . import config, paths
+from . import config, dsh, paths
 from .model_storage import check_output, plain, read_roots
 
 
@@ -96,7 +96,7 @@ def ensure_models(cfg, draft, progress=None, cancelled=None) -> Path:
     roots = read_roots(cfg, draft)
     roots.add(paths.models_dir())
     override = paths.development_models()
-    if override:
+    if override and dsh.readable(cfg, override):
         roots.add(override)
     _cancelled(cancelled)
     check_output(target, ())
