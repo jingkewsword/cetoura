@@ -61,13 +61,11 @@ pub(super) fn row(
         .child(control)
 }
 
-// Break at directory boundaries without changing the actual path or appending
-// invisible characters to strings passed through the settings protocol.
+// A path can contain many directories. Keep it in a single layout node and
+// give the line breaker a soft break after each separator. Only the display
+// string contains U+200B. The original path stays in the settings snapshot.
 pub(super) fn path_text(path: &str) -> Div {
-    div().flex().flex_wrap().min_w_0().children(
-        path.split_inclusive('\\')
-            .map(|part| div().max_w_full().child(part.to_owned())),
-    )
+    div().min_w_0().child(path.replace('\\', "\\\u{200b}"))
 }
 
 pub(super) fn path_row(title: &'static str, path: &str, control: impl IntoElement) -> Div {
