@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod about;
+mod chrome;
 mod editing;
 mod engines;
 mod forms;
@@ -82,6 +83,7 @@ struct Probe {
 
 struct Editor {
     tools: tools::Tools,
+    branding: chrome::Branding,
     draft: Settings,
     saved: Settings,
     settings_scroll: ScrollHandle,
@@ -434,7 +436,7 @@ impl Editor {
             })
     }
 
-    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let compact = window.viewport_size().height < px(540.);
         let selected = match self.tools.page {
             Some(("manage_words", _)) => "dictionary",
@@ -456,24 +458,7 @@ impl Editor {
             .px(px(13.))
             .py(px(if compact { 10. } else { 16. }))
             .gap(px(if compact { 3. } else { 5. }))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .ml(px(10.))
-                    .mt(px(4.))
-                    .mb(px(if compact { 8. } else { 18. }))
-                    .child(about::logo(34.))
-                    .child(
-                        div()
-                            .font_family("Segoe UI")
-                            .text_size(px(21.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Cetoura"),
-                    ),
-            );
+            .child(self.branding.sidebar_header(window, cx, compact));
         for (id, label, glyph) in ANCHORS
             .into_iter()
             .filter(|(_, title, _)| !title.is_empty())
@@ -508,15 +493,19 @@ impl Editor {
         let name = profile.name.trim();
         let name = if name.is_empty() { "未命名" } else { name };
         div()
-            .flex_none()
-            .h(px(52.))
-            .px(px(24.))
             .flex()
+            .min_w_0()
             .items_center()
             .gap(px(12.))
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(hint("正在编辑的方案").flex_none())
+            .child(
+                hint("正在编辑的方案")
+                    .pl(px(24.))
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .window_control_area(gpui::WindowControlArea::Drag),
+            )
             .child(
                 self.button("current-profile", cx, |s, _| s.go("engine"))
                     .min_w_0()
@@ -532,7 +521,15 @@ impl Editor {
                     .child(div().truncate().child(name.to_owned()))
                     .child(icon("\u{e76c}").text_size(px(10.)).flex_none()),
             )
-            .child(hint(profile.label()).min_w_0().truncate())
+            .child(
+                hint(profile.label())
+                    .min_w_0()
+                    .truncate()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .window_control_area(gpui::WindowControlArea::Drag),
+            )
     }
 
     fn link(
@@ -832,10 +829,16 @@ impl Render for Editor {
             if !q.cancel.is_rendered(window) {
                 window.focus(&q.cancel, cx);
             }
-            return root.child(self.confirmation(q, cx));
+            return root
+                .flex_col()
+                .child(chrome::title_row(window, None))
+                .child(div().flex_1().min_h_0().child(self.confirmation(q, cx)));
         }
         if std::mem::take(&mut self.refocus) || window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
+        }
+        if !matches!(self.tools.page, Some(("about", _))) {
+            self.branding.visible.set(false);
         }
         root.child(self.sidebar(window, cx)).child(
             div()
@@ -844,7 +847,10 @@ impl Render for Editor {
                 .flex()
                 .flex_col()
                 .h_full()
-                .when(self.tools.page.is_none(), |s| s.child(self.profile_bar(cx)))
+                .child(chrome::title_row(
+                    window,
+                    self.tools.page.is_none().then(|| self.profile_bar(cx)),
+                ))
                 .child(self.contents(window, cx))
                 .child(self.footer(cx)),
         )
@@ -857,12 +863,14 @@ fn main() -> std::io::Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_reduce_motion(chrome::reduce_motion());
             Theme::change(ThemeMode::Light, None, cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(894.), px(660.)), cx)),
                 window_min_size: Some(size(px(746.), px(462.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Cetoura 设置".into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -885,6 +893,7 @@ fn main() -> std::io::Result<()> {
                     .detach();
                     let mut editor = Editor {
                         tools: tools::Tools::default(),
+                        branding: chrome::Branding::new(settings.initial_page == "about"),
                         saved: settings.clone(),
                         draft: settings.clone(),
                         settings_scroll: ScrollHandle::new(),

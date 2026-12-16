@@ -16,7 +16,20 @@ pub(super) fn logo(size: f32) -> Img {
 
 impl Editor {
     pub(super) fn about_page(&self, cx: &mut Context<Self>) -> Div {
+        let visible = self.branding.visible.clone();
+        let scroll = self.tool_scroll.clone();
         let identity = div()
+            .on_children_prepainted(move |children, window, _| {
+                let view = scroll.bounds();
+                // First two children are the original icon and product name.
+                // Use their actual clipped extent, including after a resize or Page Down.
+                if let [mark, name, ..] = children.as_slice() {
+                    let in_view = mark.bottom() > view.top() && name.top() < view.bottom();
+                    if visible.replace(in_view) != in_view {
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                }
+            })
             .flex()
             .flex_col()
             .items_center()

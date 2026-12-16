@@ -1,0 +1,152 @@
+//! Keep the native window frame and non-client hit testing. GPUI's Windows
+//! backend handles caption clicks, system commands, snap layouts and resize.
+use super::*;
+use gpui::{App, WindowControlArea as Area};
+use std::{cell::Cell, rc::Rc, time::Instant};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+};
+
+pub(super) fn reduce_motion() -> bool {
+    let mut animations: i32 = 1;
+    // SPI_GETCLIENTAREAANIMATION writes one Win32 BOOL into pvParam.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&raw mut animations).cast(),
+            0,
+        );
+    }
+    animations == 0
+}
+
+pub(super) fn title_row(window: &Window, profile: Option<Div>) -> Div {
+    let maximized = window.is_maximized();
+    let mut row = div()
+        .flex_none()
+        .flex()
+        .w_full()
+        .h(px(36.))
+        .when_some(profile, |s, profile| {
+            s.h(px(52.))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .child(profile)
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(32.))
+                .h_full()
+                .window_control_area(Area::Drag),
+        );
+    for (area, label, glyph) in [
+        (Area::Min, "最小化", "\u{e921}"),
+        if maximized {
+            (Area::Max, "还原", "\u{e923}")
+        } else {
+            (Area::Max, "最大化", "\u{e922}")
+        },
+        (Area::Close, "关闭", "\u{e8bb}"),
+    ] {
+        row = row.child(
+            div()
+                .id(label)
+                .aria_label(label)
+                .flex_none()
+                .w(px(46.))
+                .h(px(36.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .window_control_area(area)
+                .hover(move |s| {
+                    if area == Area::Close {
+                        s.bg(rgb(0xc42b1c)).text_color(rgb(WHITE))
+                    } else {
+                        s.bg(rgb(0xe9edf3))
+                    }
+                })
+                .child(icon(glyph).text_size(px(11.))),
+        );
+    }
+    row
+}
+
+pub(super) struct Branding {
+    pub visible: Rc<Cell<bool>>,
+    from: f32,
+    target: f32,
+    started: Instant,
+}
+
+impl Branding {
+    pub fn new(about: bool) -> Self {
+        let opacity = if about { 0. } else { 1. };
+        Self {
+            visible: Rc::new(Cell::new(about)),
+            from: opacity,
+            target: opacity,
+            started: Instant::now(),
+        }
+    }
+
+    fn sample(&self) -> f32 {
+        let t = (self.started.elapsed().as_secs_f32() / 0.16).min(1.);
+        self.from + (self.target - self.from) * t * t * (3. - 2. * t)
+    }
+
+    pub fn sidebar_header(&mut self, window: &Window, cx: &App, compact: bool) -> Div {
+        let target = if self.visible.get() { 0. } else { 1. };
+        if target != self.target {
+            self.from = self.sample();
+            self.target = target;
+            self.started = Instant::now();
+        }
+        let opacity = if cx.reduce_motion() {
+            target
+        } else {
+            self.sample().clamp(0., 1.)
+        };
+        if (target - opacity).abs() > 0.001 {
+            window.request_animation_frame();
+        }
+        // Both states occupy the exact same box, including during a reversal.
+        div()
+            .relative()
+            .flex_none()
+            .h(px(34.))
+            .ml(px(10.))
+            .mt(px(4.))
+            .mb(px(if compact { 8. } else { 18. }))
+            .window_control_area(Area::Drag)
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .opacity(opacity)
+                    .child(about::logo(34.))
+                    .child(
+                        div()
+                            .font_family("Segoe UI")
+                            .text_size(px(21.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Cetoura"),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .opacity((1. - 1.6 * opacity).max(0.))
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("设置"),
+            )
+    }
+}
