@@ -54,6 +54,8 @@ class RealtimeSession:
         self._on_preview = None if probe else on_preview
         self._cancelled = cancel_event if cancel_event is not None else threading.Event()
         self._done = threading.Event()
+        self._lock = threading.Lock()
+        self._finishing = False
         self._frames = queue.Queue(maxsize=512)  # ~16s at Recorder's 512 samples/callback
         self._socket = None
         self._error = None
@@ -64,8 +66,9 @@ class RealtimeSession:
                          name="bailian-realtime", daemon=True).start()
 
     def feed(self, samples):
-        if not self._probe and not self._stopped():
-            self._enqueue(samples)
+        with self._lock:
+            if not self._probe and not self._finishing and not self._stopped():
+                self._enqueue(samples)
 
     def _enqueue(self, frame):
         try:
@@ -76,8 +79,21 @@ class RealtimeSession:
             self._done.set()
 
     def cancel(self):
-        self._cancelled.set()
+        with self._lock:
+            if self._done.is_set():
+                return
+            self._cancelled.set()
+            self._done.set()
         self._interrupt()
+
+    def _publish(self, *, text="", error=None):
+        # One terminal outcome, even if cancellation, timeout and __exit__ race.
+        with self._lock:
+            if self._stopped():
+                return False
+            self._text, self._error = text, error
+            self._done.set()
+            return True
 
     def _interrupt(self):
         # A blocked sendall cannot poll the event. Interrupt it locally and
@@ -94,15 +110,15 @@ class RealtimeSession:
 
     def finish(self):
         deadline = time.monotonic() + (PROBE_TIMEOUT if self._probe else FINISH_TIMEOUT)
-        if not self._stopped():
-            self._enqueue(None)
+        with self._lock:
+            if not self._stopped() and not self._finishing:
+                self._finishing = True
+                self._enqueue(None)
         while not self._stopped():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                self._error = "实时转写超时，请检查网络"
-                self._done.set()
-                self._interrupt()
-                raise RecognitionError("实时转写超时，请检查网络")
+                self._publish(error="实时转写超时，请检查网络")
+                break
             self._done.wait(min(remaining, 0.05))
         if self._cancelled.is_set():
             self._interrupt()
@@ -110,8 +126,6 @@ class RealtimeSession:
         if self._error:
             self._interrupt()
             raise RecognitionError(self._error)
-        if not self._probe and not has_content(self._text):
-            raise RecognitionError("服务未识别出文字")
         return self._text
 
     def _run(self, p, key):
@@ -129,24 +143,34 @@ class RealtimeSession:
                          open_timeout=5, close_timeout=0.5, compression=None,
                          logger=_wire_log) as ws:
                 self._socket = ws.socket
-                if not self._stopped():
-                    self._stream(ws, p)
+                try:
+                    if not self._stopped():
+                        text = self._stream(ws, p)
+                        if text is not None:
+                            self._publish(text=text)
+                except Exception as exc:
+                    self._publish(error=self._failure(exc))
         except RecognitionError as exc:
-            self._error = str(exc)
+            self._publish(error=str(exc))
         except InvalidStatus as exc:
             status = exc.response.status_code
-            self._error = ("百炼地址发生重定向，已停止请求" if 300 <= status < 400 else
-                           f"实时转写返回 HTTP {status}，请检查密钥、业务空间、地域和权限")
-        except TimeoutError:
-            self._error = "实时转写超时，请检查网络"
-        except (KeyError, ValueError, TypeError, RecursionError):
-            self._error = "实时转写服务返回格式不符合预期"
-        except Exception:
-            # Transport exceptions can contain proxy credentials and server text.
-            self._error = "实时转写连接失败或中断，请检查网络和代理设置"
+            self._publish(error="百炼地址发生重定向，已停止请求" if 300 <= status < 400 else
+                          f"实时转写返回 HTTP {status}，请检查密钥、业务空间、地域和权限")
+        except Exception as exc:
+            self._publish(error=self._failure(exc))
         finally:
             self._socket = None
-            self._done.set()
+
+    @staticmethod
+    def _failure(exc):
+        if isinstance(exc, RecognitionError):
+            return str(exc)
+        if isinstance(exc, TimeoutError):
+            return "实时转写超时，请检查网络"
+        if isinstance(exc, (KeyError, ValueError, TypeError, RecursionError)):
+            return "实时转写服务返回格式不符合预期"
+        # Transport exceptions can contain proxy credentials and server text.
+        return "实时转写连接失败或中断，请检查网络和代理设置"
 
     def _send_packet(self, ws, pending):
         """Send at most 100 ms before checking incoming events. Flush on EOF."""
@@ -196,14 +220,15 @@ class RealtimeSession:
                 raise RecognitionError("百炼实时转写失败，请检查密钥、业务空间、地域和额度")
             if header["task_id"] != task_id:
                 raise ValueError
-            if event == "task-started":
+            if event == "task-started" and not started:
                 started = True
             elif event == "result-generated" and started:
                 sentence = message["payload"]["output"]["sentence"]
                 if sentence.get("heartbeat"):
                     continue
                 index, text = sentence["sentence_id"], sentence["text"]
-                if type(index) is not int or not isinstance(text, str):
+                if (type(index) is not int or index < 0 or not isinstance(text, str)
+                        or type(sentence["sentence_end"]) is not bool):
                     raise ValueError
                 if sentence["sentence_end"] is True:
                     final[index] = text
@@ -217,9 +242,13 @@ class RealtimeSession:
                     except Exception:
                         self._on_preview = None  # keep processing the final transcript
             elif event == "task-finished" and finishing:
-                if any(has_content(t) for t in draft.values()):
+                if (any(has_content(t) for t in draft.values())
+                        or (p["kind"] == "qwen_stream" and final and
+                            (min(final) > 1 or max(final) - min(final) + 1 != len(final)))):
                     raise RecognitionError("实时转写未返回完整定稿")
-                self._text = "".join(final[i] for i in sorted(final)).strip()
-                return
+                text = "".join(final[i] for i in sorted(final)).strip()
+                if not self._probe and not has_content(text):
+                    raise RecognitionError("服务未识别出文字")
+                return text
             else:
                 raise ValueError
