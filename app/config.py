@@ -165,8 +165,27 @@ def load(*, initialize: bool = False) -> dict:
                 local = candidate
         cfg["vad_model"] = str(local)
     if missing and initialize:
+        # 只有全新配置才等待首次提示。旧版没有这个字段，升级时不补写。
+        # 试用包的 defaults.json 属于发行预设，不代表用户已配置过。
+        if not any((directory / name).exists()
+                   for directory in {path.parent, paths.program_dir()}
+                   for name in ("config.json", ".env")):
+            cfg["quick_start_pending"] = True
         _initialize(path, cfg, source_env)
     return cfg
+
+
+def mark_quick_start_shown() -> None:
+    """只消费磁盘上的首次提示标记，保留原配置及其他版本写入的字段。"""
+    from . import privacy
+
+    path = paths.config_path()
+    privacy.ensure_safe(path)
+    stamp = privacy.file_stamp(path)
+    saved = _read(path)
+    if saved.pop("quick_start_pending", None) is True:
+        data = json.dumps(saved, ensure_ascii=False, indent=2).encode("utf-8")
+        privacy.replace_file(path, data, stamp)
 
 
 def reset_defaults(current: dict) -> dict:

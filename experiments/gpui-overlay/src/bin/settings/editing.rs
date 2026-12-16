@@ -90,13 +90,7 @@ impl Editor {
             .child(self.format_options(cx))
             .child(
                 self.edit_action("natural-defaults", "恢复推荐设置", cx, |s| {
-                    let d = &mut s.draft;
-                    d.pauses = true;
-                    d.context = true;
-                    d.repeats = true;
-                    d.normalize_numbers = true;
-                    d.normalize_cjk_spaces = true;
-                    d.trim_period = false;
+                    s.draft.recommend_natural();
                 })
                 .mb(px(14.)),
             )

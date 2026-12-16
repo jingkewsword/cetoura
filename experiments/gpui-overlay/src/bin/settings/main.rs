@@ -8,6 +8,8 @@ mod forms;
 mod pages;
 mod preferences;
 mod protocol;
+mod quick;
+mod setup;
 mod tools;
 
 use gpui::{Entity, ScrollHandle};
@@ -83,6 +85,7 @@ struct Probe {
 
 struct Editor {
     tools: tools::Tools,
+    quick: Option<setup::Quick>,
     branding: chrome::Branding,
     window_icons: chrome::WindowIcons,
     draft: Settings,
@@ -169,6 +172,10 @@ impl Editor {
         }
         self.stop_probe();
         match action {
+            "quick" | "quick_first" => {
+                self.start_quick(action == "quick_first", cx);
+                return;
+            }
             "about" => {
                 self.open_tool("about");
                 return;
@@ -194,7 +201,9 @@ impl Editor {
         let writing = matches!(action, "apply" | "save");
         let service = matches!(action, "check_service" | "test_service");
         if writing && !self.draft.valid_cleanup() {
-            self.go("cleanup");
+            if self.quick.is_none() {
+                self.go("cleanup");
+            }
             self.notice = Some(("请至少选择一项本机清理规则。".into(), true));
             return;
         }
@@ -330,8 +339,18 @@ impl Editor {
                 self.deleting = false;
                 self.saved = settings.clone();
                 self.draft = settings;
+                if self.quick.as_ref().is_some_and(|q| q.first) {
+                    cx.quit();
+                    return;
+                }
+                if self.quick.take().is_some() {
+                    self.go("engine");
+                }
             }
             let mut patch = reply.patch;
+            if action == "download_models" && patch.model_dir.is_some() {
+                self.draft.local_available = true;
+            }
             self.tool_response(action, &mut patch);
             for (key, value) in [
                 ("model_dir", patch.model_dir),
@@ -708,6 +727,7 @@ impl Editor {
         let mut area = div();
         let id = if let Some((id, title)) = self.tools.page {
             let contents = match id {
+                "quick" => self.quick_page(window, cx),
                 "manage_words" => self.word_page(window, cx),
                 "review" => self.review_page(window, cx),
                 "about" => self.about_page(window, cx),
@@ -718,7 +738,9 @@ impl Editor {
                     .flex_none()
                     .pt(px(22.))
                     .pb(px(14.))
-                    .when(id != "about", |s| s.child(heading(title)))
+                    .when(!matches!(id, "about" | "quick"), |s| {
+                        s.child(heading(title))
+                    })
                     .child(contents),
             );
             id
@@ -791,6 +813,7 @@ impl Editor {
             }
             "escape" if self.tools.question.is_some() => self.answer("dismiss"),
             _ if self.tools.question.is_some() => return,
+            "escape" if self.quick.is_some() && self.pending.is_none() => self.cancel_quick(cx),
             "escape" if self.tools.page.is_some() && self.pending.is_none() => self.back(),
             "escape" if self.probe.is_some() => self.stop_probe(),
             "escape" if self.pending.is_none() => cx.quit(),
@@ -838,6 +861,14 @@ impl Render for Editor {
         }
         if std::mem::take(&mut self.refocus) || window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
+        }
+        if self.quick.is_some() {
+            return root
+                .flex_col()
+                .child(chrome::title_row(window, None))
+                .child(self.quick_header(window))
+                .child(self.contents(window, cx))
+                .child(self.quick_footer(cx));
         }
         if !matches!(self.tools.page, Some(("about", _))) {
             self.branding.visible.set(false);
@@ -895,6 +926,7 @@ fn main() -> std::io::Result<()> {
                     .detach();
                     let mut editor = Editor {
                         tools: tools::Tools::default(),
+                        quick: None,
                         window_icons: chrome::WindowIcons::default(),
                         branding: chrome::Branding::new(settings.initial_page == "about"),
                         saved: settings.clone(),

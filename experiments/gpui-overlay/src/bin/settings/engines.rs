@@ -10,7 +10,7 @@ pub(super) const STREAMING_NOTICE: &str =
     "开始录音就会联网，边录边上传音频，可能产生费用。取消录音无法撤回已上传的音频。";
 
 impl Editor {
-    fn select_profile(&mut self, id: &str) {
+    pub(super) fn select_profile(&mut self, id: &str) {
         self.stop_probe();
         self.draft.select(id);
         self.smart_prompt = None;
@@ -30,7 +30,7 @@ impl Editor {
         self.deleting = false;
     }
 
-    fn add_profile(&mut self, copy: bool) {
+    pub(super) fn add_profile(&mut self, copy: bool) {
         let id = format!(
             "new-{}",
             std::time::SystemTime::now()
@@ -171,7 +171,7 @@ impl Editor {
         )
     }
 
-    fn engine_picker(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn engine_picker(&self, online_only: bool, cx: &mut Context<Self>) -> Div {
         let editor = cx.weak_entity();
         let profile = self.draft.active();
         let id = profile.id.clone();
@@ -187,6 +187,9 @@ impl Editor {
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu.min_w(px(300.));
                 for &(value, label) in ASR_ENGINES {
+                    if online_only && value == "local" {
+                        continue;
+                    }
                     let editor = editor.clone();
                     let id = id.clone();
                     menu = menu.item(PopupMenuItem::new(label).checked(value == kind).on_click(
@@ -220,6 +223,50 @@ impl Editor {
             .child(self.focus_row().flex_1().min_w_0().child(button))
     }
 
+    pub(super) fn online_credentials(
+        &mut self,
+        mut form: Div,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let bailian = self.draft.active().bailian();
+        if bailian {
+            form = form
+                .child(if self.draft.active().streaming() {
+                    warning(STREAMING_NOTICE)
+                } else {
+                    warning("结束录音后上传整段音频，可能产生费用。最长 5 分钟，模型自带润色。")
+                })
+                .child(self.choices("region", |s| &mut s.active_mut().region, REGIONS, cx))
+                .child(self.workspace_field("profile_workspace", window, cx));
+        } else {
+            form = form
+                .child(warning(
+                    "结束录音后将整段音频发送到下方地址，远程服务可能收费。",
+                ))
+                .child(self.labeled_field(
+                    "profile_url",
+                    "服务地址",
+                    "https://example.com/v1",
+                    window,
+                    cx,
+                ))
+                .child(self.labeled_field("profile_model", "模型 ID", "转写模型名称", window, cx))
+                .child(hint("HTTP 连接未经加密，仅用于可信本机或内网。"));
+        }
+        let note = if self.draft.active().has_key {
+            "已配置，留空沿用"
+        } else if bailian {
+            "填写所选地域的百炼 API Key"
+        } else {
+            "支持免密的服务可留空"
+        };
+        form.child(self.labeled_field("profile_key", "API Key", note, window, cx))
+            .child(hint(
+                "密钥保存在本机 .env 文件中。更换服务商、地址、地域或业务空间后需重新填写。",
+            ))
+    }
+
     pub(super) fn engine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let kind = self.draft.active().kind.clone();
         let selected = section("听写方案 · 应用或确定后生效")
@@ -250,7 +297,7 @@ impl Editor {
             .py(px(15.))
             .gap(px(12.))
             .child(self.labeled_field("profile_name", "方案名称", "输入方案名称", window, cx))
-            .child(self.engine_picker(cx));
+            .child(self.engine_picker(false, cx));
         if kind == "local" {
             form = form
                 .child(
@@ -271,46 +318,8 @@ impl Editor {
                     "目录留空时使用默认目录。识别语言和本地定稿引擎由所有方案共用。",
                 ));
         } else {
-            let bailian = self.draft.active().bailian();
-            if bailian {
-                form = form
-                    .child(if self.draft.active().streaming() {
-                        warning(STREAMING_NOTICE)
-                    } else {
-                        hint("结束录音后一次性上传整段音频，最长 5 分钟。模型自带润色。")
-                    })
-                    .child(self.choices("region", |s| &mut s.active_mut().region, REGIONS, cx))
-                    .child(self.workspace_field("profile_workspace", window, cx));
-            } else {
-                form = form
-                    .child(self.labeled_field(
-                        "profile_url",
-                        "服务地址",
-                        "https://example.com/v1",
-                        window,
-                        cx,
-                    ))
-                    .child(self.labeled_field(
-                        "profile_model",
-                        "模型 ID",
-                        "转写模型名称",
-                        window,
-                        cx,
-                    ))
-                    .child(hint("HTTP 连接未经加密，仅用于可信本机或内网。"));
-            }
-            let note = if self.draft.active().has_key {
-                "已配置，留空沿用"
-            } else if bailian {
-                "填写所选地域的百炼 API Key"
-            } else {
-                "支持免密的服务可留空"
-            };
-            form = form
-                .child(self.labeled_field("profile_key", "API Key", note, window, cx))
-                .child(hint(
-                    "密钥保存在本机 .env 文件中。更换服务商、地址、地域或业务空间后需重新填写。",
-                ))
+            form = self
+                .online_credentials(form, window, cx)
                 .child(divider())
                 .child(
                     div()

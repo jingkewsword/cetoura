@@ -43,6 +43,8 @@ pub struct Profile {
     pub name: String,
     pub kind: String,
     pub folder: String,
+    #[serde(default, skip_serializing)]
+    pub folder_available: bool,
     pub region: String,
     pub workspace: String,
     pub url: String,
@@ -149,6 +151,8 @@ pub struct Settings {
     pub llm_timeout: i32,
     pub llm_has_key: bool,
     pub model_dir: String,
+    #[serde(default, skip_serializing)]
+    pub local_available: bool,
     pub language: String,
     pub qwen_hotwords: String,
     pub admin_status: String,
@@ -183,6 +187,16 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub fn recommend_natural(&mut self) {
+        self.cleanup = "local".into();
+        self.pauses = true;
+        self.context = true;
+        self.repeats = true;
+        self.normalize_numbers = true;
+        self.normalize_cjk_spaces = true;
+        self.trim_period = false;
+    }
+
     pub fn use_smart(&mut self, smart: Smart) {
         self.smart = smart;
         if self.smart.task == "points" {

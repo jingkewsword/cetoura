@@ -285,7 +285,7 @@ def prepare(cfg, values, *, validate=True):
         if active.get("key_ref") and active["key_ref"] not in keys and not api.credential(active):
             raise ValueError("请重新填写听写 API Key。")
         if smart and not result["llm_provider"]:
-            raise ValueError("请在「整理服务」明确选择本机模型或在线服务。")
+            raise ValueError("请在「文字整理 → 配置服务」明确选择本机模型或在线服务。")
         if check:
             editor = llm.PostEditor(dict(result, llm_enabled=True, llm_task="format"))
             if not editor.model or (editor.key_ref not in pending and not editor.available()):

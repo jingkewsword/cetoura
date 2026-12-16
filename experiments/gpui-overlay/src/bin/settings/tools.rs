@@ -43,7 +43,7 @@ fn send(action: &str, values: Value) -> std::io::Result<()> {
 
 impl Editor {
     pub(super) fn navigate(&mut self, page: &str, cx: &mut Context<Self>) {
-        if self.pending.is_some() || self.tools.question.is_some() {
+        if self.pending.is_some() || self.tools.question.is_some() || self.quick.is_some() {
             return;
         }
         match page {
@@ -59,6 +59,7 @@ impl Editor {
                     self.open_tool("review");
                 }
             }
+            "quick_first" => self.request("quick_first", cx),
             "about" => self.request("about", cx),
             _ => self.go(page),
         }
@@ -76,6 +77,7 @@ impl Editor {
 
     pub(super) fn open_tool(&mut self, action: &'static str) {
         let title = match action {
+            "quick" => "快速设置",
             "manage_words" => "个人词库",
             "review" => "整理上一段",
             "license" => "MIT 许可证",

@@ -50,8 +50,8 @@ impl Editor {
             .flex()
             .flex_col()
             .items_center()
-            .pt(px(18.))
-            .pb(px(30.))
+            .pt(px(6.))
+            .pb(px(19.))
             .gap(px(9.))
             .child(logo(80., window))
             .child(
@@ -88,6 +88,12 @@ impl Editor {
                     .child(icon("\u{e8a7}").text_size(px(13.))),
             );
         let notices = panel()
+            .child(row(
+                "快速设置",
+                "选择听写服务和文字整理方式。",
+                self.command("quick", "重新打开快速设置", cx),
+            ))
+            .child(divider())
             .child(row(
                 "开源许可",
                 "鲸尾以 MIT 许可证发布。",

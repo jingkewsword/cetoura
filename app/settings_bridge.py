@@ -30,7 +30,14 @@ def snapshot(cfg, status, devices=None, archive_status=""):
     devices = devices or [("系统默认", None)]
     index = next((i for i, (_, device) in enumerate(devices) if device == cfg.get("device")), 0)
     portable = paths.dict_path("portable")
-    return dict(version=__version__, hotkey=cfg["hotkey"], mode=cfg["mode"], backend=gpu.selection(cfg),
+    profiles = settings_profiles.snapshot(cfg)
+    base = dict(cfg, asr_active="local", asr_profiles=[], model_dir=cfg.get("model_dir") or str(paths.models_dir()))
+    for row in profiles["asr_profiles"]:
+        folder = row.get("folder")
+        row["folder_available"] = bool(row["kind"] == "local" and folder
+                                       and online_asr.local_files(dict(base, model_dir=folder)))
+    return dict(local_available=online_asr.local_files(base), version=__version__, hotkey=cfg["hotkey"],
+                mode=cfg["mode"], backend=gpu.selection(cfg),
                 profile=online_asr.active(cfg)["name"], remote=online_asr.remote(cfg), status=str(status),
                 llm_task=preset_key(cfg.get("llm_task")), dict_location=cfg["dict_location"],
                 admin_status=winutil.describe(), device=index, devices=[name for name, _ in devices],
@@ -41,7 +48,7 @@ def snapshot(cfg, status, devices=None, archive_status=""):
                 model_dir=cfg.get("model_dir") or str(paths.models_dir()), language=cfg["language"],
                 stream_available=asr.streaming_ready(online_asr.local_config(cfg).get("model_dir")),
                 qwen_hotwords=cfg.get("qwen_hotwords") or "",
-                initial_page="", **settings_profiles.snapshot(cfg),
+                initial_page="", **profiles,
                 **{k: bool(cfg.get(k)) for k in FLAGS if k not in cleanup.FORMAT_KEYS},
                 **{k: cfg[k] for k in LIMITS})
 

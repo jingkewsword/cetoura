@@ -103,7 +103,7 @@ class Controller:
         self.demo = demo
         self.timers = sched.scheduler()
         self.stopping = False
-        self.cfg = cfg_mod.load(initialize=True)
+        self.cfg = cfg_mod.load(initialize=not demo)
         self.timings = timing.TimingLog()
         self.timings.enable(self.cfg.get("log_timing"))
         self.needs_setup = not demo and not online_asr.remote(self.cfg) and not online_asr.local_files(self.cfg)
@@ -750,6 +750,12 @@ class Controller:
     def open_settings(self, page="") -> None:
         if not self.native_settings.open(page):
             self.settings_unavailable()
+        elif page == "quick_first" and self.cfg.pop("quick_start_pending", None) is True:
+            # 窗口已接收首次设置请求。关闭和跳过都不需要提交草稿。
+            try:
+                cfg_mod.mark_quick_start_shown()
+            except (OSError, ValueError) as exc:
+                log.warning("无法记录首次提示，下次启动可能再次显示：%s", type(exc).__name__)
 
     def settings_unavailable(self) -> None:
         ctypes.windll.user32.MessageBoxW(
@@ -939,9 +945,11 @@ class Controller:
         self.tray = tray_mod.build(self)
         tray_mod.start(self.tray)
         self.register_hotkeys()
-        if self.needs_setup:
+        if not self.demo and self.cfg.get("quick_start_pending") is True:
+            self.after(60, self.open_settings, "quick_first")
+        elif self.needs_setup:
             self.after(60, self.open_settings, "engine")
-        else:
+        if not self.needs_setup:
             threading.Thread(target=self._safe_load, daemon=True).start()
         self.after(40, self.poll)
         log.info("启动完成，设置目录 %s，录音归档 %s", paths.settings_dir(), self.archive.base_dir)

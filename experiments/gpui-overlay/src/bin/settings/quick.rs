@@ -1,0 +1,498 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalModel {
+    Ready,
+    Missing,
+    Changed,
+}
+
+fn local_model(draft: &Settings, saved: &Settings) -> LocalModel {
+    let p = draft.active();
+    let (changed, available) = if p.folder.is_empty() {
+        (draft.model_dir != saved.model_dir, draft.local_available)
+    } else {
+        let unchanged = saved
+            .asr_profiles
+            .iter()
+            .any(|s| s.id == p.id && s.folder == p.folder);
+        (!unchanged, p.folder_available)
+    };
+    if changed {
+        LocalModel::Changed
+    } else if available {
+        LocalModel::Ready
+    } else {
+        LocalModel::Missing
+    }
+}
+
+fn check_recognition(draft: &Settings, saved: &Settings) -> Result<(), String> {
+    let p = draft.active();
+    if p.kind == "local" {
+        return if local_model(draft, saved) == LocalModel::Missing {
+            Err("请选择已有模型目录，或先下载模型。也可以改用在线识别。".into())
+        } else {
+            Ok(())
+        };
+    }
+    if p.name.trim().is_empty()
+        || draft
+            .asr_profiles
+            .iter()
+            .any(|other| other.id != p.id && other.name.trim() == p.name.trim())
+    {
+        return Err("请填写未被使用的方案名称。".into());
+    }
+    if !p.key.trim().bytes().all(|c| c.is_ascii_graphic()) {
+        return Err("请检查 API Key 中是否包含空格、换行或非英文字符。".into());
+    }
+    if p.bailian() {
+        let workspace = p.workspace.trim();
+        if (p.region != "北京" && workspace.is_empty())
+            || workspace.len() > 63
+            || workspace.starts_with('-')
+            || workspace.ends_with('-')
+            || !workspace
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err("请检查百炼业务空间 ID。新加坡需要填写业务空间 ID。".into());
+        }
+        if !p.has_key && p.key.trim().is_empty() {
+            return Err("请填写所选地域和业务空间的听写 API Key。".into());
+        }
+    } else if p.kind != "openai" || p.url.trim().is_empty() || p.model.trim().is_empty() {
+        return Err("请填写兼容转写服务地址和模型 ID。".into());
+    }
+    Ok(())
+}
+
+fn original_mode<'a>(before: &'a Settings, id: &str) -> Option<&'a str> {
+    if before.asr_active == id {
+        Some(&before.cleanup)
+    } else {
+        before
+            .asr_profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.cleanup.as_str())
+    }
+}
+
+impl Editor {
+    pub(super) fn quick_next(&self) -> Result<(), String> {
+        check_recognition(&self.draft, &self.saved)
+    }
+
+    // Only the selected profile is being configured. A discarded online choice
+    // must not survive as an extra row or leave a typed key in the apply request.
+    fn quick_select(&mut self, id: Option<&str>) {
+        let Some(quick) = self.quick.as_ref() else {
+            return;
+        };
+        if id == Some(self.draft.asr_active.as_str()) {
+            return;
+        }
+        let first = quick.first;
+        let mut original = quick.before.clone();
+        if self.draft.model_dir == original.model_dir {
+            original.local_available = self.draft.local_available;
+        } else {
+            self.inputs.remove("model_dir");
+        }
+        self.draft = original;
+        if let Some(id) = id {
+            self.select_profile(id);
+        } else {
+            self.add_profile(false);
+            self.draft.change_engine("qwen");
+            // Existing manual tray tasks still need the user's chosen service.
+            // Natural dictation itself never enables automatic model use.
+            let before = &self.quick.as_ref().unwrap().before;
+            if before.llm_enabled {
+                self.draft.select_provider(&before.provider);
+                self.draft.llm_model.clone_from(&before.llm_model);
+                self.draft
+                    .llm_local_model
+                    .clone_from(&before.llm_local_model);
+                self.draft.llm_qwen_model.clone_from(&before.llm_qwen_model);
+            }
+        }
+        if first || id.is_none() {
+            self.draft.recommend_natural();
+        }
+    }
+
+    fn quick_option(
+        &self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        selected: bool,
+        cx: &mut Context<Self>,
+        choose: impl Fn(&mut Self) + 'static,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        self.button(id, cx, move |s, _| {
+            if !selected {
+                choose(s);
+                s.notice = None;
+            }
+        })
+        .aria_label(if selected {
+            format!("{label}，已选中")
+        } else {
+            label.to_string()
+        })
+        .h(px(38.))
+        .px(px(14.))
+        .gap(px(7.))
+        .max_w_full()
+        .border_color(rgb(LINE))
+        .bg(rgb(WHITE))
+        .when(selected, |s| {
+            s.bg(rgb(TINT))
+                .text_color(rgb(ACCENT))
+                .border_color(rgb(0x95b6f6))
+                .child(icon("\u{e73e}").text_size(px(12.)))
+        })
+        .when(!selected, |s| s.hover(|s| s.bg(rgb(0xf0f5ff))))
+        .child(div().min_w_0().max_w(px(240.)).truncate().child(label))
+    }
+
+    fn quick_recognition(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let d = &self.draft;
+        let online = d.active().kind != "local";
+        let before = &self.quick.as_ref().unwrap().before;
+        let existing = before
+            .asr_profiles
+            .iter()
+            .filter(|p| (p.kind != "local") == online);
+        let new_online = online && !existing.clone().any(|p| p.id == d.asr_active);
+        let mut page = section("选择识别方式").child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(10.))
+                .child(
+                    self.quick_option("quick-local", "本地识别", !online, cx, |s| {
+                        s.quick_select(Some("local"));
+                    }),
+                )
+                .child(
+                    self.quick_option("quick-online", "在线识别", online, cx, |s| {
+                        let profile = s
+                            .draft
+                            .asr_profiles
+                            .iter()
+                            .find(|p| p.kind != "local")
+                            .map(|p| p.id.clone());
+                        s.quick_select(profile.as_deref());
+                    }),
+                ),
+        );
+        if existing.clone().count() > if online { 0 } else { 1 } {
+            let mut profiles = div().flex().flex_wrap().gap(px(8.));
+            for p in existing {
+                let id = p.id.clone();
+                profiles = profiles.child(self.quick_option(
+                    format!("quick-profile-{id}"),
+                    p.name.clone(),
+                    id == d.asr_active,
+                    cx,
+                    move |s| s.quick_select(Some(&id)),
+                ));
+            }
+            if online {
+                profiles = profiles.child(self.quick_option(
+                    "quick-create",
+                    "新建在线方案",
+                    new_online,
+                    cx,
+                    |s| s.quick_select(None),
+                ));
+            }
+            page = page.child(profiles);
+        }
+        if !online {
+            return page.child(self.quick_local(cx));
+        }
+        let mut form = panel().py(px(15.)).gap(px(12.));
+        if new_online {
+            form = form
+                .child(self.labeled_field("profile_name", "方案名称", "填写方案名称", window, cx))
+                .child(self.engine_picker(true, cx));
+        } else {
+            form = form.child(d.active().label());
+        }
+        if self.draft.active().online_hotwords_enabled && self.draft.active().kind == "qwen_stream"
+        {
+            form = form.child(hint("此方案已启用在线热词，听写时随音频发送。"));
+        }
+        page.child(self.online_credentials(form, window, cx))
+            .child(hint(
+                "设置时不发送音频。切到其他方案会丢弃此处尚未保存的更改。",
+            ))
+    }
+
+    fn quick_local(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.draft.active();
+        let custom = !p.folder.is_empty();
+        let folder = if custom {
+            &p.folder
+        } else {
+            &self.draft.model_dir
+        };
+        let action = if custom {
+            "browse_profile"
+        } else {
+            "browse_model"
+        };
+        let status = local_model(&self.draft, &self.saved);
+        let label = match status {
+            LocalModel::Ready => "已找到本地识别模型",
+            LocalModel::Changed => "已更换目录，完成时检查模型文件",
+            LocalModel::Missing => "此目录缺少模型或词表",
+        };
+        panel()
+            .py(px(16.))
+            .gap(px(10.))
+            .child("音频在本机识别，无需 API Key。")
+            .child(divider())
+            .child(path_row(
+                label,
+                folder,
+                self.command(action, "选择目录…", cx),
+            ))
+            .when(custom, |el| {
+                el.child(self.quick_option(
+                    "quick-default",
+                    "改用默认模型目录",
+                    false,
+                    cx,
+                    |s| {
+                        s.draft.active_mut().folder.clear();
+                        s.inputs.remove("profile_folder");
+                    },
+                ))
+            })
+            .when(!custom && status != LocalModel::Ready, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(10.))
+                        .child(self.command("download_models", "下载或补齐模型…", cx))
+                        .child(hint("约 240 MB，确认后联网下载。")),
+                )
+            })
+            .when(!custom, |el| {
+                el.child(hint("使用默认目录的方案共用这里的模型。"))
+            })
+    }
+
+    fn quick_cleanup(&self, cx: &mut Context<Self>) -> Div {
+        let d = &self.draft;
+        let p = d.active();
+        let quick = self.quick.as_ref().unwrap();
+        let original = if quick.first {
+            None
+        } else {
+            original_mode(&quick.before, &p.id)
+        };
+        let mut choices = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(9.))
+            .child(self.quick_option(
+                "quick-natural",
+                "自然听写 · 推荐",
+                d.cleanup == "local",
+                cx,
+                |s| {
+                    if !s.draft.pauses && !s.draft.repeats {
+                        s.draft.recommend_natural();
+                    } else {
+                        s.draft.cleanup = "local".into();
+                    }
+                },
+            ))
+            .child(self.quick_option(
+                "quick-raw",
+                "原文 · 不整理",
+                d.cleanup == "raw",
+                cx,
+                |s| {
+                    s.draft.cleanup = "raw".into();
+                },
+            ));
+        if let Some(mode @ ("preview" | "api" | "off")) = original {
+            let label = if mode == "off" {
+                "保留兼容模式"
+            } else {
+                "保留智能整理"
+            };
+            let mode = mode.to_owned();
+            choices = choices.child(self.quick_option(
+                "quick-retain",
+                label,
+                d.cleanup == mode,
+                cx,
+                move |s| {
+                    s.draft.cleanup.clone_from(&mode);
+                },
+            ));
+        }
+        let (title, detail) = match d.cleanup.as_str() {
+            "raw" => ("原文", "直接输入识别结果，跳过词库、数字转换和文字整理。"),
+            "local" if !d.pauses => ("自然听写", "在本机清理口吃和明显重复，保留有意强调。"),
+            "local" => (
+                "自然听写",
+                "在本机清理句中停顿。例如「我觉得，嗯，应该」会变成「我觉得应该」。",
+            ),
+            "api" => (
+                "智能整理 · 自动",
+                "每次听写后，文字都会交给当前方案的模型整理。",
+            ),
+            "preview" => (
+                "智能整理 · 手动",
+                "先输入原文，在托盘选择「整理上一段」后可生成预览。",
+            ),
+            _ => ("兼容模式", "保留现有的词库和格式设置。"),
+        };
+        let mut summary = panel()
+            .py(px(16.))
+            .gap(px(10.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(hint(detail));
+        if d.cleanup == "local" {
+            let enabled = [
+                (d.pauses && d.context, "结合上下文修复断句"),
+                (d.pauses && d.repeats, "清理明显重复"),
+                (d.normalize_numbers, "转换数字、单位和编号"),
+                (d.normalize_cjk_spaces, "去掉中文多余空格"),
+                (d.trim_period, "去掉末尾句号"),
+            ]
+            .into_iter()
+            .filter_map(|(on, label)| on.then_some(label))
+            .collect::<Vec<_>>();
+            if !enabled.is_empty() {
+                summary = summary.child(hint(format!("同时{}。", enabled.join("、"))));
+            }
+        }
+        if d.smart_mode() && d.provider != "local" {
+            summary = summary.child(warning(format!(
+                "使用在线整理服务 {}，会发送文字，可能产生费用。",
+                d.provider
+            )));
+        } else if !d.smart_mode() {
+            summary = summary.child(hint("不调用文字模型。识别引擎本身仍可能调整文字。"));
+        }
+        section("选择上屏前的文字处理方式")
+            .child(choices)
+            .child(summary)
+            .child(hint(format!("{} · {} · {title}", p.name, p.label())))
+            .when(p.kind != "local", |el| {
+                el.child(warning(if p.streaming() {
+                    engines::STREAMING_NOTICE
+                } else {
+                    "录音结束后将音频发送到识别服务，可能产生费用。"
+                }))
+            })
+            .child(hint(
+                "以后可在「听写方案」切换识别方式，在「文字整理」调整规则或配置智能整理。",
+            ))
+    }
+
+    pub(super) fn quick_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.quick.as_ref().unwrap().step == 1 {
+            self.quick_recognition(window, cx)
+        } else {
+            self.quick_cleanup(cx)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Settings {
+        Settings {
+            asr_active: "local".into(),
+            cleanup: "off".into(),
+            model_dir: "default".into(),
+            asr_profiles: vec![
+                Profile {
+                    id: "local".into(),
+                    name: "本地默认".into(),
+                    kind: "local".into(),
+                    ..Default::default()
+                },
+                Profile {
+                    id: "cloud".into(),
+                    name: "云端".into(),
+                    kind: "qwen".into(),
+                    region: "北京".into(),
+                    cleanup: "preview".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn local_status_only_applies_to_the_checked_folder() {
+        let saved = sample();
+        let mut draft = saved.clone();
+        assert!(check_recognition(&draft, &saved).is_err());
+        draft.model_dir = "selected".into();
+        assert!(check_recognition(&draft, &saved).is_ok());
+        assert!(matches!(local_model(&draft, &saved), LocalModel::Changed));
+        draft.model_dir.clone_from(&saved.model_dir);
+        draft.local_available = true;
+        assert!(check_recognition(&draft, &saved).is_ok());
+        let wire = serde_json::to_value(&draft).unwrap();
+        assert!(wire.get("local_available").is_none());
+        assert!(wire["asr_profiles"][0].get("folder_available").is_none());
+    }
+
+    #[test]
+    fn online_requires_valid_local_fields_and_keeps_secrets_out_of_errors() {
+        let saved = sample();
+        let mut draft = saved.clone();
+        draft.select("cloud");
+        assert!(check_recognition(&draft, &saved).is_err());
+        draft.active_mut().key = "secret key".into();
+        assert!(
+            !check_recognition(&draft, &saved)
+                .unwrap_err()
+                .contains("secret")
+        );
+        draft.active_mut().key.clear();
+        draft.active_mut().has_key = true;
+        assert!(check_recognition(&draft, &saved).is_ok());
+        draft.active_mut().region = "新加坡".into();
+        assert!(check_recognition(&draft, &saved).is_err());
+        draft.change_engine("openai");
+        assert!(check_recognition(&draft, &saved).is_err());
+        draft.active_mut().url = "http://127.0.0.1:8000/v1".into();
+        draft.active_mut().model = "demo".into();
+        assert!(check_recognition(&draft, &saved).is_ok());
+    }
+
+    #[test]
+    fn recommendation_is_local_and_preserves_previous_modes() {
+        let before = sample();
+        let mut draft = before.clone();
+        draft.recommend_natural();
+        assert!(draft.pauses && draft.context && draft.repeats && draft.valid_cleanup());
+        assert_eq!(draft.cleanup, "local");
+        assert!(!draft.llm_enabled && !draft.smart_mode());
+        assert_eq!(original_mode(&before, "local"), Some("off"));
+        assert_eq!(original_mode(&before, "cloud"), Some("preview"));
+        assert_eq!(original_mode(&before, "new"), None);
+    }
+}
