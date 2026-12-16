@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import time
 from urllib.parse import urlsplit
 
@@ -108,7 +107,7 @@ def prepare_test(cfg, action, values, cancelled):
             f"{target.scheme}://{target.netloc} · {editor.model}"), probe_service
 
 
-def run_action(controller, action, values, background, progress, answer=None):
+def run_action(controller, action, values, background, progress, answer=None, cancelled=None):
     """同步操作返回消息与局部更新。耗时操作交给工作线程，完成后回到事件队列。"""
     if action in ("record_hotkey", "selftest"):
         if controller.capturing_key or controller.state != "idle":
@@ -133,9 +132,14 @@ def run_action(controller, action, values, background, progress, answer=None):
         controller.post("elevate")
         return "正在请求重启。", {}
     if action == "download_models":
-        directory = Path(values.get("model_dir", "").strip() or paths.models_dir())
+        directory = paths.downloaded_models()
         if not answer:
-            raise Question(f"下载约 240 MB 到\n{directory}\n大小不符的同名文件会被替换。", "下载模型")
+            raise Question(f"将校验已有套件，或下载约 240 MB 到\n{directory}\n"
+                           "不会修改现有文件。校验成功后可另行选用。", "继续")
+        profile = online_asr.active(values)
+        custom = profile["kind"] == "local" and profile["id"] != "local"
+        label = f"方案「{profile['name']}」" if custom else "默认模型（含在线回退）"
+        cfg = controller.cfg
 
         def fetch():
             last = None
@@ -147,8 +151,12 @@ def run_action(controller, action, values, background, progress, answer=None):
                     last = name, step
                     progress(f"{name}  {step * 5}%")
 
-            download.ensure_models(directory, directory, update)
-            return "模型已就绪，点击应用加载。", {"model_dir": str(directory)}
+            path = download.ensure_models(cfg, values, update, cancelled)
+            message = (f"基础套件已校验：{path}\n是否将此目录填入{label}的草稿？"
+                       "点击应用后生效。套件不含 X-ASR 和千问。")
+            if paths.development_models():
+                message += "当前开发进程仍优先使用 CETOURA_MODEL_ROOT。"
+            return message, {"profile_folder" if custom else "model_dir": str(path)}
 
         return background(fetch)
     if action == "check_service":

@@ -32,7 +32,7 @@
 pwsh -NoProfile -File build.ps1 -Trial -Name cetoura-cuda-trial -ModelRoot .\models -CudaPython .\.tmp-run\torch-env\Scripts\python.exe
 ```
 
-用 -CudaModelRoot 可以指定另一个包含 qwen-fp16 和 qwen-17-fp16 的目录。如程序的 PyInstaller 装在另一个环境，可用 `-BuildPython` 显式指定该解释器。省略 `-CudaPython` 就不会生成 GPU 运行库。试用组件包含独立的 Python、精简运行依赖和两套校验过的权重，仅供本机测试。只复制新生成的完整程序目录，别把已使用过的目录作为发布包。
+CUDA 权重默认与 `-ModelRoot` 共用输入。用 `-CudaModelRoot` 可以指定另一个包含 qwen-fp16 和 qwen-17-fp16 的目录。如程序的 PyInstaller 装在另一个环境，可用 `-BuildPython` 显式指定该解释器。省略 `-CudaPython` 就不会生成 GPU 运行库。试用组件包含独立的 Python、精简运行依赖和两套校验过的权重，仅供本机测试。只复制新生成的完整程序目录，别把已使用过的目录作为发布包。
 
 上面的完整打包命令仅供显式要求自带权重的离线测试。普通包使用 `-NoModels`，不提供 `-CudaPython` 时省去 GPU 运行库。指定 `-CudaPython` 并省略 `-ModelRoot` 时只打包 CUDA 运行环境及脚本。
 
@@ -45,8 +45,8 @@ pwsh -NoProfile -File build.ps1 -Trial -NoModels -LocalCudaRuntime $runtime -Nam
 开发时也可以只构建组件。目标目录必须不存在。先在仓库根目录运行以下命令，放入 `cuda/` 后源码版也能选择 GPU 定稿。脚本不会下载模型或修改注册表。
 
 ```powershell
-.\.tmp-run\torch-env\Scripts\python.exe -I -B tools/stage_cuda.py cuda
+.\.tmp-run\torch-env\Scripts\python.exe -I -B tools/stage_cuda.py cuda --no-models
 .\.venv\Scripts\python.exe -m tests.replay_cuda models cuda sample.wav
 ```
 
-回放使用 12 秒以内的清晰单声道 PCM16 WAV。测试打开独立设置窗口，模拟话筒输入和粘贴，验证预热、两种 GPU 选择、故障回退和回收。只终止测试自己创建的子进程。测试不访问真实麦克风、剪贴板或在线整理。真实编辑器的粘贴、不同驱动和长时间运行仍需单独验证。
+上例只准备运行库与脚本。需要自带权重时将 `--no-models` 换成 `--models <模型根>`。回放使用 12 秒以内的清晰单声道 PCM16 WAV。测试打开独立设置窗口，模拟话筒输入和粘贴，验证预热、两种 GPU 选择、故障回退和回收。只终止测试自己创建的子进程。测试不访问真实麦克风、剪贴板或在线整理。真实编辑器的粘贴、不同驱动和长时间运行仍需单独验证。

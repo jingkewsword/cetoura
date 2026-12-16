@@ -21,6 +21,13 @@ MODEL_ASSETS: dict[str, tuple[int, list[str]]] = {
     "silero_vad.onnx": (1_807_522, [HF_VAD, MIRROR_VAD]),
 }
 
+# 基础套件的内容指纹。镜像与主源使用相同的校验值。
+MODEL_SHA256 = {
+    "model.int8.onnx": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+    "tokens.txt": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+    "silero_vad.onnx": "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28",
+}
+
 DEFAULTS: dict = {
     "hotkey": "right ctrl",
     "mode": "hybrid",
@@ -85,10 +92,27 @@ def _read(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _download_paths(cfg, source, target):
+    """只转换本程序管理的套件，便携目录整体搬迁后仍能使用。"""
+    cfg = dict(cfg)
+    if Path(cfg.get("model_dir") or "") == source:
+        cfg["model_dir"] = str(target)
+    if Path(cfg.get("vad_model") or "") == source / "silero_vad.onnx":
+        cfg["vad_model"] = str(target / "silero_vad.onnx")
+    if "asr_profiles" in cfg:
+        cfg["asr_profiles"] = [
+            dict(p, folder=str(target)) if p.get("kind") == "local" and
+            Path(p.get("folder") or "") == source else p for p in cfg["asr_profiles"]
+        ]
+    return cfg
+
+
 def _serialize(cfg: dict) -> str:
     if paths.packaged():
         # 空值表示启动时自动定位。保留用户另选的目录，不把旧包路径带到下一版。
         cfg = dict(cfg)
+        if paths.settings_dir() == paths.program_dir():
+            cfg = _download_paths(cfg, paths.downloaded_models(), paths.DOWNLOAD_FOLDER)
         if cfg.get("model_dir") and Path(cfg["model_dir"]) == paths.program_dir() / "models":
             cfg["model_dir"] = ""
         if cfg.get("vad_model") and Path(cfg["vad_model"]) == paths.program_dir() / "models/silero_vad.onnx":
@@ -140,6 +164,8 @@ def load(*, initialize: bool = False) -> dict:
     elif paths.packaged():
         initial, source_env = _first_run(path)
     cfg.update(initial)
+    if paths.packaged() and path.parent == paths.program_dir():
+        cfg = _download_paths(cfg, paths.DOWNLOAD_FOLDER, paths.downloaded_models())
     # 旧日志开关只允许在运行日志写入结果，未授权归档原始识别和元数据。
     legacy = cfg.pop("debug_capture", False) is True
     cfg.pop("log_transcript", None)
@@ -155,7 +181,9 @@ def load(*, initialize: bool = False) -> dict:
     if paths.base_dir() != paths.dict_path("portable").parent:
         # 程序目录只读时无法使用便携词库。
         cfg["dict_location"] = "user"
-    if not cfg.get("model_dir") or (not paths.packaged() and not Path(cfg["model_dir"]).exists()):
+    model_dir = Path(cfg["model_dir"]) if cfg.get("model_dir") else None
+    if not model_dir or (not paths.packaged() and model_dir != paths.downloaded_models()
+                         and not model_dir.exists()):
         cfg["model_dir"] = default_model_dir()
     if not cfg.get("vad_model") or not Path(cfg["vad_model"]).is_file():
         local = Path(cfg["model_dir"]) / "silero_vad.onnx"

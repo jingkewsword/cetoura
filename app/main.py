@@ -656,7 +656,7 @@ class Controller:
             lines.append(f"权限：{winutil.describe()}")
             lines.append(f"热键：{self.cfg.get('hotkey')} ({self.cfg.get('mode')})"
                          f" → {getattr(self, 'hotkey_status', '?')}")
-            lines.append(f"模型：{self.cfg.get('model_dir')}")
+            lines.append(f"模型：{self.engine.cfg.get('model_dir')}")
             lines.append(f"定稿：{self.engine.final_status}")
             lines.append(f"浮窗：{type(self.overlay).__name__} 可见={getattr(self.overlay, 'is_visible', lambda: '?')()}")
             try:
@@ -775,15 +775,15 @@ class Controller:
         else:
             target = paths.prepare_dict(new_cfg["dict_location"])
             lexicon = postprocess.load_lexicon(target)
-        reload_model = any(self.cfg.get(k) != new_cfg.get(k) for k in
-                           ("model_dir", "language", "num_threads", "vad_model", "engine",
+        effective = online_asr.local_config(new_cfg)
+        previous = online_asr.local_config(self.cfg)
+        reload_model = any(previous.get(k) != effective.get(k) for k in
+                           ("model_dir", "model_file", "tokens_file", "language", "num_threads", "vad_model", "engine",
                             "qwen_final", "qwen_hotwords", "stream_preview", "partial_enabled"))
         switch_backend = self.cfg.get("final_backend") != new_cfg.get("final_backend")
         # Changing only text cleanup must not unload the resident speech model.
         reload_model |= (online_asr.remote(self.cfg) != online_asr.remote(new_cfg) or
-                         online_asr.streaming(self.cfg) != online_asr.streaming(new_cfg) or
-                         online_asr.local_config(self.cfg).get("model_dir") !=
-                         online_asr.local_config(new_cfg).get("model_dir"))
+                         online_asr.streaming(self.cfg) != online_asr.streaming(new_cfg))
         if reset_scope is not None:
             cfg_mod.save_reset(new_cfg, reset_scope)
         else:
@@ -797,7 +797,7 @@ class Controller:
         self.cfg = new_cfg
         self.timings.enable(new_cfg.get("log_timing"))
         self._sample = timing.OFF
-        self.engine.cfg = online_asr.local_config(new_cfg)
+        self.engine.cfg = effective
         self.recorder.cfg = self.cfg
         self.overlay.cfg = self.cfg
         self.archive.cfg = self.cfg
@@ -986,7 +986,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.check:
-        cfg = cfg_mod.load()
+        cfg = online_asr.local_config(cfg_mod.load())
         print(f"日志与诊断目录 : {paths.base_dir()}")
         print(f"配置文件 : {paths.config_path()}")
         print(f"个人词库 : {paths.dict_path(cfg['dict_location'])}")
@@ -995,12 +995,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"模型目录 : {cfg['model_dir']}")
         model = Path(cfg["model_dir"]) / cfg.get("model_file", "model.int8.onnx")
         print(f"模型文件 : {model} -> {'OK' if model.exists() else '缺失'}")
+        print(f"基础模型与词表 : {'OK' if online_asr.local_files(cfg) else '缺失'}")
         print(f"VAD      : {cfg.get('vad_model')} -> {'OK' if Path(cfg['vad_model']).exists() else '缺失'}")
         print(f"热键     : {cfg['hotkey']} ({cfg['mode']})")
         return 0
 
     if args.wav:
-        cfg = cfg_mod.load()
+        cfg = online_asr.local_config(cfg_mod.load())
         engine = AsrEngine(cfg)
         engine.load()
         try:

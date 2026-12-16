@@ -283,7 +283,7 @@ impl Editor {
                         .items_center()
                         .flex_wrap()
                         .gap(px(10.))
-                        .child(self.command("download_models", "下载或补齐模型…", cx))
+                        .child(self.command("download_models", "下载基础模型…", cx))
                         .child(hint("约 240 MB，确认后联网下载。")),
                 )
             })

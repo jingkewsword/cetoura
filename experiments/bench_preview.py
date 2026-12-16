@@ -11,7 +11,7 @@ from time import perf_counter, process_time, sleep
 import sherpa_onnx as sh
 
 from app.asr import AsrEngine, STREAM_FILES
-from .bench_gpu import waveform
+from .bench_gpu import prepare_work, waveform
 
 
 class Counters(c.Structure):
@@ -76,6 +76,7 @@ def main():
     p.add_argument("folder", type=Path)
     p.add_argument("files", nargs="+", type=Path)
     args = p.parse_args()
+    prepare_work([args.folder])
     clips = [waveform(f, segment=False) for f in args.files]
     tokens, enc, dec, join = (str(args.folder / name) for name in STREAM_FILES)
     engine = AsrEngine({})

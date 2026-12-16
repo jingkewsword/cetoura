@@ -629,6 +629,33 @@ impl Editor {
                     .text_color(rgb(if error { 0xb33922 } else { MUTED }))
                     .child(message),
             );
+        if self.pending == Some("download_models") {
+            return bar.child(
+                div()
+                    .id("cancel-download")
+                    .cursor_pointer()
+                    .text_color(rgb(ACCENT))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if s.pending == Some("download_models") {
+                            let request = Request {
+                                protocol: 3,
+                                action: "cancel_download",
+                                page: "asr",
+                                probe_id: None,
+                                settings: None,
+                            };
+                            let message = if request.send(std::io::stdout().lock()).is_ok() {
+                                "正在取消，等待当前网络请求结束…"
+                            } else {
+                                "连接已断开，请关闭设置。"
+                            };
+                            s.notice = Some((message.into(), false));
+                            cx.notify();
+                        }
+                    }))
+                    .child("取消下载"),
+            );
+        }
         if self.tools.page.is_some() {
             return bar.child(
                 self.button("back", cx, |s, _| s.back())

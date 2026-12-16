@@ -89,11 +89,24 @@ def log_path() -> Path:
 
 
 def models_dir() -> Path:
-    """无模型包随当前配置保存下载，开发目录及自带模型的包继续使用原位置。"""
+    """兼容旧模型位置。新下载不写入这里。"""
     bundled = program_dir() / "models"
     if packaged() and not (bundled / "model.int8.onnx").is_file():
         return settings_dir() / "models"
     return bundled
+
+
+def development_models() -> Path | None:
+    """仅在源码进程中覆盖读取位置，不写入设置。"""
+    value = None if packaged() else os.environ.get("CETOURA_MODEL_ROOT")
+    return Path(value).resolve() if value else None
+
+
+DOWNLOAD_FOLDER = Path("model-downloads/sensevoice-2024-07-17")
+
+
+def downloaded_models() -> Path:
+    return settings_dir() / DOWNLOAD_FOLDER
 
 
 def dsh_model_candidates() -> list[Path]:

@@ -13,7 +13,7 @@
 param([string]$ModelRoot, [string]$Name = "cetoura", [switch]$Trial,
       [switch]$NoModels, [string]$LocalCudaRuntime,
       [string]$BuildPython, [string]$CudaPython, [string]$SettingsExe, [string]$OverlayExe,
-      [string]$CudaModelRoot = (Join-Path $PSScriptRoot "models"))
+      [string]$CudaModelRoot)
 if ($Name -notmatch '^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$') { throw "Invalid name" }
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
@@ -31,11 +31,17 @@ if ($LocalCudaRuntime) {
     }
 }
 $includeModels = $ModelRoot -and -not $NoModels
+if (-not $CudaModelRoot) { $CudaModelRoot = $ModelRoot }
 if (-not (Test-Path $python)) {
     Write-Host "[!] 找不到 .venv，先执行：" -ForegroundColor Red
     Write-Host "    uv venv .venv --python 3.13"
     Write-Host "    uv pip install --python .venv\Scripts\python.exe -r requirements.txt"
     exit 1
+}
+
+if ($includeModels) {
+    & $python -I -B -X utf8 app/model_storage.py $ModelRoot $CudaModelRoot
+    if ($LASTEXITCODE) { throw "Model and build paths must be separate." }
 }
 
 Write-Host "[1/3] 准备便携目录..."
@@ -110,7 +116,8 @@ if ($includeModels) {
     }
 }
 if ($CudaPython) {
-    $stageArgs = if ($includeModels) { @("--models", $CudaModelRoot) } else { @("--no-models") }
+    $stageArgs = @("--no-models")
+    if ($includeModels) { $stageArgs = @("--models", $CudaModelRoot) }
     & $CudaPython -I -B -u tools\stage_cuda.py (Join-Path $out "cuda") @stageArgs
     if ($LASTEXITCODE) { throw "CUDA component build failed" }
 }

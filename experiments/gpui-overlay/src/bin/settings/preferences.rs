@@ -173,8 +173,8 @@ impl Editor {
                     .child(
                         controls()
                             .flex_wrap()
-                            .child(self.command("download_models", "下载或补齐模型", cx))
-                            .child(hint("SenseVoice 和 Silero VAD 共约 240 MB")),
+                            .child(self.command("download_models", "下载基础模型", cx))
+                            .child(hint("约 240 MB，独立保存。校验后可选用，不覆盖当前目录。")),
                     ),
             )
             .child(divider())

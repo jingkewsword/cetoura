@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from . import paths
+from .model_storage import read_roots
 from .gpu import BACKENDS, CudaWorker, FOLDERS, selection
 from .segments import chunks
 from .postprocess import has_content
@@ -21,12 +22,12 @@ STREAM_FILES = ("tokens.txt", "encoder.int8.onnx", "decoder.onnx", "joiner.int8.
 
 
 def streaming_ready(model_dir=None) -> bool:
-    directory = Path(model_dir or paths.models_dir()) / "x-asr"
+    directory = Path(model_dir or paths.development_models() or paths.models_dir()) / "x-asr"
     return all((directory / name).is_file() for name in STREAM_FILES)
 
 
 def qwen_dir(model_dir=None) -> Path:
-    return Path(model_dir or paths.models_dir()) / "qwen3-asr"
+    return Path(model_dir or paths.development_models() or paths.models_dir()) / "qwen3-asr"
 
 
 def qwen_ready(model_dir=None) -> bool:
@@ -104,6 +105,7 @@ class AsrEngine:
         if backend in FOLDERS:
             self.gpu = CudaWorker(backend)
             self.gpu.model_dir = self.cfg.get("model_dir")
+            self.gpu.model_inputs = read_roots(self.cfg)
             self.gpu.start()
 
     @property
@@ -132,7 +134,7 @@ class AsrEngine:
         tokens = model_dir / self.cfg.get("tokens_file", "tokens.txt")
         if not model.exists() or not tokens.exists():
             raise ModelMissing(
-                f"模型文件缺失：{model}\n请在「设置 → 下载模型」里下载，或把 DSH 已下载的模型目录指过来。"
+                f"模型文件缺失：{model}\n请在「设置 → 识别」中下载基础模型或选择已有目录。"
             )
         engine = self.cfg.get("engine", "sensevoice")
         common = dict(

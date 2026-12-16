@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from . import envfile
+from . import envfile, paths
 from .audio import SAMPLE_RATE
 from .postprocess import has_content
 
@@ -61,15 +61,28 @@ def stream_vocabulary(profile):
 
 
 def local_config(cfg):
-    if remote(cfg):
-        return dict(cfg, final_backend="cpu", qwen_final=False,
-                    stream_preview=cfg.get("stream_preview", False) and not streaming(cfg))
+    """解析本次实际读取的本地模型，不把方案或开发覆盖写回默认值。"""
     profile = active(cfg)
-    folder = profile.get("folder")
-    if folder or "qwen_hotwords" in profile:
-        return dict(cfg, model_dir=folder or cfg.get("model_dir", ""),
-                    qwen_hotwords=profile.get("qwen_hotwords", cfg.get("qwen_hotwords", "")))
-    return cfg
+    local = dict(cfg)
+    if profile["kind"] != "local":
+        local.update(final_backend="cpu", qwen_final=False,
+                     stream_preview=cfg.get("stream_preview", False) and not streaming(cfg))
+    override = paths.development_models()
+    folder = profile.get("folder") if profile["kind"] == "local" else None
+    root = Path(override or folder or cfg.get("model_dir") or paths.models_dir())
+    local["model_dir"] = str(root)
+    if cfg.get("model_dir") and root != Path(cfg["model_dir"]):
+        local["_default_model_dir"] = cfg["model_dir"]
+    if override or root == paths.downloaded_models():
+        local.update(engine="sensevoice", model_file="model.int8.onnx", tokens_file="tokens.txt",
+                     vad_model=str(root / "silero_vad.onnx"))
+    elif folder:
+        vad = root / "silero_vad.onnx"
+        if vad.is_file() or not cfg.get("vad_model") or not Path(cfg["vad_model"]).is_file():
+            local["vad_model"] = str(vad)
+    if profile["kind"] == "local" and "qwen_hotwords" in profile:
+        local["qwen_hotwords"] = profile["qwen_hotwords"]
+    return local
 
 
 def local_files(cfg):

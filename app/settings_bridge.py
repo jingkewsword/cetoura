@@ -14,7 +14,7 @@ import time
 
 from . import __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .dict_merge import DictionaryMerge
-from . import config, envfile, privacy, timing
+from . import config, download, envfile, privacy, timing
 from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
@@ -79,9 +79,13 @@ def prepare(cfg, values, devices):
                **{k: values[k] for k in (*FLAGS, *LIMITS)})
     if new["dict_location"] != cfg["dict_location"]:
         new["dict_location_explicit"] = True
-    if folder != Path(cfg["model_dir"] or paths.models_dir()) or (folder / "silero_vad.onnx").is_file():
+    if folder != Path(cfg["model_dir"] or paths.models_dir()):
         new["vad_model"] = str(folder / "silero_vad.onnx")
     new, pending = settings_profiles.prepare(new, values)
+    managed = paths.downloaded_models()
+    active_folder = Path(online_asr.active(new).get("folder") or "")
+    if (folder == managed and folder != Path(cfg["model_dir"] or "")) or active_folder == managed:
+        download.verify(managed)
     if not online_asr.remote(new) and not online_asr.local_files(new):
         raise ValueError("本地模型目录缺少模型或词表。请补齐模型，或选择在线方案。")
     return new, pending
@@ -131,6 +135,7 @@ class NativeSettings:
         self.devices = []
         self.busy = False
         self.probe = None
+        self.download_cancel = None
         self.question = self.words = self.review = None
 
     def _status(self):
@@ -144,6 +149,8 @@ class NativeSettings:
             status = "缺少本地模型，请选择目录或配置在线听写。"
         else:
             status = c.engine.final_status
+        if override := paths.development_models():
+            status += f" · 开发读取 {override}"
         return dict(status=status, archive_status=settings_actions.archive_status(c.archive))
 
     def _snapshot(self):
@@ -166,6 +173,8 @@ class NativeSettings:
                     return False
             _activate(self.process.pid)
             return True
+        if self.process:
+            self.close()
         exe = executable()
         root = exe.parent
         if not exe.is_file():
@@ -281,7 +290,12 @@ class NativeSettings:
             return background(self.review.generate)
         if action in ("license", "third_party"):
             return resource(action)
-        return settings_actions.run_action(c, action, values, background, progress, answer)
+        if action == "select_download" and isinstance(answer, dict):
+            return "已填入草稿，点击应用后生效。", answer
+        if action == "download_models" and answer:
+            self.download_cancel = threading.Event()
+        return settings_actions.run_action(c, action, values, background, progress, answer,
+                                           self.download_cancel)
 
     @staticmethod
     def _result(command):
@@ -374,8 +388,18 @@ class NativeSettings:
             except OSError:
                 pass
             return
+        if event == "settings_done" and action == "download_models":
+            cancelled, self.download_cancel = self.download_cancel, None
+            if cancelled and cancelled.is_set():
+                reply = dict(ok=False, message="已取消，未更改模型选择。")
+            elif reply["ok"]:
+                self.question = ("select_download", {}, reply.pop("patch"))
+                reply.update(ok=False, question="填入草稿")
         if event != "settings_done":
             if self.busy:
+                if (self.download_cancel and isinstance(data, dict) and data.get("protocol") == 3
+                        and data.get("action") == "cancel_download"):
+                    self.download_cancel.set()
                 return
             try:
                 if not isinstance(data, dict) or data.get("protocol") != 3:
@@ -451,6 +475,9 @@ class NativeSettings:
             log.warning("设置窗口已关闭")
 
     def close(self):
+        if self.download_cancel:
+            self.download_cancel.set()
+            self.download_cancel = None
         self.question = self.words = self.review = None
         self._stop_probe()
         proc, self.process = self.process, None
