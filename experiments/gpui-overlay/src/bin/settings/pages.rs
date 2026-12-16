@@ -130,7 +130,13 @@ impl Editor {
                     if on {
                         return;
                     }
-                    *field(&mut s.draft) = value.into();
+                    if key == "provider" {
+                        s.draft.select_provider(value);
+                        s.inputs.remove("llm_key");
+                        s.inputs.remove("llm_model");
+                    } else {
+                        *field(&mut s.draft) = value.into();
+                    }
                     match key {
                         "region" => {
                             s.clear_profile_key();
@@ -140,9 +146,7 @@ impl Editor {
                             s.clear_service_key();
                             s.inputs.remove("llm_workspace");
                         }
-                        "provider" => s.clear_service_key(),
                         "tier" => {
-                            s.advanced = false;
                             if value == "local" && !s.draft.valid_cleanup() {
                                 s.draft.pauses = true;
                             }

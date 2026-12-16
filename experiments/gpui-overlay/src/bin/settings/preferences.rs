@@ -126,18 +126,11 @@ impl Editor {
     pub(super) fn recognize(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let folder = self.field("model_dir", "本地听写模型目录", false, window, cx);
         let threads = self.field("num_threads", "2", false, window, cx);
-        let profile = panel()
-            .child(row(
-                "所选方案",
-                self.draft.profile.clone(),
-                self.link("engine", "管理方案", cx),
-            ))
-            .child(divider())
-            .child(row(
-                "运行状态",
-                self.draft.status.clone(),
-                self.command("refresh_status", "刷新状态", cx),
-            ));
+        let profile = panel().child(row(
+            "当前运行状态",
+            format!("{} · {}", self.saved.profile, self.draft.status),
+            self.command("refresh_status", "刷新状态", cx),
+        ));
         let details = match self.draft.backend.as_str() {
             "cuda06" => "千问 0.6B 约需 2 GiB 显存。CUDA 不可用时改用 CPU。",
             "cuda17" => "千问 1.7B 约需 4.3 GiB 显存。CUDA 不可用时改用 CPU。",
@@ -159,10 +152,10 @@ impl Editor {
             .child(hint(details))
             .when(self.draft.backend != "fast", |el| {
                 el.child(divider())
-                    .child("千问热词")
+                    .child("本地千问热词 · 当前方案")
                     .child(self.field("qwen_hotwords", "Rust, GitHub", false, window, cx))
                     .child(hint(
-                        "仅千问 CPU 模型使用，包括从 CUDA 回退时。用逗号分隔，最多 256 字节。",
+                        "仅本地千问 CPU 定稿使用，包括从 CUDA 回退时。用逗号分隔，最多 256 字节。",
                     ))
             });
         let model = panel()
@@ -204,41 +197,12 @@ impl Editor {
                 "可设为 1 至 16。",
                 div().w(px(92.)).child(threads),
             ));
-        let preview = if self.draft.stream_available {
-            self.switch(
-                "使用 X-ASR 流式预览",
-                "每 480 毫秒处理一段语音。关闭后使用 SenseVoice。",
-                |s| &mut s.stream_preview,
-                cx,
-            )
-        } else {
-            hint("当前目录的 x-asr 文件不全，将使用 SenseVoice 预览。更换目录后请先应用。")
-                .py(px(14.))
-        };
         div()
-            .child(
-                section("听写方案")
-                    .child(profile)
-                    .when(self.draft.remote, |el| {
-                        el.child(warning(if self.draft.active().streaming() {
-                            engines::STREAMING_NOTICE
-                        } else {
-                            "结束录音后会将整段音频发给识别服务，可能产生费用。"
-                        }))
-                    }),
-            )
-            .child(section("本地定稿引擎").child(panel().child(engine)))
-            .child(section("本地模型").child(model))
-            .child(
-                section("本地预览模型")
-                    .child(panel().child(preview))
-                    .when(self.draft.active().streaming(), |el| {
-                        el.child(hint("当前方案直接使用流式服务返回的文字预览。"))
-                    })
-                    .when(!self.draft.partial_enabled, |el| {
-                        el.child(hint("实时显示已关闭，可在「浮窗与词库」中开启。"))
-                    }),
-            )
+            .child(section("引擎状态 · 应用后更新").child(profile))
+            .when(!self.draft.remote, |el| {
+                el.child(section("本地定稿引擎 · 全局").child(panel().child(engine)))
+            })
+            .child(section("本地模型与识别选项 · 全局").child(model))
     }
 
     pub(super) fn overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -256,11 +220,32 @@ impl Editor {
                 if d.active().streaming() {
                     "流式方案使用服务返回的文字。关闭实时显示仍会上传音频。"
                 } else {
-                    "可在识别页切换本地预览模型。"
+                    "使用下方本地预览模型，显示结果可能与定稿不同。"
                 },
                 |s| &mut s.partial_enabled,
                 cx,
             ));
+        let preview = if d.active().streaming() {
+            hint("当前方案直接使用在线服务返回的预览，本地 X-ASR 设置暂不生效。")
+        } else if !d.overlay_enabled || !d.partial_enabled {
+            hint("开启浮窗和实时显示后，可选择本地预览模型。")
+        } else if preview_folder(d) != preview_folder(&self.saved) {
+            hint("本地模型目录已变更。应用后检查 X-ASR 是否可用。")
+        } else if d.stream_available {
+            self.switch(
+                "使用 X-ASR 流式预览",
+                "每 480 毫秒处理一段语音。关闭后使用 SenseVoice。",
+                |s| &mut s.stream_preview,
+                cx,
+            )
+        } else {
+            hint("未找到完整的 X-ASR 文件。基础模型可用时使用 SenseVoice 预览。")
+        };
+        section("显示与实时预览 · 全局").child(display.child(divider()).child(preview.py(px(14.))))
+    }
+
+    pub(super) fn dictionary(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let d = &self.draft;
         let location = group()
             .child("存储位置")
             .when(d.portable_available, |el| {
@@ -292,7 +277,7 @@ impl Editor {
                 if d.dict_location != self.saved.dict_location {
                     "位置尚未切换。要管理新位置的词库，请先应用更改。"
                 } else {
-                    "添加、编辑或导入词条。"
+                    "添加、编辑或导入词条会立即保存，取消设置不会撤销。"
                 },
                 self.command("manage_words", "管理当前词库", cx),
             ))
@@ -303,21 +288,23 @@ impl Editor {
                 |s| &mut s.homophones,
                 cx,
             ));
-        div()
-            .child(section("听写胶囊").child(display))
-            .child(section("个人词库").child(dictionary))
+        section("词库与替换 · 全局").child(dictionary)
     }
 
-    fn purge_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.command("purge_archive", "清空全部归档", cx)
-            .text_color(rgb(0xb33922))
+    fn clear_records_row(&self, cx: &mut Context<Self>) -> Div {
+        row(
+            "输入记录",
+            "清理当前归档、旧清单、上一段听写缓存和当前运行日志。保留分段耗时。",
+            self.command("clear_records", "清理输入记录…", cx)
+                .text_color(rgb(0xb33922)),
+        )
     }
 
     pub(super) fn debug(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let timing = panel()
             .child(self.switch(
-                "保存听写分段耗时",
-                "应用后跨重启保留。每次在本机记录时间、随机编号、模式、结果类别、回退和耗时，不上传。不含录音或文字，不会打开录音归档和原文日志。",
+                "记录分段耗时",
+                "仅在本机记录时间、随机编号、模式、结果类别、回退和耗时。不含录音或文字。",
                 |s| &mut s.log_timing,
                 cx,
             ))
@@ -335,70 +322,97 @@ impl Editor {
             ))
             .child(hint("每份最多 1 MiB，另保留 3 份旧文件。关闭后停止新增，历史保留。退出后可删除 timing.jsonl 及其 .1 到 .3 备份。记录时间可与其他日志关联。").pb(px(14.)));
         let keep = self.field("debug_keep", "100", false, window, cx);
+        let d = &self.draft;
         let capture = panel()
             .child(self.switch(
-                "保存最近的录音和识别结果",
-                "开启后保存录音、识别原文和处理结果。关闭后保留已有记录。",
-                |s| &mut s.debug_capture,
+                "保存录音",
+                "成功听写后保存 WAV 音频。录音可能包含旁人的声音。",
+                |s| &mut s.save_audio,
+                cx,
+            ))
+            .child(divider())
+            .child(self.switch(
+                "保存识别结果",
+                "保存识别原文、处理结果和识别参数（JSON）。两项可单独开启。",
+                |s| &mut s.save_transcript,
                 cx,
             ))
             .child(divider())
             .child(row(
-                "保留条数",
-                "可设为 10 至 500 条。保存新录音时会自动删除超出的最旧记录。",
+                "保留上限（条）",
+                "10 至 500 条。每次新增记录时删除超出的最早记录，音频和文字按同一次听写计数。",
                 div().w(px(92.)).child(keep),
-            ));
-        let archive = panel()
+            ))
+            .child(divider())
             .child(row(
-                "已存录音",
-                self.draft.archive_status.clone(),
+                "历史归档",
+                d.archive_status.clone(),
                 self.command("refresh_status", "刷新统计", cx),
             ))
             .child(divider())
             .child(row(
-                if self.draft.archive_shared {
-                    "归档目录 · 当前 Windows 用户的各版本共用"
+                if d.archive_shared {
+                    "归档目录 · 当前用户的各版本共用"
                 } else {
                     "归档目录 · 随当前配置保存"
                 },
-                self.draft.archive_path.clone(),
-                self.command("open_archive", "打开归档目录", cx),
+                d.archive_path.clone(),
+                self.command("open_archive", "打开目录", cx),
             ))
+            .child(
+                hint("旧版导出的 manifest.jsonl 可能含识别正文，计入占用空间，独立于保留上限。")
+                    .pb(px(12.)),
+            )
             .child(divider())
+            .child(self.clear_records_row(cx));
+        let logs = panel()
             .child(row(
-                "导出清单",
-                "manifest.jsonl 包含识别文字和元数据，不含录音。",
-                self.command("export_archive", "导出清单", cx),
+                "运行日志",
+                d.log_path.clone(),
+                self.command("open_logs", "打开目录", cx),
             ))
-            .child(divider())
-            .child(row(
-                "删除归档",
-                "清空上方目录的录音、识别结果和清单，包括旧版本留下的记录。",
-                self.purge_button(cx),
-            ));
+            .child(
+                hint("仅记录运行信息和字数。旧日志可能包含听写正文，升级或关闭保存不会删除历史。")
+                    .pb(px(14.)),
+            );
         div()
-            .child(section("本机耗时统计").child(timing))
-            .child(section("录音归档").child(capture))
-            .child(section("管理归档").child(archive))
+            .child(
+                section("本机语料 · 所有方案共用")
+                    .child(hint("应用后跨重启生效。关闭开关只停止新增，不删除历史。"))
+                    .child(capture),
+            )
+            .child(section("听写性能").child(timing))
+            .child(section("运行信息").child(logs))
     }
 
     pub(super) fn privacy(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let d = &self.draft;
         let storage = panel()
-            .child(self.switch(
-                "在日志中记录识别文本",
-                "默认只记录时长、字数和运行信息。开启后，识别文本也会写入 logs/app.log。",
-                |s| &mut s.log_transcript,
-                cx,
-            ))
+            .child(self.clear_records_row(cx))
             .child(divider())
             .child(row(
-                "录音归档",
-                "关闭「调试与语料」中的保存开关会保留历史归档。清空归档不会删除运行日志。",
-                self.purge_button(cx),
-            ));
+                "本应用保存的密钥",
+                d.env_path.clone(),
+                self.command("clear_keys", "清除密钥…", cx)
+                    .text_color(rgb(0xb33922)),
+            ))
+            .child(
+                hint("保留环境变量、DSH、旧版通用密钥和其他字段，相关服务仍可能可用。").pb(px(12.)),
+            )
+            .child(divider())
+            .child(row(
+                "设置与听写方案",
+                d.config_path.clone(),
+                self.command("reset_settings", "还原默认设置…", cx)
+                    .text_color(rgb(0xb33922)),
+            ))
+            .child(
+                hint("还原会移除自建方案与规则，保留词库、密钥文件、历史记录和本地模型。")
+                    .pb(px(12.)),
+            );
         let privacy = group()
             .child("录音与文字")
-            .child(hint("默认在本机识别，录音只保留在内存中。最近一次成功听写的文字留在内存中供手动整理，退出时释放。直接上屏不改剪贴板，无法直接输入时会复制全文并提示。"))
+            .child(hint("默认本机识别。可在「调试与语料」独立保存录音和识别文字。最近一次成功听写的文字留在内存中供手动整理，退出时释放。直接上屏不改剪贴板，无法直接输入时会复制全文并提示。"))
             .child(divider())
             .child("联网与模型服务")
             .child(hint("千问流式方案可单独开启在线热词。词条明文保存在本机配置中，开启后随听写请求发送给百炼。个人词库和本地千问热词不会作为在线热词上传。"))
@@ -412,12 +426,16 @@ impl Editor {
             .child(hint("录音和识别结果保存在配置目录下的 debug-sessions。个人词库 dict.txt 的位置单独设置，不改变录音归档位置。"))
             .child(hint("密钥可来自环境变量、本机 .env 文件或 DSH。诊断报告在本机生成，含设备名和路径，分享前请检查。"));
         div()
-            .child(section("日志与归档").child(storage))
+            .child(section("管理本机数据 · 确认后立即执行").child(storage))
             .child(section("隐私说明").child(panel().child(privacy)))
-            .child(section("关于").child(panel().child(row(
-                "Cetoura",
-                self.draft.version.clone(),
-                self.command("about", "关于与开源许可证", cx),
-            ))))
+    }
+}
+
+fn preview_folder(settings: &Settings) -> &str {
+    let p = settings.active();
+    if p.kind == "local" && !p.folder.is_empty() {
+        &p.folder
+    } else {
+        &settings.model_dir
     }
 }

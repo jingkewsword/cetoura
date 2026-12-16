@@ -40,7 +40,7 @@ def window_for(pid):
 def capture(exe, output, folder, pages):
     c = Mock(state="idle", capturing_key=False, last_dictation="我觉得，我觉得先把听写结果保存下来。")
     c.cfg = dict(config.DEFAULTS, model_dir=str(folder), dict_location="user", llm_task="light")
-    c.archive = Archive(paths.user_dir(), c.cfg)
+    c.archive = Archive.for_settings(c.cfg)
     c.engine.final_status = "本地模型就绪"
     c.lexicon_path = paths.prepare_dict("user")
     c.lexicon_path.write_text("鲸尾\nCetoura\nLuna|lu na\n鲸围=>鲸尾\n", encoding="utf-8")
@@ -118,5 +118,6 @@ if __name__ == "__main__":
     out = Path(".local/screenshots")
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, APPDATA=tmp, USERPROFILE=tmp), \
-            patch.object(paths, "base_dir", return_value=Path(tmp)):
+            patch.object(paths, "base_dir", return_value=Path(tmp)), \
+            patch.object(paths, "settings_dir", side_effect=paths.user_dir):
         capture(args.exe.resolve(), out, Path(tmp), args.pages)

@@ -11,16 +11,26 @@ pub(super) const STREAMING_NOTICE: &str =
 
 impl Editor {
     fn select_profile(&mut self, id: &str) {
+        self.stop_probe();
         self.draft.select(id);
         self.smart_prompt = None;
         self.preview.clear();
-        self.advanced = false;
-        self.inputs.retain(|key, _| !key.starts_with("profile_"));
+        self.inputs.retain(|key, _| {
+            !key.starts_with("profile_")
+                && !matches!(
+                    *key,
+                    "qwen_hotwords"
+                        | "llm_model"
+                        | "llm_local_model"
+                        | "llm_qwen_model"
+                        | "llm_key"
+                )
+        });
         self.notice = None;
         self.deleting = false;
     }
 
-    fn add_profile(&mut self) {
+    fn add_profile(&mut self, copy: bool) {
         let id = format!(
             "new-{}",
             std::time::SystemTime::now()
@@ -28,18 +38,37 @@ impl Editor {
                 .unwrap_or_default()
                 .as_nanos()
         );
+        let base = if copy {
+            format!("{} 副本", self.draft.active().name)
+        } else {
+            "新方案".into()
+        };
         let mut number = 1;
         let name = loop {
-            let name = format!("新方案 {number}");
+            let name = format!("{base} {number}");
             if !self.draft.asr_profiles.iter().any(|p| p.name == name) {
                 break name;
             }
             number += 1;
         };
+        if copy {
+            let typed_key = !self.draft.active().key.is_empty();
+            self.draft.copy_active(id.clone(), name);
+            self.select_profile(&id);
+            if typed_key {
+                self.notice = Some((
+                    "未复制尚未应用的听写密钥。请核对副本的 API Key。".into(),
+                    false,
+                ));
+            }
+            return;
+        }
         self.draft.asr_profiles.push(Profile {
             id: id.clone(),
             name,
-            kind: "qwen".into(),
+            kind: "local".into(),
+            provider: "local".into(),
+            llm_qwen_model: "qwen3.7-flash".into(),
             region: "北京".into(),
             url: "http://127.0.0.1:8000/v1".into(),
             cleanup: "raw".into(),
@@ -86,22 +115,32 @@ impl Editor {
                 ),
             );
         }
-        profiles.child(
-            self.button("add-profile", cx, |s, _| s.add_profile())
-                .h(px(36.))
-                .px(px(12.))
-                .border_color(rgb(LINE))
-                .text_color(rgb(ACCENT))
-                .hover(|s| s.bg(rgb(TINT)))
-                .child("＋ 新建方案"),
-        )
+        profiles
+            .child(
+                self.button("add-profile", cx, |s, _| s.add_profile(false))
+                    .h(px(36.))
+                    .px(px(12.))
+                    .border_color(rgb(LINE))
+                    .text_color(rgb(ACCENT))
+                    .hover(|s| s.bg(rgb(TINT)))
+                    .child("＋ 新建方案"),
+            )
+            .child(
+                self.button("copy-profile", cx, |s, _| s.add_profile(true))
+                    .h(px(36.))
+                    .px(px(12.))
+                    .border_color(rgb(LINE))
+                    .text_color(rgb(ACCENT))
+                    .hover(|s| s.bg(rgb(TINT)))
+                    .child("复制当前方案"),
+            )
     }
 
     fn deletion(&self, cx: &mut Context<Self>) -> Div {
         let mut bar = div().flex().items_center().gap(px(8.)).justify_end();
         if self.deleting {
             bar = bar
-                .child(hint("应用后将删除此方案及其本地密钥。").flex_1())
+                .child(hint("应用后删除此方案及不再使用的听写密钥。").flex_1())
                 .child(
                     self.button("keep-profile", cx, |s, _| s.deleting = false)
                         .px(px(10.))
@@ -178,12 +217,14 @@ impl Editor {
                     .text_size(px(14.))
                     .child("识别引擎"),
             )
-            .child(div().flex_1().min_w_0().child(button))
+            .child(self.focus_row().flex_1().min_w_0().child(button))
     }
 
     pub(super) fn engine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let kind = self.draft.active().kind.clone();
-        let selected = section("选择方案 · 应用或确定后生效").child(self.profile_picker(cx));
+        let selected = section("听写方案 · 应用或确定后生效")
+            .child(self.profile_picker(cx))
+            .child(hint("方案分别保存识别引擎、热词、整理规则、服务和模型。复制时仅同一服务地址可沿用已保存的听写密钥。"));
         if self.draft.asr_active == "local" {
             return div()
                 .child(selected)
@@ -192,7 +233,7 @@ impl Editor {
                         panel()
                             .child(row(
                                 "本地模型",
-                                "录音保留在本机。识别语言和模型目录可在识别页设置。",
+                                "音频在本机识别。语言和默认模型目录由所有方案共用。",
                                 self.link("asr", "本地识别设置", cx),
                             ))
                             .child(divider())
@@ -203,9 +244,7 @@ impl Editor {
                             )),
                     ),
                 )
-                .child(hint(
-                    "要使用千问、FunASR 或其他在线服务，请先新建方案，再选择识别引擎。",
-                ));
+                .child(hint("使用在线听写时，请新建或复制方案，再选择识别引擎。"));
         }
         let mut form = panel()
             .py(px(15.))
@@ -221,14 +260,16 @@ impl Editor {
                         .gap(px(8.))
                         .child(div().flex_1().min_w_0().child(self.field(
                             "profile_folder",
-                            "本地模型目录",
+                            "留空使用默认模型目录",
                             false,
                             window,
                             cx,
                         )))
                         .child(self.command("browse_profile", "浏览…", cx)),
                 )
-                .child(hint("此方案使用指定目录，其他参数沿用识别页的设置。"));
+                .child(hint(
+                    "目录留空时使用默认目录。识别语言和本地定稿引擎由所有方案共用。",
+                ));
         } else {
             let bailian = self.draft.active().bailian();
             if bailian {

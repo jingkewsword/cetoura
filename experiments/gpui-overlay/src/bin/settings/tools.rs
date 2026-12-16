@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 
 pub(super) struct Question {
+    pub cancel: FocusHandle,
     pub action: &'static str,
     pub label: String,
     pub message: String,
@@ -21,7 +22,13 @@ pub(super) struct Tools {
     pub review: protocol::Review,
     result: String,
     preview: Option<Entity<TextareaState>>,
-    document: String,
+    pub(super) document: String,
+}
+
+impl Tools {
+    pub(super) fn document_open(&self) -> bool {
+        matches!(self.page, Some(("license" | "third_party", _)))
+    }
 }
 
 fn send(action: &str, values: Value) -> std::io::Result<()> {
@@ -41,7 +48,7 @@ impl Editor {
         }
         match page {
             "manage_words" => {
-                self.go("overlay");
+                self.go("dictionary");
                 self.request("manage_words", cx);
             }
             "review" => {
@@ -52,15 +59,17 @@ impl Editor {
                     self.open_tool("review");
                 }
             }
-            "about" => {
-                self.go("privacy");
-                self.request("about", cx);
-            }
+            "about" => self.request("about", cx),
             _ => self.go(page),
         }
     }
 
     pub(super) fn back(&mut self) {
+        if self.tools.document_open() {
+            self.open_tool("about");
+            return;
+        }
+        self.refocus = true;
         self.tools.page = None;
         self.notice = None;
     }
@@ -69,8 +78,14 @@ impl Editor {
         let title = match action {
             "manage_words" => "个人词库",
             "review" => "整理上一段",
+            "license" => "MIT 许可证",
+            "third_party" => "第三方组件",
             _ => "关于鲸尾",
         };
+        if self.tools.page.map(|p| p.0) != Some(action) {
+            self.refocus = true;
+            self.tool_scroll = ScrollHandle::new();
+        }
         self.tools.page = Some((action, title));
         self.notice = None;
     }
@@ -92,6 +107,7 @@ impl Editor {
         let Some(q) = self.tools.question.take() else {
             return;
         };
+        self.refocus = true;
         self.tool_request(choice, json!({}));
         if self.pending.is_some() && choice != "dismiss" {
             self.pending = Some(q.action);
@@ -99,11 +115,11 @@ impl Editor {
     }
 
     pub(super) fn confirmation(&self, q: &Question, cx: &mut Context<Self>) -> Div {
-        let mut actions = div()
-            .flex()
-            .justify_end()
-            .gap(px(12.))
-            .child(self.tool_button("cancel-action", "取消", cx, |s, _| s.answer("dismiss")));
+        let mut actions = div().flex().justify_end().gap(px(12.)).child(
+            self.tool_button("cancel-action", "取消", cx, |s, _| s.answer("dismiss"))
+                .track_focus(&q.cancel)
+                .focus(|s| s.border_color(rgb(ACCENT)).bg(rgb(TINT))),
+        );
         if q.merge {
             actions = actions.child(self.tool_button("switch", "只切换位置", cx, |s, _| {
                 s.answer("switch_only")
@@ -219,8 +235,15 @@ impl Editor {
         }
         if let Some(text) = patch.document.take() {
             self.tools.document = text;
+            self.open_tool(action);
         }
-        if action == "apply" {
+        if action == "clear_records" {
+            self.tools.review = Default::default();
+            self.tools.result.clear();
+            self.tools.preview = None;
+        } else if matches!(action, "clear_keys" | "reset_settings") {
+            self.tools = Tools::default();
+        } else if action == "apply" {
             self.tools.review.enabled = false;
             self.tools.review.route = "设置已应用，请先复制需要保留的预览，再载入最新一段。".into();
         }
@@ -284,16 +307,12 @@ impl Editor {
             .detach();
             input
         });
+        let word_input = Input::new(input).disabled(self.pending.is_some());
         let mut entry = div()
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(input).disabled(self.pending.is_some())),
-            )
+            .child(self.focus_row().flex_1().min_w_0().child(word_input))
             .child(
                 self.tool_button(
                     "submit-word",
@@ -441,51 +460,23 @@ impl Editor {
                         "载入会清空预览，生成会覆盖预览。两者都不会修改原输入框。",
                     )),
             )
-            .child(section("整理预览 · 可编辑").child(area).child(
-                div().flex().justify_end().child(self.tool_button(
-                    "copy-preview",
-                    "复制预览",
-                    cx,
-                    |s, cx| {
-                        if let Some(preview) = &s.tools.preview {
-                            let text = preview.read(cx).value().to_string();
-                            if !text.is_empty() {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                s.notice = Some(("已复制预览。".into(), false));
+            .child(
+                section("整理预览 · 可编辑")
+                    .child(self.focus_row().child(area))
+                    .child(div().flex().justify_end().child(self.tool_button(
+                        "copy-preview",
+                        "复制预览",
+                        cx,
+                        |s, cx| {
+                            if let Some(preview) = &s.tools.preview {
+                                let text = preview.read(cx).value().to_string();
+                                if !text.is_empty() {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                    s.notice = Some(("已复制预览。".into(), false));
+                                }
                             }
-                        }
-                    },
-                )),
-            ))
-    }
-
-    pub(super) fn about_page(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .child(
-                section(format!("Cetoura · {}", self.saved.version)).child(
-                    panel()
-                        .py(px(18.))
-                        .gap(px(12.))
-                        .child("快捷键听写 · 默认本地识别，可选在线转写")
-                        .child(hint(
-                            "鲸尾以 MIT 许可证发布。第三方组件及其源码获取方式见第三方说明。",
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(10.))
-                                .child(self.command("license", "查看 LICENSE", cx))
-                                .child(self.command("third_party", "第三方说明", cx)),
-                        ),
-                ),
-            )
-            .child(
-                div().children(
-                    self.tools
-                        .document
-                        .lines()
-                        .map(|line| div().min_h(px(12.)).child(line.to_string())),
-                ),
+                        },
+                    ))),
             )
     }
 }

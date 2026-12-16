@@ -1,4 +1,5 @@
 use super::*;
+use gpui::AnimationExt;
 
 const MODES: &[(&str, &str)] = &[
     ("raw", "原文"),
@@ -137,7 +138,7 @@ impl Editor {
                         let d = &mut s.draft;
                         d.smart_slots.resize(3, None);
                         d.smart_slots[i] = Some(d.smart.clone());
-                        s.notice = Some(("已存入草稿，点击应用或保存后生效。".into(), false));
+                        s.notice = Some(("已存入草稿，点击应用或确定后生效。".into(), false));
                     },
                 ));
             slots = slots.child(line);
@@ -204,9 +205,10 @@ impl Editor {
                                 s.smart_prompt = None;
                             })),
                     )
-                    .when(!self.preview.is_empty(), |s| {
-                        s.child(hint(self.preview.clone()).p(px(10.)).bg(rgb(WHITE)))
-                    }),
+                    .when(
+                        self.preview_action == "smart_prompt" && !self.preview.is_empty(),
+                        |s| s.child(hint(self.preview.clone()).p(px(10.)).bg(rgb(WHITE))),
+                    ),
             )
             .child(
                 panel()
@@ -250,7 +252,7 @@ impl Editor {
         route.child(if manual {
             hint("日常听写直接上屏原文。应用后在托盘选择「整理上一段 → 智能整理」，点击生成预览才发送文字。")
         } else {
-            warning("每次听写会把文字发给下方服务，返回结果直接上屏。超时或校验失败时保留输入文本。")
+            warning("每次听写会把文字发给所选服务，返回结果直接上屏。超时或校验失败时保留输入文本。")
         }).child(divider()).child(row("整理服务",where_to,self.link("service","模型与超时",cx)))
     }
 
@@ -263,74 +265,67 @@ impl Editor {
             "off" => "沿用旧版的词库与格式设置，未开启清理。选择「原文」可跳过这些处理。",
             _ => "按任务组合提示词，可使用本机或在线文字模型。",
         };
-        let choices = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .child(self.choices("tier", |s| &mut s.cleanup, MODES, cx))
-            .when(d.cleanup != "raw", |s| {
-                s.child(self.edit_action(
-                    "advanced-edit",
-                    if self.advanced {
-                        "收起高级设置"
-                    } else {
-                        "高级设置"
-                    },
-                    cx,
-                    |s| s.advanced = !s.advanced,
-                ))
-            });
         let mode = panel()
             .py(px(15.))
             .gap(px(10.))
-            .child(choices)
+            .child(self.choices("tier", |s| &mut s.cleanup, MODES, cx))
             .child(hint(info));
-        let mut page = div().child(section(format!("听写方案 · {}", d.profile)).child(mode));
+        let mut rules = div().flex().flex_col().gap(px(10.));
+        let mut id = "original";
         if smart {
-            page = page.child(section("智能整理").child(self.smart_route(cx)));
+            id = "smart";
+            rules = rules
+                .child(self.smart_route(cx))
+                .child(self.smart_options(window, cx));
+        } else if d.cleanup == "local" {
+            id = "natural";
+            rules = rules.child(self.natural(cx));
+        } else if d.cleanup == "off" {
+            id = "legacy";
+            rules = rules.child(panel().child(self.format_options(cx)));
         }
-        if d.cleanup != "raw" && self.advanced {
-            page = page.child(if smart {
-                self.smart_options(window, cx)
-            } else if self.draft.cleanup == "local" {
-                section("自然听写").child(self.natural(cx))
-            } else {
-                section("保留的文字格式").child(panel().child(self.format_options(cx)))
-            });
-        }
+        // Reserve the final height on the first frame so a mode change never
+        // animates the scroll offset or pushes the pointer onto another control.
+        let page = div().child(section("整理模式 · 当前方案").child(mode).child(
+            rules.with_animation(
+                id,
+                gpui::Animation::new(Duration::from_millis(155)),
+                |el, t| el.opacity(0.35 + 0.65 * t),
+            ),
+        ));
         let d = &self.draft;
         page.child(
-            section("托盘 · 其他手动整理任务").child(
-                panel()
-                    .child(row(
-                        "模型服务",
-                        match d.provider.as_str() {
-                            "local" => "本机模型".to_owned(),
-                            "auto" => "自动选择".to_owned(),
-                            _ => d.provider.clone(),
-                        },
-                        self.link("service", "配置服务", cx),
-                    ))
-                    .child(divider())
-                    .child(self.switch(
-                        "允许其他手动任务调用模型",
-                        "分段、分条和提取要点会发送文字给所选服务，可能产生费用。",
-                        |s| &mut s.llm_enabled,
-                        cx,
-                    ))
-                    .child(divider())
-                    .child(
-                        div()
-                            .py(px(14.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.))
-                            .child("未启用智能整理时的默认档位")
-                            .child(self.choices("task", |s| &mut s.llm_task, TASKS, cx)),
-                    ),
-            ),
+            section("托盘 · 其他手动整理任务（全局）")
+                .child(
+                    panel()
+                        .child(row(
+                            "模型服务",
+                            match d.provider.as_str() {
+                                "local" => "本机模型".to_owned(),
+                                "auto" => "自动选择".to_owned(),
+                                _ => d.provider.clone(),
+                            },
+                            self.link("service", "配置服务", cx),
+                        ))
+                        .child(divider())
+                        .child(self.switch(
+                            "允许其他手动任务调用模型",
+                            "分段、分条和提取要点会发送文字给所选服务，可能产生费用。",
+                            |s| &mut s.llm_enabled,
+                            cx,
+                        ))
+                        .child(divider())
+                        .child(
+                            div()
+                                .py(px(14.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.))
+                                .child("未启用智能整理时的默认档位")
+                                .child(self.choices("task", |s| &mut s.llm_task, TASKS, cx)),
+                        ),
+                )
+                .child(self.manual_prompt(window, cx)),
         )
     }
 }
