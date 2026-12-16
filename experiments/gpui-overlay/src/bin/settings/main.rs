@@ -517,15 +517,14 @@ impl Editor {
             .min_w_0()
             .items_center()
             .gap(px(12.))
-            .child(
+            .child(chrome::caption(
                 hint("正在编辑的方案")
                     .pl(px(24.))
                     .flex_none()
                     .h_full()
                     .flex()
-                    .items_center()
-                    .window_control_area(gpui::WindowControlArea::Drag),
-            )
+                    .items_center(),
+            ))
             .child(
                 self.button("current-profile", cx, |s, _| s.go("engine"))
                     .min_w_0()
@@ -541,15 +540,14 @@ impl Editor {
                     .child(div().truncate().child(name.to_owned()))
                     .child(icon("\u{e76c}").text_size(px(10.)).flex_none()),
             )
-            .child(
+            .child(chrome::caption(
                 hint(profile.label())
                     .min_w_0()
                     .truncate()
                     .h_full()
                     .flex()
-                    .items_center()
-                    .window_control_area(gpui::WindowControlArea::Drag),
-            )
+                    .items_center(),
+            ))
     }
 
     fn link(

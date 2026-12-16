@@ -21,6 +21,28 @@ pub(super) fn reduce_motion() -> bool {
     animations == 0
 }
 
+/// Use the native system menu even when Windows doesn't draw the caption.
+/// Posting the keyboard menu command avoids a nested menu loop during render.
+pub(super) fn caption(el: Div) -> Div {
+    use gpui::MouseButton;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SC_KEYMENU, WM_SYSCOMMAND};
+    el.window_control_area(Area::Drag)
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Right, |_, window, cx| {
+            let Ok(handle) = HasWindowHandle::window_handle(window) else {
+                return;
+            };
+            if let RawWindowHandle::Win32(raw) = handle.as_raw() {
+                cx.stop_propagation();
+                // SAFETY: Post the Alt+Space system command to this window only.
+                unsafe {
+                    PostMessageW(raw.hwnd.get() as _, WM_SYSCOMMAND, SC_KEYMENU as _, 32);
+                }
+            }
+        })
+}
+
 pub(super) fn title_row(window: &Window, profile: Option<Div>) -> Div {
     let maximized = window.is_maximized();
     let mut row = div()
@@ -34,13 +56,7 @@ pub(super) fn title_row(window: &Window, profile: Option<Div>) -> Div {
                 .border_color(rgb(LINE))
                 .child(profile)
         })
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(32.))
-                .h_full()
-                .window_control_area(Area::Drag),
-        );
+        .child(caption(div().flex_1().min_w(px(32.)).h_full()));
     for (area, label, glyph) in [
         (Area::Min, "最小化", "\u{e921}"),
         if maximized {
@@ -113,41 +129,42 @@ impl Branding {
             window.request_animation_frame();
         }
         // Both states occupy the exact same box, including during a reversal.
-        div()
-            .relative()
-            .flex_none()
-            .h(px(34.))
-            .ml(px(10.))
-            .mt(px(4.))
-            .mb(px(if compact { 8. } else { 18. }))
-            .window_control_area(Area::Drag)
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .opacity(opacity)
-                    .child(about::logo(34., window))
-                    .child(
-                        div()
-                            .font_family("Segoe UI")
-                            .text_size(px(21.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Cetoura"),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .opacity((1. - 1.6 * opacity).max(0.))
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("设置"),
-            )
+        caption(
+            div()
+                .relative()
+                .flex_none()
+                .h(px(34.))
+                .ml(px(10.))
+                .mt(px(4.))
+                .mb(px(if compact { 8. } else { 18. })),
+        )
+        .child(
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .opacity(opacity)
+                .child(about::logo(34., window))
+                .child(
+                    div()
+                        .font_family("Segoe UI")
+                        .text_size(px(21.))
+                        .font_weight(FontWeight::BOLD)
+                        .child("Cetoura"),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .opacity((1. - 1.6 * opacity).max(0.))
+                .text_size(px(20.))
+                .font_weight(FontWeight::BOLD)
+                .child("设置"),
+        )
     }
 }
 
