@@ -6,6 +6,8 @@ pub(super) struct Quick {
     pub before: Settings,
     pub first: bool,
     pub step: u8,
+    pub status: String,
+    pub result: String,
     merge: bool,
     inputs: HashMap<&'static str, Entity<InputState>>,
     smart_prompt: Option<Entity<TextareaState>>,
@@ -23,7 +25,10 @@ impl Editor {
                     .number(key)
                     .is_some_and(|(n, ..)| input.read(cx).value().parse::<i32>().ok() != Some(*n))
             });
+        let _ = tools::send("quick_open", serde_json::json!({}));
         self.quick = Some(Quick {
+            status: String::new(),
+            result: String::new(),
             before: self.draft.clone(),
             first,
             step: 1,
@@ -48,6 +53,7 @@ impl Editor {
         let Some(quick) = self.quick.take() else {
             return;
         };
+        let _ = tools::send("quick_close", serde_json::json!({}));
         self.draft = quick.before;
         self.inputs = quick.inputs;
         self.smart_prompt = quick.smart_prompt;
@@ -55,8 +61,14 @@ impl Editor {
         self.open_tool("about");
     }
 
-    fn quick_step(&mut self, step: u8) {
+    pub(super) fn stop_trial(&mut self) {
+        let _ = tools::send("cancel_trial", serde_json::json!({}));
+        self.notice = Some(("正在取消试说…".into(), false));
+    }
+
+    pub(super) fn quick_step(&mut self, step: u8) {
         if let Some(state) = &mut self.quick {
+            state.result.clear();
             state.step = step;
             self.notice = None;
             self.refocus = true;
@@ -72,17 +84,12 @@ impl Editor {
         }
         // A wizard opened from a dirty settings window must not silently
         // commit unrelated edits (especially pending service keys).
+        let _ = tools::send("quick_close", serde_json::json!({}));
         let mut quick = self.quick.take().unwrap();
         quick.inputs.retain(|key, _| {
             matches!(
                 *key,
-                "hotkey"
-                    | "max_seconds"
-                    | "num_threads"
-                    | "debug_keep"
-                    | "llm_timeout"
-                    | "llm_local_url"
-                    | "llm_workspace"
+                "hotkey" | "max_seconds" | "num_threads" | "debug_keep" | "llm_timeout"
             )
         });
         self.inputs = quick.inputs;
@@ -94,10 +101,10 @@ impl Editor {
 
     pub(super) fn quick_header(&self, window: &Window) -> Div {
         let state = self.quick.as_ref().unwrap();
-        let step = if state.step == 1 {
-            "1 / 2    识别服务"
-        } else {
-            "2 / 2    文字整理"
+        let step = match state.step {
+            1 => "1 / 3    识别服务",
+            2 => "2 / 3    文字整理",
+            _ => "3 / 3    试说与完成",
         };
         div()
             .flex_none()
@@ -128,9 +135,45 @@ impl Editor {
 
     pub(super) fn quick_footer(&self, cx: &mut Context<Self>) -> Div {
         let state = self.quick.as_ref().unwrap();
-        let finish = state.step == 2;
+        if self.pending == Some("download_models") || self.probe.is_some() {
+            return self.footer(cx);
+        }
+        if self.pending == Some("try_voice") {
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(26.))
+                .py(px(15.))
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .child(
+                    hint(
+                        self.notice
+                            .clone()
+                            .map(|n| n.0)
+                            .unwrap_or_else(|| "正在准备试说…".into()),
+                    )
+                    .flex_1(),
+                )
+                .child(
+                    div()
+                        .id("stop-trial")
+                        .cursor_pointer()
+                        .text_color(rgb(ACCENT))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.stop_trial();
+                            cx.notify();
+                        }))
+                        .child("取消试说"),
+                );
+        }
+        let step = state.step;
+        let finish = step == 3;
         let (message, error) = self.notice.clone().unwrap_or_else(|| {
-            let hint = if state.merge {
+            let hint = if self.pending.is_some() {
+                "正在检查，请稍候…"
+            } else if state.merge {
                 "已有未应用的更改，完成后将返回草稿。"
             } else if finish {
                 "以后可在「设置 → 关于」重新打开快速设置。"
@@ -170,9 +213,9 @@ impl Editor {
                     .hover(|s| s.bg(rgb(TINT)))
                     .child(if state.first { "跳过" } else { "取消" }),
             )
-            .when(finish, |bar| {
+            .when(step > 1, |bar| {
                 bar.child(
-                    self.button("quick-back", cx, |s, _| s.quick_step(1))
+                    self.button("quick-back", cx, move |s, _| s.quick_step(step - 1))
                         .h(px(36.))
                         .px(px(14.))
                         .border_color(rgb(LINE))
@@ -184,9 +227,15 @@ impl Editor {
                 self.button("quick-next", cx, move |s, cx| {
                     if finish {
                         s.finish_quick(cx);
+                    } else if step == 2 {
+                        if s.draft.smart_mode() && s.draft.provider == "auto" {
+                            s.notice = Some(("请先展开「配置服务」并指定整理服务。".into(), true));
+                        } else {
+                            s.quick_step(3);
+                        }
                     } else {
                         match s.quick_next() {
-                            Ok(()) => s.quick_step(2),
+                            Ok(()) => s.request("quick_check", cx),
                             Err(message) => s.notice = Some((message, true)),
                         }
                     }

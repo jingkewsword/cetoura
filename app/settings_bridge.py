@@ -14,7 +14,7 @@ import time
 
 from . import __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .dict_merge import DictionaryMerge
-from . import config, download, dsh, envfile, privacy, timing
+from . import config, download, dsh, envfile, privacy, timing, try_voice
 from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
@@ -37,7 +37,8 @@ def snapshot(cfg, status, devices=None, archive_status=""):
         row["folder_available"] = bool(row["kind"] == "local" and folder
                                        and online_asr.local_files(dict(base, model_dir=folder)))
     effective = online_asr.local_config(cfg)
-    return dict(dsh_models=dsh.granted(cfg, "dsh_models"),
+    return dict(download_path=str(paths.downloaded_models()),
+                dsh_models=dsh.granted(cfg, "dsh_models"),
                 dsh_credentials=dsh.granted(cfg, "dsh_credentials"),
                 dsh_model_path=str(dsh.models()), dsh_key_path=str(dsh.credentials()),
                 local_available=online_asr.local_files(base), version=__version__, hotkey=cfg["hotkey"],
@@ -142,6 +143,8 @@ class NativeSettings:
         self.busy = False
         self.probe = None
         self.download_cancel = None
+        self.trial_cancel = None
+        self.in_quick = False
         self.question = self.words = self.review = None
 
     def _status(self):
@@ -197,6 +200,7 @@ class NativeSettings:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, encoding="utf-8",
             )
+            self.in_quick = initial_page == "quick_first"
             self.devices = settings_actions.microphones()
             device = self.controller.cfg.get("device")
             if device is not None and not any(i == device for _, i in self.devices):
@@ -303,6 +307,28 @@ class NativeSettings:
 
     def _tool(self, action, values, background, progress, answer):
         c = self.controller
+        if action == "quick_check":
+            def check():
+                *_, status = try_voice.plan(c.cfg, values)
+                return "", {"trial_status": status}
+            return background(check)
+        if action == "try_voice":
+            if c.state != "idle" or c.capturing_key:
+                raise ValueError("请先结束听写或按键检测。")
+            if not answer:
+                prepared = try_voice.plan(c.cfg, values)
+                index = values.get("device")
+                if type(index) is not int or not 0 <= index < len(self.devices):
+                    raise ValueError("请重新选择麦克风。")
+                name, device = self.devices[index]
+                notice = ("仅用本机基础模型识别。" if prepared[2] is not None else
+                          "录完后向以下服务发送试音和已启用的在线热词，可能计费。已上传部分无法撤回。\n"
+                          + online_asr.endpoint(prepared[0]))
+                raise Question(f"确认后用「{name}」录音 5 秒。不上屏、不归档、不调用文字整理。\n{notice}",
+                               "开始试说", (prepared, device))
+            prepared, device = answer
+            cancel = self.trial_cancel = threading.Event()
+            return background(lambda: try_voice.run(prepared, device, cancel, progress))
         if action == "dsh_folder":
             if not dsh.granted(c.cfg, "dsh_models"):
                 raise ValueError("请先授权读取 DSH 模型。")
@@ -430,6 +456,12 @@ class NativeSettings:
             except OSError:
                 pass
             return
+        if event == "settings_done" and action == "try_voice":
+            cancel, self.trial_cancel = self.trial_cancel, None
+            if cancel and cancel.is_set():
+                reply = dict(ok=True, message="试说已取消。", patch={})
+            elif not reply["ok"] and "操作未完成" in reply["message"]:
+                reply["message"] = "试说失败，请检查麦克风权限、模型文件或服务连接。"
         if event == "settings_done" and action == "download_models":
             cancelled, self.download_cancel = self.download_cancel, None
             if cancelled and cancelled.is_set():
@@ -438,6 +470,13 @@ class NativeSettings:
                 self.question = ("select_download", {}, reply.pop("patch"))
                 reply.update(ok=False, question="填入草稿")
         if event != "settings_done":
+            if isinstance(data, dict) and data.get("protocol") == 3:
+                if data.get("action") in ("quick_open", "quick_close"):
+                    self.in_quick = data["action"] == "quick_open"
+                    return
+                if data.get("action") == "cancel_trial" and self.trial_cancel:
+                    self.trial_cancel.set()
+                    return
             if self.busy:
                 if (self.download_cancel and isinstance(data, dict) and data.get("protocol") == 3
                         and data.get("action") == "cancel_download"):
@@ -517,6 +556,10 @@ class NativeSettings:
             log.warning("设置窗口已关闭")
 
     def close(self):
+        self.in_quick = False
+        if self.trial_cancel:
+            self.trial_cancel.set()
+            self.trial_cancel = None
         if self.download_cancel:
             self.download_cancel.set()
             self.download_cancel = None

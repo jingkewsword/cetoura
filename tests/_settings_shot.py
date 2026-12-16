@@ -141,7 +141,7 @@ if __name__ == "__main__":
         "PROGRAMFILES", "PROGRAMFILES(X86)",
     }}
     with tempfile.TemporaryDirectory() as tmp, \
-            patch.dict(os.environ, dict(env, APPDATA=tmp, USERPROFILE=tmp, DSH_HOME=tmp), clear=True), \
+            patch.dict(os.environ, dict(env, APPDATA=tmp, USERPROFILE=tmp, DSH_HOME=str(Path(tmp) / ".dsh")), clear=True), \
             patch.object(paths, "base_dir", return_value=Path(tmp)), \
             patch.object(paths, "settings_dir", side_effect=paths.user_dir):
         capture(args.exe.resolve(), out, Path(tmp), args.pages)

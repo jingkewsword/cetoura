@@ -204,6 +204,10 @@ class Controller:
         if cmd in ("settings_request", "settings_exit", "settings_done", "settings_progress"):
             self.native_settings.handle(cmd, *payload)
             return
+        if cmd in ("press", "toggle") and self.state == "idle":
+            settings = getattr(self, "native_settings", None)
+            if settings and (settings.in_quick is True or isinstance(settings.trial_cancel, threading.Event)):
+                return
         if cmd in ("press", "release"):
             if self.capturing_key:
                 return

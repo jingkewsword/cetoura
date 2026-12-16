@@ -31,7 +31,7 @@ impl Tools {
     }
 }
 
-fn send(action: &str, values: Value) -> std::io::Result<()> {
+pub(super) fn send(action: &str, values: Value) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
     writeln!(
         out,

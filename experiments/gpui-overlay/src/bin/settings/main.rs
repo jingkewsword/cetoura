@@ -238,6 +238,12 @@ impl Editor {
                     {
                         self.notice =
                             Some((format!("{label}需填写 {min} 到 {max} 的整数。"), true));
+                        if self.quick.is_some() {
+                            self.quick_step(2);
+                            self.notice =
+                                Some((format!("{label}需填写 {min} 到 {max} 的整数。"), true));
+                            return;
+                        }
                         self.go(match key {
                             "max_seconds" => "dictate",
                             "debug_keep" => "debug",
@@ -257,7 +263,9 @@ impl Editor {
                 outgoing.llm_key.clear();
             }
             for p in &mut outgoing.asr_profiles {
-                if action != "test_asr" || p.id != outgoing.asr_active {
+                if !matches!(action, "test_asr" | "try_voice" | "quick_check")
+                    || p.id != outgoing.asr_active
+                {
                     p.key.clear();
                 }
             }
@@ -290,6 +298,11 @@ impl Editor {
             });
             self.watch_probe(id, ProbePhase::Preparing, cx);
         } else {
+            if action == "try_voice"
+                && let Some(quick) = self.quick.as_mut()
+            {
+                quick.result.clear();
+            }
             self.pending = Some(action);
             self.notice = None;
         }
@@ -364,10 +377,19 @@ impl Editor {
                     return;
                 }
                 if self.quick.take().is_some() {
+                    let _ = tools::send("quick_close", serde_json::json!({}));
                     self.go("engine");
                 }
             }
             let mut patch = reply.patch;
+            if let Some(quick) = self.quick.as_mut() {
+                if let Some(status) = patch.trial_status.take() {
+                    quick.status = status;
+                    self.quick_step(2);
+                } else if let Some(text) = patch.trial_text.take() {
+                    quick.result = text;
+                }
+            }
             if action == "download_models" && patch.model_dir.is_some() {
                 self.draft.local_available = true;
             }
@@ -676,7 +698,7 @@ impl Editor {
                     .child("取消下载"),
             );
         }
-        if self.tools.page.is_some() {
+        if self.tools.page.is_some() && self.probe.is_none() {
             return bar.child(
                 self.button("back", cx, |s, _| s.back())
                     .h(px(36.))
@@ -858,9 +880,10 @@ impl Editor {
             }
             "escape" if self.tools.question.is_some() => self.answer("dismiss"),
             _ if self.tools.question.is_some() => return,
+            "escape" if self.pending == Some("try_voice") => self.stop_trial(),
+            "escape" if self.probe.is_some() => self.stop_probe(),
             "escape" if self.quick.is_some() && self.pending.is_none() => self.cancel_quick(cx),
             "escape" if self.tools.page.is_some() && self.pending.is_none() => self.back(),
-            "escape" if self.probe.is_some() => self.stop_probe(),
             "escape" if self.pending.is_none() => cx.quit(),
             "s" if stroke.modifiers.control && self.tools.page.is_none() => {
                 self.request("save", cx)

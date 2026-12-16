@@ -158,6 +158,8 @@ pub struct Settings {
     pub dsh_model_path: String,
     #[serde(default, skip_serializing)]
     pub dsh_key_path: String,
+    #[serde(default, skip_serializing)]
+    pub download_path: String,
     pub model_dir: String,
     #[serde(default, skip_serializing)]
     pub local_available: bool,
@@ -388,6 +390,8 @@ pub struct Patch {
     pub review_result: Option<String>,
     pub document: Option<String>,
     pub hotkey: Option<String>,
+    pub trial_status: Option<String>,
+    pub trial_text: Option<String>,
     pub model_dir: Option<String>,
     pub archive_status: Option<String>,
     pub status: Option<String>,

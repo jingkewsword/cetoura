@@ -120,6 +120,67 @@ class ModelStorageTests(unittest.TestCase):
         self.assertTrue(dsh.credentials().exists())
         self.assertEqual((folder / "tokens.txt").read_bytes(), self.data["tokens.txt"])
 
+    def test_try_voice_uses_draft_without_archiving_and_releases_on_exit(self):
+        from app import try_voice
+        self.controller()
+        before = paths.config_path().read_bytes()
+        row = dict(self.values["asr_profiles"][0], id="new-cloud", kind="qwen", name="在线",
+                   key="synthetic-key", workspace="", region="北京")
+        self.values["asr_profiles"].append(row)
+        self.values.update(asr_active=row["id"], save_audio=True, save_transcript=True)
+        self.c.archive.save = Mock()
+        self.c.paste = Mock()
+        with patch.object(try_voice.audio, "Recorder") as recorder, patch.object(online_asr, "transcribe") as send:
+            self.assertTrue(self.request("quick_check")["ok"])
+            self.assertIn("question", self.request("try_voice"))
+            self.request("dismiss")
+            recorder.assert_not_called()
+            send.assert_not_called()
+            self.request("try_voice")
+            started, stopped = threading.Event(), threading.Event()
+            recorder.return_value.start.side_effect = started.set
+            recorder.return_value.stop.side_effect = stopped.set
+            self.request("accept", wait=False)
+            self.assertTrue(started.wait(2))
+            self.bridge.close()
+            self.assertTrue(stopped.wait(2))
+            send.assert_not_called()
+            recorder.return_value.stop.side_effect = None
+            recorder.return_value.stop.return_value = np.ones(16000)
+            recorder.rms.return_value = 1
+            send.return_value = "一次试说"
+            event = Mock()
+            event.is_set.return_value = False
+            result = try_voice.run(try_voice.plan(self.c.cfg, self.values), None, event, Mock())
+            self.assertEqual(result[1]["trial_text"], "一次试说")
+            self.assertEqual(send.call_args.args[2], "synthetic-key")
+        self.c.archive.save.assert_not_called()
+        self.c.paste.assert_not_called()
+        self.assertFalse(self.c.last_dictation)
+        self.assertEqual(paths.config_path().read_bytes(), before)
+
+    def test_local_trial_uses_only_fast_engine_and_closes(self):
+        from app import try_voice
+        self.controller()
+        self.assertFalse(self.request("quick_check")["ok"])
+        root = self.root / "input"
+        root.mkdir()
+        for name in self.data:
+            (root / name).touch()
+        self.values.update(model_dir=str(root), backend="cuda17")
+        plan = try_voice.plan(self.c.cfg, self.values)
+        self.assertIn("缺少", plan[3])
+        with patch.object(try_voice.audio, "Recorder") as recorder, patch.object(asr, "AsrEngine") as engine:
+            recorder.return_value.stop.return_value = np.ones(16000)
+            recorder.rms.return_value = 1
+            engine.return_value.decode.return_value = "测试"
+            event = Mock()
+            event.is_set.return_value = False
+            self.assertEqual(try_voice.run(plan, 1, event, Mock())[1]["trial_text"], "测试")
+            self.assertFalse(engine.call_args.args[0]["qwen_final"])
+            recorder.return_value.stop.assert_called_once()
+            engine.return_value.close.assert_called_once()
+
     def test_shared_model_priority_and_offline_choice(self):
         for folder in (paths.user_dir() / "models", self.program / "models"):
             folder.mkdir(parents=True)

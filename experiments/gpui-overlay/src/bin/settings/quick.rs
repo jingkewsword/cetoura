@@ -101,6 +101,8 @@ impl Editor {
         } else {
             self.inputs.remove("model_dir");
         }
+        self.inputs
+            .retain(|key, _| !key.starts_with("profile_") && !key.starts_with("llm_"));
         self.draft = original;
         if let Some(id) = id {
             self.select_profile(id);
@@ -230,8 +232,10 @@ impl Editor {
             form = form.child(hint("此方案已启用在线热词，听写时随音频发送。"));
         }
         page.child(self.online_credentials(form, window, cx))
-            .child(hint(
-                "设置时不发送音频。切到其他方案会丢弃此处尚未保存的更改。",
+            .child(row(
+                "无需本地模型",
+                "确认测试后发送 1 秒合成静音，可能计费。切换方案会丢弃此处更改。",
+                self.command("test_asr", "测试连接", cx),
             ))
     }
 
@@ -251,13 +255,13 @@ impl Editor {
         let status = local_model(&self.draft, &self.saved);
         let label = match status {
             LocalModel::Ready => "已找到本地识别模型",
-            LocalModel::Changed => "已更换目录，完成时检查模型文件",
+            LocalModel::Changed => "已更换目录，下一步检查模型和词表",
             LocalModel::Missing => "此目录缺少模型或词表",
         };
         panel()
-            .py(px(16.))
-            .gap(px(10.))
-            .child("音频在本机识别，无需 API Key。")
+            .py(px(12.))
+            .gap(px(6.))
+            .child("推荐 SenseVoice 快速模型 · 在本机识别，无需 API Key。")
             .child(divider())
             .child(path_row(
                 label,
@@ -276,23 +280,20 @@ impl Editor {
                     },
                 ))
             })
-            .when(!custom && status != LocalModel::Ready, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(px(10.))
-                        .child(self.command("download_models", "下载基础模型…", cx))
-                        .child(hint("约 240 MB，确认后联网下载。")),
-                )
+            .when(status != LocalModel::Ready, |el| {
+                el.child(divider()).child(path_row("基础套件 · 约 240 MB", &self.draft.download_path,
+                    self.command("download_models", "下载基础模型…", cx)))
+                    .child(hint("确认后访问 huggingface.co，失败时尝试 hf-mirror.com。校验后可填入草稿。"))
             })
-            .when(!custom, |el| {
-                el.child(hint("使用默认目录的方案共用这里的模型。"))
-            })
+            .child(divider())
+            .child("定稿引擎 · 全局设置")
+            .child(self.choices("backend", |s| &mut s.backend, &[
+                ("fast","快速 CPU"), ("cpu","千问 CPU"), ("cuda06","千问 CUDA 0.6B"), ("cuda17","千问 CUDA 1.7B")
+            ], cx))
+            .child(hint("基础下载不含千问。CPU 另备 qwen3-asr；GPU 需 qwen-fp16 或 qwen-17-fp16、兼容驱动和配套 CUDA 运行库。按 models.md 手动准备完整目录，缺件将回退。"))
     }
 
-    fn quick_cleanup(&self, cx: &mut Context<Self>) -> Div {
+    fn quick_cleanup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let d = &self.draft;
         let p = d.active();
         let quick = self.quick.as_ref().unwrap();
@@ -327,7 +328,19 @@ impl Editor {
                     s.draft.cleanup = "raw".into();
                 },
             ));
-        if let Some(mode @ ("preview" | "api" | "off")) = original {
+        choices = choices.child(self.quick_option(
+            "quick-smart",
+            "智能整理",
+            d.cleanup == "api",
+            cx,
+            |s| {
+                s.draft.cleanup = "api".into();
+                if s.draft.smart.task == "points" {
+                    s.draft.smart.task = "polish".into();
+                }
+            },
+        ));
+        if let Some(mode @ ("preview" | "off")) = original {
             let label = if mode == "off" {
                 "保留兼容模式"
             } else {
@@ -389,7 +402,7 @@ impl Editor {
         } else if !d.smart_mode() {
             summary = summary.child(hint("不调用文字模型。识别引擎本身仍可能调整文字。"));
         }
-        section("选择上屏前的文字处理方式")
+        let page = section("选择上屏前的文字处理方式")
             .child(choices)
             .child(summary)
             .child(hint(format!("{} · {} · {title}", p.name, p.label())))
@@ -401,15 +414,77 @@ impl Editor {
                 }))
             })
             .child(hint(
-                "以后可在「听写方案」切换识别方式，在「文字整理」调整规则或配置智能整理。",
-            ))
+                "可在「文字整理」修改规则。智能整理需配置服务，自动模式会在每次听写后发送文字和整理要求。",
+            ));
+        if d.smart_mode() {
+            page.child(self.service(window, cx))
+        } else {
+            page
+        }
+    }
+
+    fn quick_trial(&self, cx: &mut Context<Self>) -> Div {
+        let d = &self.draft;
+        let state = self.quick.as_ref().unwrap();
+        let usage = match d.mode.as_str() {
+            "hold" => "按住说话，松开结束。",
+            "toggle" => "按一次开始，再按一次结束。",
+            _ => "短按开始，再按结束。也可按住至少 0.35 秒，松开结束。",
+        };
+        let device = d
+            .devices
+            .get(d.device as usize)
+            .map(String::as_str)
+            .unwrap_or("不可用");
+        let mic = if d.devices.len() == 1 {
+            "未检测到输入设备，请检查系统权限或连接。"
+        } else {
+            "设备已列出，试说时才会打开麦克风。"
+        };
+        section("在这里试说一句")
+            .child(
+                panel()
+                    .py(px(15.))
+                    .gap(px(10.))
+                    .child(format!("麦克风 · {device}"))
+                    .child(hint(mic))
+                    .child(divider())
+                    .child("识别引擎 · 当前草稿")
+                    .child(hint(state.status.clone()))
+                    .child(row(
+                        "试说 5 秒",
+                        if d.active().kind == "local" {
+                            "只试用本机基础模型。不整理、不上屏、不归档。"
+                        } else {
+                            "确认后录音并上传，可能计费。不整理、不上屏、不归档。"
+                        },
+                        self.command("try_voice", "试说…", cx),
+                    ))
+                    .when(!state.result.is_empty(), |s| {
+                        s.child(
+                            div()
+                                .rounded(px(8.))
+                                .p(px(12.))
+                                .bg(rgb(TINT))
+                                .child(state.result.clone()),
+                        )
+                    }),
+            )
+            .child(
+                panel()
+                    .py(px(15.))
+                    .gap(px(8.))
+                    .child(format!("应用后使用 {} 听写", d.hotkey))
+                    .child(hint(usage))
+                    .child(hint("引导期间暂停听写热键。可直接完成，试说不会保存配置。")),
+            )
     }
 
     pub(super) fn quick_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        if self.quick.as_ref().unwrap().step == 1 {
-            self.quick_recognition(window, cx)
-        } else {
-            self.quick_cleanup(cx)
+        match self.quick.as_ref().unwrap().step {
+            1 => self.quick_recognition(window, cx),
+            2 => self.quick_cleanup(window, cx),
+            _ => self.quick_trial(cx),
         }
     }
 }

@@ -134,7 +134,7 @@ def run_action(controller, action, values, background, progress, answer=None, ca
     if action == "download_models":
         directory = paths.downloaded_models()
         if not answer:
-            raise Question(f"将校验已有套件，或下载约 240 MB 到\n{directory}\n"
+            raise Question(f"将校验已有套件，或从 huggingface.co 下载（失败后尝试 hf-mirror.com）。约 240 MB，保存到\n{directory}\n"
                            "不会修改现有文件。校验成功后可另行选用。", "继续")
         profile = online_asr.active(values)
         custom = profile["kind"] == "local" and profile["id"] != "local"
