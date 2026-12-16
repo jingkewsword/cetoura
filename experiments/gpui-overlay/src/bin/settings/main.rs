@@ -84,6 +84,7 @@ struct Probe {
 struct Editor {
     tools: tools::Tools,
     branding: chrome::Branding,
+    window_icons: chrome::WindowIcons,
     draft: Settings,
     saved: Settings,
     settings_scroll: ScrollHandle,
@@ -709,7 +710,7 @@ impl Editor {
             let contents = match id {
                 "manage_words" => self.word_page(window, cx),
                 "review" => self.review_page(window, cx),
-                "about" => self.about_page(cx),
+                "about" => self.about_page(window, cx),
                 _ => self.document_page(),
             };
             area = area.child(
@@ -812,6 +813,7 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window_icons.update(window);
         if self.probe.as_ref().is_some_and(|p| p.draft != self.draft) {
             self.stop_probe();
         }
@@ -893,6 +895,7 @@ fn main() -> std::io::Result<()> {
                     .detach();
                     let mut editor = Editor {
                         tools: tools::Tools::default(),
+                        window_icons: chrome::WindowIcons::default(),
                         branding: chrome::Branding::new(settings.initial_page == "about"),
                         saved: settings.clone(),
                         draft: settings.clone(),

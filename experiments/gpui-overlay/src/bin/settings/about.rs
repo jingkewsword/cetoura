@@ -1,21 +1,38 @@
 use super::*;
 use gpui::{Image, ImageFormat, Img, img};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, OnceLock};
 
 const REPOSITORY: &str = "https://github.com/jingkewsword/cetoura";
 
-pub(super) fn logo(size: f32) -> Img {
-    static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Ico,
-            include_bytes!("../../../../../assets/icon.ico").to_vec(),
-        ))
-    });
-    img(Arc::clone(&LOGO)).flex_none().size(px(size))
+// The same geometry as the window icon, rasterized offline. Match the physical
+// pixel grid so the renderer needn't minify a 256px texture on each draw.
+macro_rules! logo_frames {
+    ($($side:literal),+ $(,)?) => {
+        [$(($side, include_bytes!(concat!("../../../../../assets/settings/whale-", stringify!($side), ".png")) as &[u8], OnceLock::new())),+]
+    };
+}
+
+type Frame = (u32, &'static [u8], OnceLock<Arc<Image>>);
+static FRAMES: [Frame; 22] = logo_frames![
+    34, 43, 51, 60, 68, 77, 80, 85, 94, 100, 102, 119, 120, 136, 140, 160, 180, 200, 220, 240, 280,
+    320,
+];
+
+pub(super) fn logo(size: f32, window: &Window) -> Img {
+    let scale = window.scale_factor();
+    let physical = (size * scale).round() as u32;
+    let (_, data, cache) = FRAMES
+        .iter()
+        .min_by_key(|(side, ..)| side.abs_diff(physical))
+        .unwrap();
+    let bitmap = cache.get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, data.to_vec())));
+    img(Arc::clone(bitmap))
+        .flex_none()
+        .size(px(physical as f32 / scale))
 }
 
 impl Editor {
-    pub(super) fn about_page(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn about_page(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let visible = self.branding.visible.clone();
         let scroll = self.tool_scroll.clone();
         let identity = div()
@@ -36,7 +53,7 @@ impl Editor {
             .pt(px(18.))
             .pb(px(30.))
             .gap(px(9.))
-            .child(logo(80.))
+            .child(logo(80., window))
             .child(
                 div()
                     .mt(px(7.))

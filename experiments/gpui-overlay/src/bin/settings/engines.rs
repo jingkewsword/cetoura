@@ -244,7 +244,7 @@ impl Editor {
                             )),
                     ),
                 )
-                .child(hint("使用在线听写时，请新建或复制方案，再选择识别引擎。"));
+                .child(hint("使用在线听写时，请新建或复制方案，再选择识别引擎。").mb(px(16.)));
         }
         let mut form = panel()
             .py(px(15.))

@@ -128,7 +128,7 @@ impl Branding {
                     .items_center()
                     .gap(px(10.))
                     .opacity(opacity)
-                    .child(about::logo(34.))
+                    .child(about::logo(34., window))
                     .child(
                         div()
                             .font_family("Segoe UI")
@@ -148,5 +148,64 @@ impl Branding {
                     .font_weight(FontWeight::BOLD)
                     .child("设置"),
             )
+    }
+}
+
+// GPUI registers one icon per window class at the system DPI. Give just this
+// settings window correctly sized icons when it moves between displays.
+#[derive(Default)]
+pub(super) struct WindowIcons {
+    scale: f32,
+    owned: [isize; 2],
+}
+
+impl WindowIcons {
+    pub fn update(&mut self, window: &Window) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DestroyIcon, GWLP_HINSTANCE, GetWindowLongPtrW, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+            LoadImageW, SendMessageW, WM_SETICON,
+        };
+        let scale = window.scale_factor();
+        if self.scale == scale {
+            return;
+        }
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+            return;
+        };
+        let hwnd = raw.hwnd.get() as _;
+        self.scale = scale;
+        // SAFETY: HWND belongs to the live window on this thread. LoadImage
+        // without LR_SHARED gives ownership to us. Never destroy class icons.
+        unsafe {
+            let module = GetWindowLongPtrW(hwnd, GWLP_HINSTANCE) as _;
+            for (i, (slot, dip)) in [(ICON_SMALL, 16.), (ICON_BIG, 32.)].into_iter().enumerate() {
+                let size = (dip * scale).round() as i32;
+                let icon = LoadImageW(module, 1 as _, IMAGE_ICON, size, size, 0);
+                if !icon.is_null() {
+                    SendMessageW(hwnd, WM_SETICON, slot as _, icon as _);
+                    let old = std::mem::replace(&mut self.owned[i], icon as _);
+                    if old != 0 {
+                        DestroyIcon(old as _);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for WindowIcons {
+    fn drop(&mut self) {
+        for &icon in &self.owned {
+            if icon != 0 {
+                // SAFETY: Only non-shared handles loaded by update are stored.
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon(icon as _);
+                }
+            }
+        }
     }
 }
