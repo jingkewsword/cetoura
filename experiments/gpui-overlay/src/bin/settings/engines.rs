@@ -295,6 +295,27 @@ impl Editor {
                     |s| &mut s.active_mut().fallback,
                     cx,
                 ));
+            if kind == "qwen_stream" {
+                form = form
+                    .child(divider())
+                    .child(self.switch(
+                        "启用本方案在线热词",
+                        "开启后，听写时仅将下方词条随音频发给阿里云百炼。原文模式也生效。个人词库和本地热词不会随请求发送。",
+                        |s| &mut s.active_mut().online_hotwords_enabled,
+                        cx,
+                    ))
+                    .child(self.labeled_field(
+                        "profile_hotwords",
+                        "在线热词",
+                        "用逗号分隔，例如 云棉，澜霁",
+                        window,
+                        cx,
+                    ))
+                    .child(hint("词条保存在本机配置中，测试连接不发送。最多 2000 词，普通权重 4。含中文等非 ASCII 字符时每词最多 15 字符，纯 ASCII 最多 7 段。"))
+                    .when(self.draft.active().region == "新加坡", |el| {
+                        el.child(warning("新加坡子业务空间暂不支持热词，请在主业务空间使用。"))
+                    });
+            }
         }
         div().child(selected).child(
             section("编辑方案").child(form).child(

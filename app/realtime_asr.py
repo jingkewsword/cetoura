@@ -14,7 +14,7 @@ from websockets.sync.client import connect
 
 from . import envfile
 from .audio import SAMPLE_RATE
-from .online_asr import RecognitionError
+from .online_asr import RecognitionError, stream_vocabulary
 from .postprocess import has_content
 
 
@@ -40,6 +40,8 @@ def _command(action, task_id, p):
         params = {"format": "pcm", "sample_rate": SAMPLE_RATE}
         if p["kind"] == "qwen_stream" and p.get("keep_dialect") is True:
             params["keep_dialect"] = True
+        if vocabulary := stream_vocabulary(p):
+            params["vocabulary"] = vocabulary
         payload.update(task_group="audio", task="asr", function="recognition",
                        model=MODELS[p["kind"]], parameters=params)
     header = {"action": action, "task_id": task_id, "streaming": "duplex"}
@@ -61,6 +63,7 @@ class RealtimeSession:
         self._error = None
         self._text = ""
         if probe:
+            p = dict(p, online_hotwords_enabled=False)  # 静音连通性测试不发送词条
             self._frames.put_nowait(np.zeros(SAMPLE_RATE, dtype=np.float32))
         threading.Thread(target=self._run, args=(dict(p), key),
                          name="bailian-realtime", daemon=True).start()

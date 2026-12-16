@@ -227,6 +227,21 @@ class RealtimeTests(unittest.TestCase):
             with self.assertRaises(online_asr.RecognitionError):
                 api.RealtimeSession(QWEN, "dummy").finish()
 
+    def test_online_terms_only_in_opted_in_first_packet(self):
+        for kind, enabled, probe in [("qwen_stream", True, False), ("qwen_stream", False, False),
+                                     ("funasr", True, False), ("qwen_stream", True, True)]:
+            peer = self.connect.return_value = Server()
+            peer.on_finish = lambda: peer.sentence(1, "原文", True)
+            p = dict(QWEN, kind=kind, online_hotwords="云棉、澜霁", online_hotwords_enabled=enabled)
+            self.assertEqual(api.RealtimeSession(p, "dummy", probe=probe).finish(), "原文")
+            first, last = peer.commands
+            params = first["payload"]["parameters"]
+            if kind == "qwen_stream" and enabled and not probe:
+                self.assertEqual(params["vocabulary"], {"云棉": 4, "澜霁": 4})
+            else:
+                self.assertNotIn("vocabulary", params)
+            self.assertEqual(last["payload"], {"input": {}})
+
     def test_fun_probe_only_uploads_synthetic_silence(self):
         session = api.RealtimeSession(FUN, "dummy", probe=True)
         session.feed(FRAME)

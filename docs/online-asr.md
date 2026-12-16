@@ -19,6 +19,16 @@
 
 **开始录音即联网。** 关闭预览只影响显示。取消会丢弃结果，无法撤回已上传的音频。流式可能更贵，请按[百炼价目表](https://help.aliyun.com/zh/model-studio/model-pricing)核对地域、模型和计费单位。连接测试在窗口内确认后才发送样本。等待时可以切换页面、取消或关窗，最多等待 10 秒。已经发出的请求仍可能计费。
 
+确认全部句末并收到匹配的 [task-finished](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-server-events) 后，解码线程即可取走有效定稿。原网络线程继续关闭连接。只有预览、有未完成的句子或任务超时都不会发送草稿。
+
+### 千问流式在线热词
+
+在「听写方案」选择千问 3.1 Flash 流式，开启「启用本方案在线热词」，输入少量专名（例如 `云棉，Demo Service`），点击「应用」或「确定」。每套方案默认关闭，关闭后保留本机配置中的明文词条。换引擎需重新启用。静音连接测试不带词条。
+
+开启后，每次听写只把本方案填写的在线词条随音频发给阿里云百炼。不会从个人词库或本地千问热词导入。原文模式也有效，只提高模型选择这些写法的倾向，不保证命中。原文仍跳过本地替换。
+
+按[客户端事件](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-client-events)在 run-task 的 `payload.parameters.vocabulary` 传入词到整数的映射。鲸尾固定用普通权重 4（普通范围 1–5），不用超级热词（权重 50，至多 50 个）或预编译词表。按[模型、地域和词条限制](https://help.aliyun.com/zh/model-studio/improve-asr-accuracy)，本型号每次最多 2000 个不同词。含非 ASCII 字符时总长不超过 15 字符，含空格。纯 ASCII 按空格分隔最多 7 段。用中英文逗号或顿号分隔词条。新加坡子业务空间暂不支持热词。
+
 ### 千问 3.1 Flash 非流式
 
 非流式在录音中取消不会上传。请求发出后再取消，Cetoura 会丢弃迟到的结果，已经上传的音频无法撤回。
