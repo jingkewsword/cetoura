@@ -259,11 +259,15 @@ impl Editor {
             .when(!d.portable_available, |el| {
                 el.child(hint("程序目录不可写，使用当前 Windows 用户的词库。"))
             })
-            .child(hint(if d.dict_location == "portable" {
-                d.dict_portable_path.clone()
-            } else {
-                d.dict_user_path.clone()
-            }))
+            .child(
+                path_text(if d.dict_location == "portable" {
+                    &d.dict_portable_path
+                } else {
+                    &d.dict_user_path
+                })
+                .text_size(px(13.))
+                .text_color(rgb(MUTED)),
+            )
             .when(d.portable_available, |el| {
                 el.child(hint(
                     "点「应用」或「确定」切换位置。可选择合并一次，之后两份词库各自保存。",
@@ -315,9 +319,9 @@ impl Editor {
                 self.command("timing_summary", "查看耗时统计", cx),
             ))
             .child(divider())
-            .child(row(
+            .child(path_row(
                 "耗时日志",
-                self.draft.timing_path.clone(),
+                &self.draft.timing_path,
                 self.command("open_timing", "打开目录", cx),
             ))
             .child(hint("每份最多 1 MiB，另保留 3 份旧文件。关闭后停止新增，历史保留。退出后可删除 timing.jsonl 及其 .1 到 .3 备份。记录时间可与其他日志关联。").pb(px(14.)));
@@ -350,13 +354,13 @@ impl Editor {
                 self.command("refresh_status", "刷新统计", cx),
             ))
             .child(divider())
-            .child(row(
+            .child(path_row(
                 if d.archive_shared {
                     "归档目录 · 当前用户的各版本共用"
                 } else {
                     "归档目录 · 随当前配置保存"
                 },
-                d.archive_path.clone(),
+                &d.archive_path,
                 self.command("open_archive", "打开目录", cx),
             ))
             .child(
@@ -366,9 +370,9 @@ impl Editor {
             .child(divider())
             .child(self.clear_records_row(cx));
         let logs = panel()
-            .child(row(
+            .child(path_row(
                 "运行日志",
-                d.log_path.clone(),
+                &d.log_path,
                 self.command("open_logs", "打开目录", cx),
             ))
             .child(
@@ -390,9 +394,9 @@ impl Editor {
         let storage = panel()
             .child(self.clear_records_row(cx))
             .child(divider())
-            .child(row(
+            .child(path_row(
                 "本应用保存的密钥",
-                d.env_path.clone(),
+                &d.env_path,
                 self.command("clear_keys", "清除密钥…", cx)
                     .text_color(rgb(0xb33922)),
             ))
@@ -400,9 +404,9 @@ impl Editor {
                 hint("保留环境变量、DSH、旧版通用密钥和其他字段，相关服务仍可能可用。").pb(px(12.)),
             )
             .child(divider())
-            .child(row(
+            .child(path_row(
                 "设置与听写方案",
-                d.config_path.clone(),
+                &d.config_path,
                 self.command("reset_settings", "还原默认设置…", cx)
                     .text_color(rgb(0xb33922)),
             ))

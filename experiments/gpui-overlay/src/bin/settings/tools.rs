@@ -145,13 +145,18 @@ impl Editor {
                             .text_size(px(20.))
                             .child("请确认操作"),
                     )
-                    .child(
-                        div()
-                            .id("question")
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(q.message.clone()),
-                    )
+                    .child(div().id("question").min_h_0().overflow_y_scroll().children(
+                        q.message.lines().map(|line| {
+                            if std::path::Path::new(line).is_absolute() {
+                                path_text(line)
+                                    .text_size(px(13.))
+                                    .text_color(rgb(MUTED))
+                                    .py(px(4.))
+                            } else {
+                                div().child(line.to_owned())
+                            }
+                        }),
+                    ))
                     .child(
                         actions.child(
                             self.tool_button("accept-action", q.label.clone(), cx, |s, _| {

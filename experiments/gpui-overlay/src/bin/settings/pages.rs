@@ -61,6 +61,33 @@ pub(super) fn row(
         .child(control)
 }
 
+// Break at directory boundaries without changing the actual path or appending
+// invisible characters to strings passed through the settings protocol.
+pub(super) fn path_text(path: &str) -> Div {
+    div().flex().flex_wrap().min_w_0().children(
+        path.split_inclusive('\\')
+            .map(|part| div().max_w_full().child(part.to_owned())),
+    )
+}
+
+pub(super) fn path_row(title: &'static str, path: &str, control: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .py(px(14.))
+        .child(
+            div().flex_1().min_w_0().child(title).child(
+                path_text(path)
+                    .mt(px(3.))
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(rgb(MUTED)),
+            ),
+        )
+        .child(control)
+}
+
 pub(super) fn divider() -> Div {
     div().h(px(1.)).bg(rgb(LINE))
 }
