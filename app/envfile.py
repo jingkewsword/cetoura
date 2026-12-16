@@ -20,9 +20,10 @@
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
-from .privacy import ensure_safe, file_stamp, replace_file
+from .privacy import FileStamp, ensure_safe, file_stamp, replace_file
 
 _ENV_NAME = ".env"
 # 通用键名也可能是用户手填或从旧目录迁入的。新写入的密钥单独命名，
@@ -82,7 +83,7 @@ def _line_key(line: str) -> str:
     return name.removeprefix("export ").strip() if sep else ""
 
 
-def _edit(target: Path, stamp, updates: dict[str, str], remove) -> int:
+def _edit(target: Path, stamp, updates: dict[str, str], remove) -> tuple[int, FileStamp | None]:
     """保留无关行、BOM 和原换行符。遇到未知编码时中止，不覆盖原文件。"""
     ensure_safe(target)
     if file_stamp(target) != stamp:
@@ -108,14 +109,14 @@ def _edit(target: Path, stamp, updates: dict[str, str], remove) -> int:
             out.append("\n")
         out.extend(f"{key}={value}\n" for key, value in updates.items())
     if removed or updates:
-        replace_file(target, "".join(out).encode(encoding), stamp)
-    return len(removed)
+        stamp = replace_file(target, "".join(out).encode(encoding), stamp)
+    return len(removed), stamp
 
 
 def clear_saved_keys(target: Path, stamp) -> int:
     if target != env_path():
         raise ValueError("密钥文件位置已变更，请重新确认。")
-    return _edit(target, stamp, {}, _saved)
+    return _edit(target, stamp, {}, _saved)[0]
 
 
 def upsert(updates: dict[str, str], path: Path | None = None) -> Path:
@@ -128,6 +129,34 @@ def upsert(updates: dict[str, str], path: Path | None = None) -> Path:
     local = {_LOCAL_NAMES.get(key, key): value for key, value in updates.items()}
     _edit(target, file_stamp(target), local, lambda _: False)
     return target
+
+
+@contextmanager
+def staged_keys(updates):
+    """设置写入失败时回滚本次密钥更新，不覆盖并行修改。"""
+    if not updates:
+        yield
+        return
+    target = env_path()
+    ensure_safe(target)
+    before = file_stamp(target)
+    original = target.read_bytes() if before else None
+    local = {_LOCAL_NAMES.get(key, key): value for key, value in updates.items()}
+    _, saved = _edit(target, before, local, lambda _: False)
+    try:
+        yield
+    except Exception:
+        try:
+            ensure_safe(target)
+            if not saved or file_stamp(target) != saved:
+                raise ValueError("密钥文件已变更。")
+            if original is None:
+                target.unlink()
+            else:
+                replace_file(target, original, saved)
+        except (OSError, ValueError):
+            raise ValueError("未保存设置，密钥文件未能还原，请检查当前配置目录的 .env。") from None
+        raise
 
 
 REGIONS = {"北京": "cn-beijing", "新加坡": "ap-southeast-1"}

@@ -781,9 +781,8 @@ class Controller:
         if reset_scope is not None:
             cfg_mod.save_reset(new_cfg, reset_scope)
         else:
-            if asr_keys:
-                envfile.upsert(asr_keys)
-            cfg_mod.save(new_cfg)
+            with envfile.staged_keys(asr_keys):
+                cfg_mod.save(new_cfg)
             try:
                 envfile.remove_asr_keys(self.cfg, new_cfg)
             except (OSError, ValueError):

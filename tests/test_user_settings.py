@@ -101,6 +101,27 @@ class UserSettingsTests(unittest.TestCase):
             self.assertEqual(sorted(p.suffix for p in added), [".json"] * text + [".wav"] * audio)
             self.assertTrue(all(p.exists() for p in before))
 
+    def test_failed_apply_restores_credentials_and_keeps_the_active_profile(self):
+        c = self.controller()
+        values = dict(c.native_settings._snapshot(), provider="deepseek", llm_key="synthetic-key")
+        for original in (None, b"OTHER=keep\r\nCETOURA_DEEPSEEK_API_KEY=old\r\n"):
+            if original is not None:
+                envfile.env_path().write_bytes(original)
+            with patch.object(config, "save", side_effect=PermissionError), self.assertRaises(PermissionError):
+                c.native_settings._apply(values)
+            self.assertFalse(c.cfg.get("llm_provider"))
+            if original is None:
+                self.assertFalse(envfile.env_path().exists())
+            else:
+                self.assertEqual(envfile.env_path().read_bytes(), original)
+
+    def test_failed_apply_does_not_rollback_over_external_change(self):
+        with self.assertRaisesRegex(ValueError, "未能还原"):
+            with envfile.staged_keys({"DEEPSEEK_API_KEY": "test"}):
+                envfile.env_path().write_bytes(b"OTHER=external")
+                raise PermissionError
+        self.assertEqual(envfile.env_path().read_bytes(), b"OTHER=external")
+
     def test_reset_and_clean_commands_are_independent_and_confirmed(self):
         key_ref = "CETOURA_ASR_" + "A" * 32
         config.save(dict(hotkey="f9", save_audio=True, save_transcript=True, log_timing=True,

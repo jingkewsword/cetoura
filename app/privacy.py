@@ -49,7 +49,7 @@ def file_stamp(path: Path) -> FileStamp | None:
     return FileStamp((info.st_dev, info.st_ino), info.st_size, info.st_mtime_ns)
 
 
-def replace_file(path: Path, data: bytes, expected: FileStamp | None) -> None:
+def replace_file(path: Path, data: bytes, expected: FileStamp | None) -> FileStamp:
     """先把新内容完整写入同目录，再替换仍是原版本的目标。"""
     ensure_safe(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,12 +59,14 @@ def replace_file(path: Path, data: bytes, expected: FileStamp | None) -> None:
         with stream:
             stream.write(data)
         ensure_safe(path)
-        if file_stamp(path) != expected:
+        staged = file_stamp(temp)
+        if staged is None or file_stamp(path) != expected:
             raise ValueError("文件已变更，请重新操作。")
         if expected is None:
             temp.rename(path)  # Windows 上不覆盖刚出现的同名文件。
         else:
             temp.replace(path)
+        return staged
     except BaseException:
         temp.unlink(missing_ok=True)
         raise

@@ -189,9 +189,11 @@ def save_reset(cfg: dict, scope) -> None:
 
 
 def save(cfg: dict) -> None:
+    from . import privacy
+
     path = paths.config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_serialize(cfg), encoding="utf-8")
+    privacy.ensure_safe(path)
+    privacy.replace_file(path, _serialize(cfg).encode("utf-8"), privacy.file_stamp(path))
 
 
 def save_default_if_missing() -> None:
