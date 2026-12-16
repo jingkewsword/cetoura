@@ -101,10 +101,29 @@ impl Editor {
                 "可设为 5 至 600 秒。千问录完上传模式最多支持 300 秒。",
                 div().w(px(92.)).child(seconds),
             ));
-        let output = panel()
+        let delivery_hint = match self.draft.delivery_mode.as_str() {
+            "keyboard" => "逐字模拟键盘，不使用剪贴板。长文可能较慢，换行或输入失败时保留定稿。",
+            "paste" => "临时使用剪贴板。标准编辑框直接粘贴，其他应用请在 30 秒内手动粘贴。",
+            _ => "标准编辑框优先整段插入。其他应用短句模拟键盘，满 80 字或有换行时先询问。",
+        };
+        let output = group()
+            .child("上屏方式")
+            .child(self.choices(
+                "delivery-mode",
+                |s| &mut s.delivery_mode,
+                &[
+                    ("smart", "智能上屏"),
+                    ("keyboard", "模拟键盘"),
+                    ("paste", "整段粘贴"),
+                ],
+                cx,
+            ))
+            .child(hint(delivery_hint))
+            .child(hint("剪贴板内容可能留在历史或同步到其他设备。临时粘贴只支持空剪贴板或纯文本，仅在内容未变时尝试恢复。"))
+            .child(divider())
             .child(self.switch(
                 "自动上屏",
-                "关闭后点浮窗确认。无法直接输入时会复制全文并提示。",
+                "关闭后点浮窗确认。若上屏不完整，请先核对原框。",
                 |s| &mut s.paste,
                 cx,
             ))
@@ -376,7 +395,7 @@ impl Editor {
             ));
         let privacy = group()
             .child("录音与文字")
-            .child(hint("默认在本机识别，录音只保留在内存中。最近一次成功听写的文字留在内存中供手动整理，退出时释放。直接上屏不改剪贴板，无法直接输入时会复制全文并提示。"))
+            .child(hint("默认在本机识别，录音只保留在内存中。最近一次听写原文和最近提交的定稿留在内存中，退出时释放。模拟键盘不使用剪贴板。智能上屏的短句回退和整段粘贴可能使用剪贴板，内容可能留在历史或同步到其他设备。"))
             .child(divider())
             .child("联网与模型服务")
             .child(hint("在线听写的流式方案从录音开始就联网并上传音频，取消录音无法撤回已上传的部分。其他在线方案在录音结束后整段上传。测试连接经确认后会发送合成静音或固定短句，可能产生费用。"))

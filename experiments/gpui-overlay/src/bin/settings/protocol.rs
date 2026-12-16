@@ -97,6 +97,8 @@ pub struct Settings {
     pub hotkey: String,
     pub mode: String,
     pub paste: bool,
+    #[serde(default = "default_delivery_mode")]
+    pub delivery_mode: String,
     pub backend: String,
     pub profile: String,
     pub remote: bool,
@@ -153,6 +155,10 @@ pub struct Settings {
     pub debug_capture: bool,
     pub log_transcript: bool,
     pub stream_available: bool,
+}
+
+fn default_delivery_mode() -> String {
+    "smart".into()
 }
 
 impl Settings {

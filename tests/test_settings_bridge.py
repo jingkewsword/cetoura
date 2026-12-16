@@ -42,6 +42,18 @@ class SettingsBridgeTests(unittest.TestCase):
         self.bridge.handle("settings_request", self.proc, request)
         return json.loads(self.proc.stdin.write.call_args.args[0])
 
+    def test_delivery_mode_round_trip_and_legacy_settings(self):
+        self.assertEqual(self.data["delivery_mode"], "smart")
+        for mode in ("smart", "keyboard", "paste"):
+            cfg, _ = prepare(self.cfg, dict(self.data, delivery_mode=mode, paste=False), self.devices)
+            self.assertEqual(snapshot(cfg, "就绪")["delivery_mode"], mode)
+            self.assertFalse(cfg["paste"])
+            old = dict(self.data)
+            old.pop("delivery_mode")
+            self.assertEqual(prepare(cfg, old, self.devices)[0]["delivery_mode"], mode)
+        with self.assertRaises(ValueError):
+            prepare(self.cfg, dict(self.data, delivery_mode="unknown"), self.devices)
+
     def test_draft_isolated_per_profile(self):
         self.assertNotIn("private", str(self.data))
         self.assertEqual(self.data["cleanup"], "local")

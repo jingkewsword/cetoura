@@ -1,11 +1,12 @@
 """Regression checks for routing, cancellation and foreground delivery."""
 
+import ctypes
 import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
 
-from app import config, online_asr
+from app import config, hotkeys, online_asr, winutil
 from app.main import Controller
 from app import settings_profiles
 
@@ -56,9 +57,20 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(c.paste_target, TARGET)
         c.stop_recording.assert_called_once()
 
+    @patch("pyperclip.copy")
+    def test_no_previous_output_or_active_recording(self, copy):
+        c = controller()
+        c.state, c.last_output = "idle", ""
+        c.handle("copy_last", None)
+        self.assertIn("还没有", c.overlay.flash.call_args.args[0])
+        c.state, c.last_output = "recording", "旧稿"
+        c.handle("copy_last", None)
+        copy.assert_not_called()
+        c.overlay.flash.assert_called_once()
+
     @patch("app.hotkeys.user32.GetAsyncKeyState", return_value=0)
     @patch("app.winutil.needs_admin_for_foreground", return_value=False)
-    @patch("app.winutil.blocked_input", return_value=False)
+    @patch("app.winutil.prepare_input", return_value=None)
     @patch("app.hotkeys.send_text")
     @patch("pyperclip.copy")
     def test_recheck_focus_and_send_result(self, copy, send, *_):
@@ -73,8 +85,37 @@ class DeliveryTests(unittest.TestCase):
             send.assert_called_once_with("新内容")
             copy.assert_not_called()
             send.side_effect = OSError
+            self.assertEqual(c.paste("新内容", TARGET), winutil.InputIssue.UNCERTAIN)
+            copy.assert_not_called()
+            send.side_effect = hotkeys.IncompleteInput(0, 6)
             self.assertTrue(c.paste("新内容", TARGET))
         copy.assert_called_with("新内容")
+
+    @patch("app.main.tray_mod.set_state")
+    @patch("app.hotkeys.user32.GetAsyncKeyState", return_value=0)
+    @patch("app.winutil.needs_admin_for_foreground", return_value=False)
+    @patch("app.winutil.input_target", return_value=TARGET)
+    @patch("app.winutil.prepare_input", return_value=None)
+    @patch("app.hotkeys.user32.SendInput")
+    @patch("pyperclip.copy")
+    def test_partial_input_requires_manual_recovery(self, copy, send, *_):
+        for accepted in (1, 2, 3, 5):
+            with self.subTest(accepted=accepted):
+                send.reset_mock()
+                copy.reset_mock()
+                send.return_value = accepted
+                c = controller()
+                c.handle("final", (3, ("鲸鱼", "小🐋")))
+                self.assertEqual(c.state, "idle")
+                self.assertEqual(c.pending_text, "")
+                self.assertEqual(c.last_dictation, "鲸鱼")
+                self.assertIn("先核对", c.overlay.flash.call_args.args[0])
+                self.assertNotIn("Ctrl+V", c.overlay.flash.call_args.args[0])
+                c.confirm_action()
+                copy.assert_not_called()
+                c.handle("copy_last", None)
+                copy.assert_called_once_with("小🐋")
+                send.assert_called_once()
 
     @patch("app.main.tray_mod.set_state")
     @patch("pyperclip.copy")
@@ -92,17 +133,32 @@ class DeliveryTests(unittest.TestCase):
                 c.overlay.flash.assert_not_called()
 
     @patch("app.main.tray_mod.set_state")
-    def test_retry_after_copy_failure(self, _):
+    @patch("app.winutil.input_target", return_value=None)
+    @patch("app.hotkeys.user32.GetAsyncKeyState", return_value=0)
+    def test_retry_after_copy_failure(self, *_):
         c = controller()
         with patch("pyperclip.copy", side_effect=OSError):
             c.handle("final", (3, ("原文", "输出")))
         self.assertEqual(c.state, "awaiting_confirm")
         self.assertEqual(c.pending_text, "输出")
-        c.paste = Mock(return_value=None)
-        c.confirm_action()
-        c.paste.assert_called_once_with("输出", TARGET)
+        with patch("pyperclip.copy") as copy:
+            c.confirm_action()
+            copy.assert_called_once_with("输出")
         self.assertEqual(c.state, "idle")
         self.assertEqual(c.last_dictation, "原文")
+        self.assertEqual(c.last_output, "输出")
+
+    @patch("app.main.tray_mod.set_state")
+    @patch("pyperclip.copy")
+    def test_cancelled_confirmation_keeps_previous_output(self, copy, _):
+        c = controller()
+        c.cfg["paste"] = False
+        c.last_output = "已提交"
+        c.handle("final", (3, ("新原文", "未确认")))
+        self.assertEqual(c.state, "awaiting_confirm")
+        c.cancel_recording()
+        c.handle("copy_last", None)
+        copy.assert_called_once_with("已提交")
 
     @patch("app.main.tray_mod.set_state")
     def test_stale_requests(self, _):
@@ -182,3 +238,277 @@ class DeliveryTests(unittest.TestCase):
         for provider in ("auto", "", "local"):
             with self.assertRaises(ValueError):
                 settings_profiles.prepare(cfg, dict(values, provider=provider))
+
+
+class NativeEditTests(unittest.TestCase):
+    def setUp(self):
+        self.c = controller()
+        self.enterContext(patch("app.main.tray_mod.set_state"))
+        self.enterContext(patch("app.hotkeys.user32.GetAsyncKeyState", return_value=0))
+        self.enterContext(patch("app.winutil.needs_admin_for_foreground", return_value=False))
+        self.focus = self.enterContext(patch("app.winutil.input_target", return_value=TARGET))
+        self.send = self.enterContext(patch("app.hotkeys.send_text"))
+        self.copy = self.enterContext(patch("pyperclip.copy"))
+        user = self.user = self.enterContext(patch("app.winutil.user32"))
+        user.GetWindowLongW.return_value = 0x80
+        user.GetClassNameW.side_effect = self.get_class
+        user.GetWindowThreadProcessId.side_effect = self.get_owner
+        user.SendMessageTimeoutW.side_effect = self.message
+        self.messages = []
+        self.password, self.timeout, self.ignore_write = 0, None, False
+        self.limit, self.length, self.selection = 8, 8, (3, 6)
+        self.replacements = []
+
+    @staticmethod
+    def get_class(hwnd, buf, size):
+        buf.value = "EDIT"
+        return 4
+
+    @staticmethod
+    def get_owner(hwnd, pid):
+        pid._obj.value = TARGET[3]
+        return TARGET[2]
+
+    def message(self, hwnd, code, wparam, lparam, flags, timeout, result):
+        self.assertEqual(hwnd, TARGET[1])
+        self.assertTrue(0 < timeout <= 100)
+        self.assertTrue(flags & winutil.SMTO_ABORTIFHUNG)
+        self.messages.append(code)
+        if self.timeout == code:
+            return 0
+        if code == winutil.EM_GETPASSWORDCHAR:
+            result._obj.value = self.password
+        elif code == winutil.EM_GETLIMITTEXT:
+            result._obj.value = self.limit
+        elif code == winutil.WM_GETTEXTLENGTH:
+            result._obj.value = self.length
+        elif code == winutil.EM_GETSEL:
+            for address, index in zip((wparam, lparam), self.selection):
+                ctypes.c_uint32.from_address(address).value = index
+        elif code == winutil.WM_PASTE:
+            self.selection = (6, 6)
+        elif code == winutil.EM_REPLACESEL:
+            self.assertEqual(wparam, 1)  # 保留撤销
+            text = ctypes.wstring_at(lparam)
+            self.replacements.append(text)
+            if not self.ignore_write:
+                size = len(text.encode("utf-16-le")) // 2
+                start, end = self.selection
+                self.length += size - (end - start)
+                self.selection = (start + size,) * 2
+        else:
+            self.fail(f"Unexpected message {code}")
+        return 1
+
+    def tearDown(self):
+        self.send.assert_not_called()
+
+    def test_replace_selection_at_limit_and_recover_exact_output(self):
+        self.c.handle("final", (3, ("鲸鱼", "小🐋")))
+        self.assertEqual(self.replacements, ["小🐋"])
+        self.assertEqual(self.selection, (6, 6))
+        self.copy.assert_not_called()
+        self.c.overlay.flash.assert_not_called()
+        self.c.handle("copy_last", None)
+        self.copy.assert_called_once_with("小🐋")
+        self.assertEqual(self.c.last_dictation, "鲸鱼")
+
+    def test_long_selection_positions_do_not_wrap(self):
+        self.length = self.limit = 70000
+        self.selection = (69996, 69999)
+        self.c.deliver("小🐋")
+        self.assertEqual(self.replacements, ["小🐋"])
+        self.copy.assert_not_called()
+
+    def test_limit_prevents_truncation_before_overwriting_selection(self):
+        self.c.deliver("大蓝🐋")
+        self.assertNotIn(winutil.EM_REPLACESEL, self.messages)
+        self.copy.assert_called_once_with("大蓝🐋")
+        message = self.c.overlay.flash.call_args.args[0]
+        self.assertIn("长度限制", message)
+        self.assertNotIn("Ctrl+V", message)
+
+    def test_manual_copy_failure_keeps_output_for_retry(self):
+        self.c.deliver("小🐋")
+        self.copy.side_effect = [OSError, None]
+        self.c.handle("copy_last", None)
+        self.assertIn("复制失败", self.c.overlay.flash.call_args.args[0])
+        self.c.handle("copy_last", None)
+        self.copy.assert_called_with("小🐋")
+        self.assertIn("已复制", self.c.overlay.flash.call_args.args[0])
+        self.assertEqual(self.replacements, ["小🐋"])
+
+    def test_sensitive_or_unverified_edits_stop_before_write(self):
+        self.user.GetWindowLongW.return_value = winutil.ES_PASSWORD
+        self.assertEqual(self.c.paste("例子", TARGET), winutil.InputIssue.PASSWORD)
+        self.assertFalse(self.messages)
+        self.user.GetWindowLongW.return_value = 0x80
+        self.password = 42
+        self.assertEqual(self.c.paste("例子", TARGET), winutil.InputIssue.PASSWORD)
+        self.password = 0
+        self.timeout = winutil.EM_GETSEL
+        self.assertEqual(self.c.paste("例子", TARGET), winutil.InputIssue.UNAVAILABLE)
+        self.assertNotIn(winutil.EM_REPLACESEL, self.messages)
+        self.copy.assert_not_called()
+
+    def test_owner_or_style_changed(self):
+        self.user.GetWindowLongW.side_effect = [0x80, 0x80 | winutil.ES_PASSWORD]
+        self.assertEqual(self.c.paste("例子", TARGET), winutil.InputIssue.UNAVAILABLE)
+        self.user.GetWindowLongW.side_effect = None
+        self.user.GetWindowThreadProcessId.side_effect = None
+        self.user.GetWindowThreadProcessId.return_value = 999
+        self.assertEqual(self.c.paste("例子", TARGET), winutil.InputIssue.UNAVAILABLE)
+        self.assertNotIn(winutil.EM_REPLACESEL, self.messages)
+        self.copy.assert_not_called()
+
+    def test_readonly_control_and_focus_change_prevent_writes(self):
+        self.user.GetWindowLongW.return_value = winutil.ES_READONLY
+        self.assertIn("只读", self.c.paste("例子", TARGET))
+        self.assertNotIn(winutil.EM_REPLACESEL, self.messages)
+        self.user.GetWindowLongW.return_value = 0x80
+        self.focus.side_effect = [TARGET, (1, 8, 3, 4)]
+        self.assertIn("焦点已变", self.c.paste("例子", TARGET))
+        self.assertIn(winutil.EM_GETSEL, self.messages)
+        self.assertNotIn(winutil.EM_REPLACESEL, self.messages)
+
+    def test_write_timeout_or_ignored_write_never_replays(self):
+        self.ignore_write = True
+        for timeout in (winutil.EM_REPLACESEL, None):
+            self.timeout = timeout
+            self.messages.clear()
+            self.c.paste_target = TARGET
+            self.c.deliver("例子")
+            self.c.confirm_action()
+            self.assertEqual(self.messages.count(winutil.EM_REPLACESEL), 1)
+            self.assertIn("先核对", self.c.overlay.flash.call_args.args[0])
+            self.copy.assert_not_called()
+
+    @patch("app.pasteboard.TemporaryText.install")
+    def test_explicit_paste_only_once_and_restores(self, install):
+        self.c.cfg["delivery_mode"] = "paste"
+        install.return_value.wait_for = None
+        self.c.deliver("小🐋")
+        self.c.confirm_action()
+        install.assert_called_once_with("小🐋")
+        self.assertEqual(self.messages.count(winutil.WM_PASTE), 1)
+        install.return_value.restore.assert_called_once()
+        self.assertNotIn(winutil.EM_REPLACESEL, self.messages)
+        self.copy.assert_not_called()
+
+    @patch("app.pasteboard.TemporaryText.install")
+    def test_paste_loses_focus_or_clipboard_after_install(self, install):
+        self.c.cfg["delivery_mode"] = "paste"
+        install.return_value.wait_for = None
+        self.focus.side_effect = [TARGET, TARGET, None]
+        self.c.deliver("小🐋")
+        install.return_value.restore.assert_called_once()
+        self.focus.side_effect = None
+        install.return_value.current.return_value = False
+        self.c.paste_target = TARGET
+        self.c.deliver("小🐋")
+        self.assertNotIn(winutil.WM_PASTE, self.messages)
+        self.copy.assert_not_called()
+
+    @patch("app.winutil.paste_finished", return_value=False)
+    @patch("app.pasteboard.TemporaryText.install")
+    def test_timed_out_paste_does_not_expose_previous_clipboard_or_retry(self, install, finished):
+        self.c.cfg["delivery_mode"] = "paste"
+        self.timeout = winutil.WM_PASTE
+        self.c.deliver("小🐋")
+        self.c.confirm_action()
+        token = install.return_value
+        self.assertEqual(token.wait_for, TARGET[1])
+        token.restore.assert_not_called()
+        finished.return_value = True
+        self.c._expire_clipboard(token)
+        token.restore.assert_called_once()
+        self.assertEqual(self.messages.count(winutil.WM_PASTE), 1)
+
+    @patch("app.pasteboard.TemporaryText.install")
+    def test_password_never_uses_any_mode(self, install):
+        self.user.GetWindowLongW.return_value = winutil.ES_PASSWORD
+        for mode in ("smart", "keyboard", "paste"):
+            self.c.cfg["delivery_mode"] = mode
+            self.assertEqual(self.c.paste("例子", TARGET), winutil.InputIssue.PASSWORD)
+        self.copy.assert_not_called()
+        install.assert_not_called()
+
+    def test_controls_never_reach_replacement(self):
+        self.assertEqual(self.c.paste("有\x00截断", TARGET), winutil.InputIssue.INVALID)
+        self.copy.assert_not_called()
+        self.assertIn("特殊字符", self.c.paste("表\t格", TARGET))
+        with patch("app.winutil.choose_long_input", return_value=False) as consent:
+            self.assertEqual(self.c.paste("换\n行", TARGET), winutil.InputIssue.CANCELLED)
+            consent.assert_called_once()
+        self.assertNotIn(winutil.EM_REPLACESEL, self.messages)
+
+
+class ModeTests(unittest.TestCase):
+    def setUp(self):
+        self.c = controller()
+        self.enterContext(patch("app.main.tray_mod.set_state"))
+        self.enterContext(patch("app.hotkeys.user32.GetAsyncKeyState", return_value=0))
+        self.enterContext(patch("app.winutil.needs_admin_for_foreground", return_value=False))
+        self.focus = self.enterContext(patch("app.winutil.input_target", return_value=TARGET))
+        self.prepare = self.enterContext(patch("app.winutil.prepare_input", return_value=None))
+        self.send = self.enterContext(patch("app.hotkeys.send_text"))
+        self.copy = self.enterContext(patch("pyperclip.copy"))
+        self.install = self.enterContext(patch("app.pasteboard.TemporaryText.install"))
+        self.install.return_value.wait_for = None
+        self.choose = self.enterContext(patch("app.winutil.choose_long_input", return_value=False))
+
+    def test_smart_long_is_opt_in_and_rechecks_focus(self):
+        text = "鲸" * 80
+        self.c.paste(text, TARGET)
+        self.choose.assert_called_once()
+        self.choose.return_value = True
+        self.focus.side_effect = [TARGET, TARGET, None]
+        self.c.paste(text, TARGET)
+        self.c.paste(text, None)
+        self.install.assert_not_called()
+        self.send.assert_not_called()
+        self.copy.assert_not_called()
+
+    def test_smart_manual_paste_expires_without_global_keys(self):
+        self.choose.return_value = True
+        self.c.deliver("长" * 80)
+        self.send.assert_not_called()
+        self.copy.assert_not_called()
+        token = self.install.return_value
+        self.c.after.assert_called_once_with(30000, self.c._expire_clipboard, token)
+        self.c._expire_clipboard(Mock())
+        token.restore.assert_not_called()
+        self.c._expire_clipboard(token)
+        token.restore.assert_called_once()
+
+    def test_keyboard_never_uses_clipboard_even_on_failure_or_copy_command(self):
+        self.c.cfg["delivery_mode"] = "keyboard"
+        self.send.side_effect = hotkeys.IncompleteInput(0, 200)
+        self.c.deliver("鲸" * 100)
+        self.send.assert_called_once()
+        self.c.handle("copy_last", None)
+        self.c.paste("例子", None)
+        self.assertEqual(self.c.state, "idle")
+        self.choose.assert_not_called()
+        self.copy.assert_not_called()
+        self.install.assert_not_called()
+
+    def test_long_native_avoids_clipboard_and_keyboard(self):
+        edit = self.prepare.return_value = Mock(spec=winutil.EditReplacement)
+        edit.replace.return_value = None
+        self.c.deliver("鲸" * 100)
+        edit.replace.assert_called_once_with()
+        self.choose.assert_not_called()
+        self.send.assert_not_called()
+        self.copy.assert_not_called()
+        self.install.assert_not_called()
+
+    def test_rich_clipboard_is_not_replaced_or_replayed(self):
+        self.c.cfg["delivery_mode"] = "paste"
+        self.install.side_effect = OSError
+        self.c.deliver("示例")
+        self.c.confirm_action()
+        self.install.assert_called_once()
+        self.send.assert_not_called()
+        self.copy.assert_not_called()
+        self.assertEqual(self.c.last_output, "示例")

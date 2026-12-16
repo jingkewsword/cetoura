@@ -49,6 +49,7 @@ DEFAULTS: dict = {
     "normalize_cjk_spaces": True,
     "apply_dict": True,
     "paste": True,
+    "delivery_mode": "smart",
     "beep": True,
     "start_minimized": True,
     # 调试归档与日志原文分别控制，默认均关闭。

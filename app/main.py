@@ -23,7 +23,7 @@ import numpy as np
 from . import audio, cleanup, online_asr, envfile
 from . import config as cfg_mod
 from . import hotkeys
-from . import paths
+from . import paths, pasteboard
 from . import postprocess
 from . import tray as tray_mod
 from . import winutil
@@ -112,6 +112,8 @@ class Controller:
         self.lexicon = postprocess.load_lexicon(self.lexicon_path)
         self.archive = Archive.for_settings(self.cfg)
         self.last_dictation = ""
+        self.last_output = ""
+        self._temporary = None
         self.capturing_key = False
         self._press_time = None
         self.state = "idle"
@@ -251,6 +253,15 @@ class Controller:
             self.overlay.flash(payload or "出错了")
         elif cmd == "review":
             self.open_review()
+        elif cmd == "copy_last" and self.state == "idle":
+            if self.cfg.get("delivery_mode") == "keyboard":
+                self.overlay.flash("模拟键盘模式不使用剪贴板")
+            elif not self.last_output:
+                self.overlay.flash("还没有定稿")
+            elif self._copy_text(self.last_output):
+                self.overlay.flash("已复制上一段定稿")
+            else:
+                self.overlay.flash("复制失败，请稍后重试")
         elif cmd == "notice":
             self.overlay.flash(payload)
         elif cmd == "settings":
@@ -509,6 +520,7 @@ class Controller:
             self._log_result("待确认", text)
 
     def deliver(self, text: str) -> None:
+        self.last_output = text
         reason = self.paste(text, self.paste_target)
         if reason == "clipboard":
             self.pending_text = text
@@ -517,14 +529,21 @@ class Controller:
             log.warning("剪贴板不可用，保留识别结果待重试")
             return
         self._clear_capture()
-        if reason:
+        if reason == winutil.InputIssue.INVALID:
+            self.overlay.flash(str(reason))
+        elif isinstance(reason, winutil.InputIssue):
+            hint = "定稿已保留" if self.cfg.get("delivery_mode") == "keyboard" else "托盘可复制定稿"
+            self.overlay.flash(f"{reason}，{hint}")
+            self.overlay.hide_after(4.5)
+            self._log_result(str(reason), text)
+        elif reason:
             self.overlay.flash(reason)
             self.overlay.hide_after(3.5)
             self._log_result("仅复制", text)
         else:
             self.overlay.set_text(text, state="idle")
             self.overlay.hide_after(0.15)
-            self._log_result("已发送文字", text)
+            self._log_result("已提交输入", text)
 
     def _log_result(self, stage: str, text: str) -> None:
         """隐私：默认只记字数，不把识别文本写进日志。"""
@@ -664,43 +683,146 @@ class Controller:
 
     # -- 上屏 ----------------------------------------------------------
     def paste(self, text: str, target) -> str | None:
-        """正常路径不读写剪贴板。仅在无法安全输入时复制整段。"""
-        reason = self._type_text(text, target)
+        if "\0" in text:
+            return winutil.InputIssue.INVALID
+        mode = self.cfg.get("delivery_mode", "smart")
+        reason = self._type_text(text, target, mode)
+        if reason == winutil.InputIssue.CHOOSE:
+            if not winutil.choose_long_input():
+                return winutil.InputIssue.CANCELLED
+            # 系统对话框消失后必须重新核对焦点、权限和控件。
+            mode = "paste"
+            reason = self._type_text(text, target, mode)
+        if isinstance(reason, winutil.EditReplacement) or reason == winutil.InputIssue.MANUAL:
+            return self._paste_once(text, target, reason)
         if not reason:
             return None
+        if mode != "smart" or self._long_text(text):
+            return reason
+        if reason in (winutil.InputIssue.PASSWORD, winutil.InputIssue.UNAVAILABLE,
+                      winutil.InputIssue.PARTIAL, winutil.InputIssue.UNCERTAIN):
+            return reason
+        if not self._copy_text(text):
+            return "clipboard"
+        return f"{reason}，已复制全文"
+
+    def _paste_once(self, text, target, edit):
+        if not self._restore_clipboard():
+            return winutil.InputIssue.CLIPBOARD_BUSY
+        try:
+            content = edit.buffer.value if isinstance(edit, winutil.EditReplacement) else text
+            token = pasteboard.TemporaryText.install(content)
+        except (OSError, UnicodeError):
+            return winutil.InputIssue.CLIPBOARD_BUSY
+        self._temporary = token
+        manual = False
+        try:
+            if self._modifiers_down() or winutil.input_target() != target:
+                return winutil.InputIssue.CHANGED
+            if not token.current():
+                return winutil.InputIssue.CLIPBOARD_BUSY
+            if edit == winutil.InputIssue.MANUAL:
+                # 同一 HWND 可能容纳不同网页输入框。绝不代发全局 Ctrl+V。
+                self.after(30000, self._expire_clipboard, token)
+                manual = True
+                return "已临时复制，请在 30 秒内粘贴"
+            # 读取剪贴板可能等待其他应用，写入前重新验证编辑框和选区。
+            fresh = winutil.prepare_input(target, text)
+            if (not isinstance(fresh, winutil.EditReplacement)
+                    or edit.selection != fresh.selection or edit.initial_length != fresh.initial_length
+                    or edit.buffer.value != fresh.buffer.value
+                    or self._modifiers_down() or winutil.input_target() != target
+                    or not token.current()):
+                return winutil.InputIssue.CHANGED
+            result = fresh.replace(paste=True)
+            if result == winutil.InputIssue.PASTE_TIMEOUT:
+                token.wait_for = fresh.hwnd
+            return result
+        finally:
+            if not manual:
+                self._expire_clipboard(token)
+
+    def _restore_clipboard(self):
+        token = getattr(self, "_temporary", None)
+        if token is not None:
+            if token.wait_for and token.current() and not winutil.paste_finished(token.wait_for):
+                return False
+            if not token.restore():
+                return False
+        self._temporary = None
+        return True
+
+    def _expire_clipboard(self, token, attempts=4):
+        if token is not self._temporary or self._restore_clipboard():
+            return
+        if attempts:
+            self.after(150, self._expire_clipboard, token, attempts - 1)
+        else:
+            token.close()
+            self._temporary = None
+            self.post("notice", "未能恢复剪贴板，请检查内容")
+
+    @staticmethod
+    def _copy_text(text: str) -> bool:
+        if "\0" in text:  # 剪贴板在 NUL 处提前终止，不能将前缀当成全文。
+            return False
         try:
             import pyperclip
             pyperclip.copy(text)
+            return True
         except Exception as exc:
             log.warning("无法复制听写结果：%s", type(exc).__name__)
-            return "clipboard"
-        return f"{reason}，已复制，请按 Ctrl+V 粘贴"
+            return False
 
     @staticmethod
-    def _type_text(text, target):
+    def _long_text(text):
+        return len(text) >= 80 or "\n" in text or "\r" in text
+
+    @staticmethod
+    def _modifiers_down():
+        return any(hotkeys.user32.GetAsyncKeyState(vk) & hotkeys.DOWN
+                   for vk in (0x12, 0x10, 0x11, 0x5B, 0x5C))
+
+    @staticmethod
+    def _type_text(text, target, mode="smart"):
         if not target:
-            return "找不到输入框"
+            return winutil.InputIssue.MISSING
         for _ in range(30):
-            if not any(hotkeys.user32.GetAsyncKeyState(vk) & hotkeys.DOWN
-                       for vk in (0x12, 0x10, 0x11, 0x5B, 0x5C)):
+            if not Controller._modifiers_down():
                 break
             time.sleep(0.01)
         else:
-            return "组合键未松开"
+            return winutil.InputIssue.MODIFIERS
         if winutil.input_target() != target:
-            return "焦点已变"
+            return winutil.InputIssue.CHANGED
         if winutil.needs_admin_for_foreground():
-            return "权限不足"
-        if winutil.blocked_input(target[1]):
-            return "无法编辑"
+            return winutil.InputIssue.DENIED
+        edit = winutil.prepare_input(target, text)
+        if isinstance(edit, str) and edit != winutil.InputIssue.SPECIAL:
+            return edit
+        if Controller._modifiers_down():
+            return winutil.InputIssue.MODIFIERS
         if winutil.input_target() != target:
-            return "焦点已变"
+            return winutil.InputIssue.CHANGED
+        if mode == "paste":
+            return edit if isinstance(edit, winutil.EditReplacement) else winutil.InputIssue.MANUAL
+        if mode == "smart":
+            if isinstance(edit, winutil.EditReplacement):
+                return edit.replace()
+            if Controller._long_text(text):
+                return winutil.InputIssue.CHOOSE
+        if edit == winutil.InputIssue.SPECIAL:
+            return edit
         try:
             hotkeys.send_text(text)
         except ValueError:
-            return "包含特殊字符"
+            return winutil.InputIssue.SPECIAL
+        except hotkeys.IncompleteInput as exc:
+            if exc.sent:
+                return winutil.InputIssue.PARTIAL
+            return winutil.InputIssue.REJECTED
         except OSError:
-            return "输入未完成"
+            return winutil.InputIssue.UNCERTAIN
         return None
 
     # -- 设置 ----------------------------------------------------------
@@ -717,6 +839,8 @@ class Controller:
             raise ValueError("请先结束听写或按键检测，再应用设置。")
         if not hotkeys.parse_combo(new_cfg["hotkey"]):
             raise ValueError("热键无法识别，请重新录制。")
+        if new_cfg.get("delivery_mode") == "keyboard" and not self._restore_clipboard():
+            raise ValueError("剪贴板正在使用中，请稍后再切换。")
         if merge is not None:
             if merge.paths != (self.lexicon_path, paths.dict_path(new_cfg["dict_location"])):
                 raise ValueError("词库位置已改变，请重新应用设置。")
@@ -832,6 +956,8 @@ class Controller:
 
     # -- 退出 ----------------------------------------------------------
     def quit(self) -> None:
+        if not self._restore_clipboard():
+            self._temporary.close()
         if self.native_settings:
             self.native_settings.close()
         self.session += 1

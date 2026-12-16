@@ -41,8 +41,9 @@ class DictationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hotkeys.send_text("不要发送\n下一行")
             send.assert_not_called()
-            with self.assertRaises(OSError):
+            with self.assertRaises(hotkeys.IncompleteInput) as error:
                 hotkeys.send_text("好R🐳")
+            self.assertEqual((error.exception.sent, error.exception.total), (0, 8))
             count, events, size = send.call_args.args
             self.assertEqual(size, ctypes.sizeof(hotkeys.INPUT))
             self.assertEqual(count, 8)
