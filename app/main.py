@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from functools import partial
 import logging
 import os
 import queue
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio, cleanup, online_asr, envfile, timing
+from . import audio, cleanup, dictation_stats, gpu, online_asr, envfile, timing
 from . import config as cfg_mod
 from . import hotkeys
 from . import paths
@@ -98,6 +99,12 @@ def read_wav(path: Path) -> np.ndarray:
 # --------------------------------------------------------------------------
 class Controller:
     _sample = timing.OFF
+    _stats = None
+
+    def _settle(self, outcome, chars=0):
+        stats, self._stats = self._stats, None
+        if stats:
+            stats.finish(outcome, chars)
 
     def __init__(self, demo: bool = False):
         self.demo = demo
@@ -248,6 +255,7 @@ class Controller:
                 return
             self._finishing = None
             if cmd == "decode_error":
+                self._settle("failed")
                 self._sample.finish("decode_error")
                 self._clear_capture()
                 self.overlay.flash(value)
@@ -316,23 +324,33 @@ class Controller:
             self.session += 1
             session = self.session
             self._live = None
+            if self.cfg.get("dictation_stats") is True:
+                requested = gpu.selection(self.engine.cfg)
+                if requested == "fast" and self.engine.cfg.get("engine") == "paraformer":
+                    requested = "paraformer"
+                self._stats = dictation_stats.Session(requested)
+            stats = self._stats
             if self.cfg.get("log_timing") is True:
                 self._sample = self.timings.begin(online_asr.active(self.cfg))
 
-            def partial(text):
+            def preview_text(text):
                 self.post("partial", (session, text))
 
             show_partial = self.cfg.get("partial_enabled")
             if online_asr.streaming(self.cfg):
                 self._live = online_asr.start_stream(
-                    online_asr.active(self.cfg), partial if show_partial else None,
-                    timing=None if self._sample is timing.OFF else self._sample)
+                    online_asr.active(self.cfg), preview_text if show_partial else None,
+                    timing=None if self._sample is timing.OFF else self._sample,
+                    **({"stats": stats} if stats else {}))
                 poll_local = False
             else:
                 preview = self.engine.new_preview() if show_partial else None
-                self._live = LiveTranscript(
-                    None if online_asr.remote(self.cfg) else self.engine.decode_segment, preview, partial,
-                )
+                decode = None
+                if not online_asr.remote(self.cfg):
+                    decode = self.engine.decode_segment
+                    if stats:
+                        decode = partial(self.engine.decode_segment, stats=stats)
+                self._live = LiveTranscript(decode, preview, preview_text)
                 poll_local = show_partial and preview is None
             self.recorder.start(self._live.feed)
         except (ModelMissing, online_asr.RecognitionError) as exc:
@@ -340,6 +358,7 @@ class Controller:
             if self._live:
                 self._live.cancel()
                 self._live = None
+            self._settle("failed")
             self.post("error", str(exc))
             return
         except Exception as exc:  # noqa: BLE001
@@ -347,6 +366,7 @@ class Controller:
             if self._live:
                 self._live.cancel()
                 self._live = None
+            self._settle("failed")
             log.exception("启动录音失败")
             self.post("error", f"麦克风启动失败：{exc}")
             return
@@ -366,6 +386,8 @@ class Controller:
         self._press_time = None
         self._sample.mark("stop")
         samples = self.recorder.stop()
+        if self._stats:
+            self._stats.samples = samples.size
         self._sample.mark("stopped")
         live, self._live = self._live, None
         self.state = "decoding"
@@ -373,6 +395,7 @@ class Controller:
         if samples.size < audio.SAMPLE_RATE * 0.25 and not self._last_partial:
             self._sample.finish("short")
             live.cancel()
+            self._settle("failed")
             log.info("录音太短（%.2fs），忽略", samples.size / audio.SAMPLE_RATE)
             self.overlay.flash("（录音太短）")
             self.state = "idle"
@@ -385,6 +408,7 @@ class Controller:
         if not self._last_partial and rms < float(self.cfg.get("min_rms", 0.0015)) and peak < 0.02:
             self._sample.finish("silent")
             live.cancel()
+            self._settle("failed")
             log.info("低于静音门限（rms=%.5f），忽略", rms)
             self.overlay.flash("（没听到声音）")
             self.state = "idle"
@@ -411,12 +435,15 @@ class Controller:
         self._sample.finish("cancelled")
         self._clear_capture()
         if recording:
-            self.recorder.stop()
+            samples = self.recorder.stop()
+            if self._stats:
+                self._stats.samples = samples.size
             self._live.cancel()
             self._live = None
         if getattr(self, "_finishing", None):
             self._finishing.cancel()
             self._finishing = None
+        self._settle("cancelled")
         self.overlay.flash("已取消")
         log.info("用户取消")
 
@@ -424,15 +451,17 @@ class Controller:
         def current():
             return session == self.session and self.state == "decoding"
 
+        stats = self._stats
         if not current():
             return
+        options = {"stats": stats} if stats else {}
         sample.mark("decode")
 
         def retry():
             sample.mark("attempted")
             sample.mark("retry")
             try:
-                return self.engine.decode(samples)
+                return self.engine.decode(samples, **options)
             finally:
                 sample.mark("retried")
 
@@ -448,7 +477,7 @@ class Controller:
                     else:
                         if live is not None:
                             live.cancel()
-                        raw = online_asr.transcribe(profile, samples)
+                        raw = online_asr.transcribe(profile, samples, **options)
                 except online_asr.RecognitionError as exc:
                     if not profile.get("fallback") or not online_asr.local_files(self.cfg):
                         raise
@@ -456,6 +485,8 @@ class Controller:
                         return
                     self.post("decode_notice", (session, f"{exc}，改用本地识别"))
                     local_retry = True
+                    if stats:
+                        stats.fallback = True
                     raw = retry()
             elif live is not None:
                 try:
@@ -466,7 +497,7 @@ class Controller:
                     log.exception("后台定稿出错，使用完整录音重新分段")
                     raw = retry()
             else:
-                raw = self.engine.decode(samples)
+                raw = self.engine.decode(samples, **options)
             sample.mark("attempted")
             sample.mark("recognized")
             if not current():
@@ -539,6 +570,7 @@ class Controller:
 
     def on_final(self, text: str) -> None:
         if not text:
+            self._settle("failed")
             self._sample.finish("empty")
             self._clear_capture()
             self.overlay.flash("（没识别出内容）")
@@ -557,6 +589,7 @@ class Controller:
         try:
             reason = self.paste(text, self.paste_target)
         except Exception:
+            self._settle("failed")
             self._sample.finish("write_error")
             raise
         if reason == "clipboard":
@@ -567,6 +600,7 @@ class Controller:
             log.warning("剪贴板不可用，保留识别结果待重试")
             return
         self._sample.finish("copied" if reason else "sent")
+        self._settle("success", len(text))
         self._clear_capture()
         if reason:
             self.overlay.flash(reason)
@@ -889,8 +923,11 @@ class Controller:
             self._finishing.cancel()
         self.engine.shutdown_gpu()
         if self._live:
-            self.recorder.stop()
+            samples = self.recorder.stop()
+            if self._stats:
+                self._stats.samples = samples.size
             self._live.cancel()
+        self._settle("cancelled")
         try:
             if getattr(self, "_hotkey_poller", None) is not None:
                 self._hotkey_poller.stop()

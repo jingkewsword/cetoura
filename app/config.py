@@ -63,6 +63,7 @@ DEFAULTS: dict = {
     "save_transcript": False,
     "debug_keep": 100,
     "log_timing": False,
+    "dictation_stats": False,
     # LLM 后处理（默认关闭）
     "llm_enabled": False,
     "llm_task": "none",
@@ -166,6 +167,7 @@ def load(*, initialize: bool = False) -> dict:
     for field in ("save_audio", "save_transcript"):
         cfg[field] = initial.get(field, legacy) is True
     cfg["log_timing"] = cfg.get("log_timing") is True
+    cfg["dictation_stats"] = cfg.get("dictation_stats") is True
     cfg = cleanup.activate_profile(cfg)
     # 旧版会把默认值 portable 也写进配置。只有用户主动切换后才固定便携位置。
     if cfg.get("dict_location") != "user" and not (

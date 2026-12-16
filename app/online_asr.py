@@ -195,13 +195,15 @@ def _flash_error(status, probe):
     return hints.get(status, "请检查百炼配置")
 
 
-def _read_text(response, qwen):
+def _read_text(response, qwen, stats=None):
     raw = response.read(MAX_RESPONSE_BYTES + 1)
     if len(raw) > MAX_RESPONSE_BYTES:
         raise RecognitionError("转写服务返回的数据过大")
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise TypeError
+    if qwen and stats:
+        stats.observe(data.get("usage"))
     if qwen and (data.get("code") or data.get("error")):
         raise RecognitionError("百炼未完成转写，请检查工作空间、地域、密钥和额度")
     text = data["output"]["text"] if qwen else data["text"]
@@ -210,7 +212,7 @@ def _read_text(response, qwen):
     return text.strip()
 
 
-def start_stream(p, on_preview=None, *, key=None, probe=False, cancel_event=None, timing=None):
+def start_stream(p, on_preview=None, *, key=None, probe=False, cancel_event=None, timing=None, stats=None):
     from .realtime_asr import RealtimeSession
     try:
         endpoint(p)
@@ -220,10 +222,12 @@ def start_stream(p, on_preview=None, *, key=None, probe=False, cancel_event=None
         raise RecognitionError("请检查听写方案的地域、业务空间和密钥") from None
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]+", key):
         raise RecognitionError("请在听写方案里重新填写 API Key")
-    return RealtimeSession(p, key, on_preview, probe=probe, cancel_event=cancel_event, timing=timing)
+    return RealtimeSession(p, key, on_preview, probe=probe, cancel_event=cancel_event, timing=timing, stats=stats)
 
 
-def transcribe(p, samples, key=None, *, probe=False, cancel_event=None):
+def transcribe(p, samples, key=None, *, probe=False, cancel_event=None, stats=None):
+    if probe:
+        stats = None
     if p["kind"] in STREAM_KINDS:
         if not probe:
             raise RecognitionError("实时方案需要从录音开始时连接")
@@ -263,8 +267,13 @@ def transcribe(p, samples, key=None, *, probe=False, cancel_event=None):
         req = urllib.request.Request(url, data=body, headers=headers)
         if cancel_event is not None and cancel_event.is_set():
             raise RecognitionError("已取消测试")
+        if stats:
+            stats.begin_call(FLASH if qwen else "", p.get("region"))
+            stats.sent = None  # 请求失败时无法确认送达长度。
         with urllib.request.build_opener(*handlers).open(req, timeout=8 if probe else 25) as response:
-            text = _read_text(response, qwen)
+            if stats:
+                stats.sent = samples.size
+            text = _read_text(response, qwen, stats)
     except urllib.error.HTTPError as exc:
         exc.close()
         hint = "，" + _flash_error(exc.code, probe) if qwen else ""
@@ -277,4 +286,6 @@ def transcribe(p, samples, key=None, *, probe=False, cancel_event=None):
         raise RecognitionError("转写服务返回格式不符合预期") from None
     if not probe and not has_content(text):
         raise RecognitionError("服务未识别出文字")
+    if stats:
+        stats.call_success = True
     return text

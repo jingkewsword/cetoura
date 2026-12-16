@@ -222,7 +222,7 @@ class AsrEngine:
         recognizer.decode_stream(stream)
         return (stream.result.text or "").strip()
 
-    def decode_segment(self, samples: np.ndarray) -> str:
+    def decode_segment(self, samples: np.ndarray, *, stats=None) -> str:
         """CUDA、CPU 千问、快速模型依次回退，每次都使用同一段原始音频。"""
         if not samples.size or np.max(np.abs(samples)) < 1e-5:
             return ""
@@ -234,22 +234,28 @@ class AsrEngine:
                 text = gpu.decode(samples)
                 if text and has_content(text):
                     self.last_backend = gpu.backend
+                    if stats:
+                        stats.local(gpu.backend)
                     return text
             if self._final is not None:
                 try:
                     text = self._decode_once(samples)
                     if has_content(text):
                         self.last_backend = "cpu"
+                        if stats:
+                            stats.local("cpu")
                         return text
                 except Exception:
                     logging.getLogger("cetoura").exception("本段千问定稿失败，改用快速模型")
             self.last_backend = "fast"
             text = self._decode_once(samples, partial=True)
+            if stats and has_content(text):
+                stats.local("paraformer" if self.cfg.get("engine") == "paraformer" else "fast")
             return text if has_content(text) else ""
 
-    def decode(self, samples: np.ndarray) -> str:
+    def decode(self, samples: np.ndarray, *, stats=None) -> str:
         """文件输入与麦克风共用同一个切点规则，含末尾不足一帧的采样。"""
-        return " ".join(filter(None, (self.decode_segment(block) for block in chunks(samples))))
+        return " ".join(filter(None, (self.decode_segment(block, stats=stats) for block in chunks(samples))))
 
     def decode_partial(self, samples: np.ndarray) -> str:
         """准实时：只解最近 partial_window 秒，控制 CPU 开销。"""
