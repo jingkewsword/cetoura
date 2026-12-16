@@ -14,14 +14,14 @@ import time
 
 from . import __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .dict_merge import DictionaryMerge
-from . import timing
+from . import config, envfile, privacy, timing
 from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
 log = logging.getLogger("cetoura")
 FLAGS = ("paste", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
          "overlay_enabled", "partial_enabled", "stream_preview", "homophones",
-         "debug_capture", "log_transcript", "log_timing")
+         "save_audio", "save_transcript", "log_timing")
 LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
 PROBE_TIMEOUT = 10
 
@@ -36,7 +36,8 @@ def snapshot(cfg, status, devices=None, archive_status=""):
                 admin_status=winutil.describe(), device=index, devices=[name for name, _ in devices],
                 dict_portable_path=str(portable), dict_user_path=str(paths.dict_path("user")),
                 portable_available=portable.parent == paths.base_dir(), archive_status=archive_status,
-                timing_path=str(timing.path()),
+                timing_path=str(timing.path()), log_path=str(timing.path().with_name("app.log")),
+                config_path=str(paths.config_path()), env_path=str(envfile.env_path()),
                 model_dir=cfg.get("model_dir") or str(paths.models_dir()), language=cfg["language"],
                 stream_available=asr.streaming_ready(online_asr.local_config(cfg).get("model_dir")),
                 qwen_hotwords=cfg.get("qwen_hotwords") or "",
@@ -64,13 +65,9 @@ def prepare(cfg, values, devices):
     if values["dict_location"] == "portable" and paths.dict_path("portable").parent != paths.base_dir():
         raise ValueError("程序目录不可写，请选择当前用户词库。")
     folder = Path(values["model_dir"].strip() or paths.models_dir())
-    terms = values["qwen_hotwords"].replace("，", ",").replace("、", ",").split(",")
-    words = ",".join(t.strip() for t in terms if t.strip())
-    if len(words.encode("utf-8")) > 256:
-        raise ValueError("热词过多，请精选少量词条（合计不超过 256 字节）。")
     new = dict(cfg, mode=values["mode"], hotkey=values["hotkey"].strip(), llm_task=values["llm_task"],
                dict_location=values["dict_location"], language=values["language"], model_dir=str(folder),
-               device=devices[values["device"]][1], qwen_hotwords=words,
+               device=devices[values["device"]][1],
                final_backend=values["backend"], qwen_final=values["backend"] != "fast",
                **{k: values[k] for k in (*FLAGS, *LIMITS)})
     if new["dict_location"] != cfg["dict_location"]:
@@ -136,6 +133,8 @@ class NativeSettings:
             status = mode + " · " + online_asr.active(c.cfg)["name"]
             if not online_asr.local_files(c.cfg):
                 status += " · 无本地预览或回退"
+        elif getattr(c, "needs_setup", False) is True:
+            status = "缺少本地模型，请选择目录或配置在线听写。"
         else:
             status = c.engine.final_status
         return dict(status=status, archive_status=settings_actions.archive_status(c.archive))
@@ -222,6 +221,34 @@ class NativeSettings:
         c.apply_settings(cfg, merge=plan, asr_keys=keys)
         self.words = self.review = None
         return dict(ok=True, message="已应用", settings=self._snapshot())
+
+    def _manage_data(self, action, answer):
+        c = self.controller
+        if c.state != "idle" or c.capturing_key:
+            raise ValueError("请先结束听写或按键检测。")
+        self._stop_probe()
+        if action == "clear_records":
+            message = privacy.clear_records(c.archive, answer)
+            c.last_dictation = c.pending_text = c._last_partial = ""
+            self.review = None
+            return dict(ok=True, message=message, patch=self._status())
+        if action == "clear_keys":
+            message = privacy.clear_keys(answer)
+        else:
+            target = paths.config_path()
+            privacy.ensure_safe(target)
+            if answer is None:
+                raise Question(
+                    f"将覆盖设置文件，无法撤销。\n{target}\n"
+                    "共用此文件的版本也会受影响。自建方案、整理规则、热词、服务配置和未应用的更改将丢失。"
+                    "恢复默认热键和本地听写，停止保存语料与耗时。\n"
+                    "保留录音、文字、日志、个人词库、密钥文件和本地模型。保留词库及默认模型目录。"
+                    "重新添加在线方案时可能需要重新填写密钥。",
+                    "还原默认设置", (target, privacy.file_stamp(target)))
+            c.apply_settings(config.reset_defaults(c.cfg), reset_scope=answer)
+            message = "已还原默认设置。" + ("请先选择本地模型或配置在线听写。" if c.needs_setup else "")
+        self.words = self.review = None
+        return dict(ok=True, message=message, settings=self._snapshot())
 
     def _tool(self, action, values, background, progress, answer):
         c = self.controller
@@ -380,6 +407,8 @@ class NativeSettings:
                         answer = False
                 if action in ("apply", "save"):
                     reply = self._apply(values, answer)
+                elif action in ("clear_records", "clear_keys", "reset_settings"):
+                    reply = self._manage_data(action, answer)
                 elif action == "refresh_status":
                     reply = dict(ok=True, message="已刷新", patch=self._status())
                 else:

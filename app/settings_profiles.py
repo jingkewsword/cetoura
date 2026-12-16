@@ -56,12 +56,20 @@ def _profile_snapshot(p, cfg):
                 fallback=p.get("fallback", True), keep_dialect=p.get("keep_dialect", False),
                 online_hotwords_enabled=p.get("online_hotwords_enabled") is True,
                 online_hotwords=p.get("online_hotwords", ""),
+                qwen_hotwords=p.get("qwen_hotwords", cfg.get("qwen_hotwords") or ""),
+                **_service_options(p, cfg, snapshot_only=True),
                 **cleanup.options(p, cfg))
 
 
-def _provider(cfg):
-    provider = (cfg.get("llm_provider") or "auto").strip().lower()
-    return llm.PROVIDER_ALIASES.get(provider, provider)
+def _service_options(values, cfg, *, snapshot_only=False):
+    provider = values.get("provider", llm.provider_name(cfg))
+    if provider not in ("auto", *llm.PROVIDERS):
+        if not snapshot_only:
+            raise ValueError("请选择整理服务商。")
+        provider = "unavailable"
+    models = {field: _text(values, field, cfg.get(field) or "") for field in cleanup.MODEL_FIELDS}
+    models["llm_qwen_model"] = models["llm_qwen_model"] or llm.PROVIDERS["qwen"]["model"]
+    return dict(provider=provider, **models)
 
 
 def _service_has_key(cfg, provider):
@@ -70,7 +78,9 @@ def _service_has_key(cfg, provider):
         if not isinstance(ref, str) or not re.fullmatch(r"CETOURA_LLM_[0-9A-F]{32}", ref):
             return False
     elif provider in ("deepseek", "opencode-go"):
-        ref = cfg.get("llm_key_ref") or llm.PROVIDERS[provider]["key_ref"]
+        service = dict(cfg)
+        llm.select_provider(service, provider)
+        ref = llm.service_key_ref(service, provider)
     else:
         return False
     return bool(llm.resolve_api_key(ref)[0])
@@ -79,15 +89,16 @@ def _service_has_key(cfg, provider):
 def snapshot(cfg):
     """显式列出设置窗口能读到的字段。密钥与引用都留在主进程。"""
     active = api.active(cfg)
-    provider = _provider(cfg)
-    return dict(asr_active=active["id"], asr_profiles=[_profile_snapshot(p, cfg) for p in _profiles(cfg).values()],
+    profiles = [_profile_snapshot(p, cfg) for p in _profiles(cfg).values()]
+    service = _service_options(active, cfg, snapshot_only=True)
+    ready = [provider for provider in llm.PROVIDERS if _service_has_key(cfg, provider)]
+    return dict(asr_active=active["id"], asr_profiles=profiles,
                 smart_slots=_slots(cfg.get("smart_slots", [])),
-                provider=provider, llm_key="", llm_has_key=_service_has_key(cfg, provider),
-                llm_model=cfg.get("llm_model") or "", llm_prompt_custom=cfg.get("llm_prompt_custom") or "",
+                **service, llm_key="", llm_has_key=service["provider"] in ready,
+                configured_services=ready, llm_prompt_custom=cfg.get("llm_prompt_custom") or "",
                 llm_local_url=_public_url(cfg.get("llm_local_url") or llm.PROVIDERS["local"]["endpoint"]),
-                llm_local_model=cfg.get("llm_local_model") or "", llm_workspace=cfg.get("llm_workspace") or "",
+                llm_workspace=cfg.get("llm_workspace") or "",
                 llm_region=cfg.get("llm_region") or "北京", llm_timeout=int(cfg.get("llm_timeout") or 8),
-                llm_qwen_model=cfg.get("llm_qwen_model") or llm.PROVIDERS["qwen"]["model"],
                 **cleanup.options(active, cfg))
 
 
@@ -97,11 +108,14 @@ def _slots(slots):
     return [cleanup.smart_options(s) if s is not None else None for s in slots]
 
 
-def _profile(row, old, *, validate):
+def _profile(row, previous, *, validate):
     ident, kind = _text(row, "id"), _text(row, "kind")
+    old = previous.get(ident)
     if not old:
         if not ident.startswith("new-") or not ident[4:]:
             raise ValueError("无法识别听写方案，请重新打开设置。")
+        # 复制仅能指定已保存的来源方案，不能从设置进程接收凭据引用。
+        old = previous.get(_text(row, "copy_from"), {})
         ident = uuid.uuid4().hex
     p = dict(id=ident, kind=kind, name=_text(row, "name"))
     key = _secret(row, "key")
@@ -112,15 +126,12 @@ def _profile(row, old, *, validate):
             raise ValueError("本地听写无需 API Key。")
         if ident != "local":
             p["folder"] = _text(row, "folder")
-            if validate and not p["folder"]:
-                raise ValueError("请选择本地模型目录。")
         return p, {}
 
     p["fallback"] = _flag(row, "fallback", True)
     if kind in api.BAILIAN_KINDS:
         p.update(region=_text(row, "region", "北京"), workspace=_text(row, "workspace"),
                  keep_dialect=kind != "funasr" and _flag(row, "keep_dialect", False))
-        address = ("region", "workspace")
         if kind == "qwen_stream":
             p.update(online_hotwords_enabled=_flag(row, "online_hotwords_enabled", False),
                      online_hotwords=_text(row, "online_hotwords"))
@@ -130,7 +141,6 @@ def _profile(row, old, *, validate):
             api.endpoint(p)
     elif kind == "openai":
         p.update(url=_text(row, "url"), model=_text(row, "model"))
-        address = ("url",)
         if not p["model"].isprintable():
             raise ValueError("请检查转写模型 ID。")
         if validate or key:
@@ -143,11 +153,7 @@ def _profile(row, old, *, validate):
     if key:
         p["key_ref"] = "CETOURA_ASR_" + uuid.uuid4().hex.upper()
         return p, {p["key_ref"]: key}
-    # 只有同一方案、同一服务和同一地址能沿用主程序保存的引用。
-    same_service = (kind == old.get("kind") or
-                    kind in api.BAILIAN_KINDS and old.get("kind") in api.BAILIAN_KINDS)
-    if (same_service and all(p[k] == old.get(k) for k in address)
-            and (kind != "openai" or p["url"])
+    if (api.same_service(p, old)
             and isinstance(old.get("key_ref"), str) and re.fullmatch(r"CETOURA_ASR_[0-9A-F]{32}", old["key_ref"])):
         p["key_ref"] = old["key_ref"]
     if validate and kind in api.BAILIAN_KINDS and not p.get("key_ref"):
@@ -168,52 +174,65 @@ def prepare_probe(cfg, values):
     rows = [row for row in _rows(values) if row.get("id") == ident]
     if len(rows) != 1:
         raise ValueError("请选择要测试的听写方案。")
-    p, keys = _profile(rows[0], _profiles(cfg).get(ident, {}), validate=True)
+    p, keys = _profile(rows[0], _profiles(cfg), validate=True)
     return p, keys.get(p.get("key_ref"))
 
 
-def prepare_service(cfg, values, *, validate=True):
-    """仅准备整理服务设置，供主程序在本地检查。"""
-    provider = _text(values, "provider")
-    if provider not in ("auto", *llm.PROVIDERS):
-        raise ValueError("请选择整理服务商。")
+def prepare_service(cfg, values, *, validate=True, apply_all=False):
+    """连接测试只使用选中的服务。应用时合并按服务暂存的密钥。"""
+    selection = _service_options(values, cfg)
+    provider = selection.pop("provider")
     timeout = values.get("llm_timeout")
     if type(timeout) is not int or not 3 <= timeout <= 30:
         raise ValueError("整理超时应为 3 到 30 秒。")
-    result = dict(cfg, llm_provider="" if provider == "auto" else provider,
-                  llm_timeout=timeout, llm_prompt_custom=_text(values, "llm_prompt_custom"),
-                  llm_model=_text(values, "llm_model"), llm_local_model=_text(values, "llm_local_model"),
+    result = dict(cfg, **selection, llm_timeout=timeout, llm_prompt_custom=_text(values, "llm_prompt_custom"),
                   llm_local_url=_text(values, "llm_local_url"))
-    if provider != _provider(cfg):
-        # 手写配置中的覆盖项只属于原来的服务商。
-        result.pop("llm_key_ref", None)
-        result.pop("llm_endpoint", None)
-    if provider == "local" and not validate and result["llm_local_url"]:
-        # 手动整理关闭时也只接受本机地址。允许先留空模型名。
-        llm.PostEditor(dict(result, llm_enabled=False, llm_task="format"))
-    key = _secret(values, "llm_key")
-    if provider == "qwen":
-        result.update(llm_region=_text(values, "llm_region", "北京"),
-                      llm_workspace=_text(values, "llm_workspace"),
-                      llm_qwen_model=_text(values, "llm_qwen_model"))
-        if validate or key or result["llm_workspace"]:
-            envfile.bailian_host(result["llm_workspace"], result["llm_region"])
-        if key:
-            result["llm_qwen_ref"] = "CETOURA_LLM_" + uuid.uuid4().hex.upper()
-            return result, {result["llm_qwen_ref"]: key}
-        if (_provider(cfg) != "qwen" or result["llm_workspace"] != cfg.get("llm_workspace")
-                or result["llm_region"] != cfg.get("llm_region", "北京")):
+    llm.select_provider(result, provider)
+    if (apply_all or provider == "local") and result["llm_local_url"]:
+        # 非当前方案的本机服务也只能指向本机。
+        llm.PostEditor(dict(result, llm_enabled=False, llm_task="format", llm_provider="local"))
+
+    drafts = values.get("service_keys", {}) if apply_all else {}
+    if not isinstance(drafts, dict) or provider in drafts:
+        raise ValueError("请重新检查整理服务密钥。")
+    keys = {name: _secret(drafts, name) for name in drafts}
+    if key := _secret(values, "llm_key"):
+        keys[provider] = key
+    if keys.keys() - {"qwen", "deepseek", "opencode-go"}:
+        raise ValueError("请先选择要保存 API Key 的服务商。")
+    pending = {}
+    if provider == "qwen" or apply_all:
+        region = _text(values, "llm_region", cfg.get("llm_region", "北京"))
+        workspace = _text(values, "llm_workspace", cfg.get("llm_workspace", ""))
+        result.update(llm_region=region, llm_workspace=workspace)
+        require_key = validate and provider == "qwen"
+        if require_key or keys.get("qwen") or workspace:
+            envfile.bailian_host(workspace, region)
+        if workspace != cfg.get("llm_workspace", "") or region != cfg.get("llm_region", "北京"):
             result.pop("llm_qwen_ref", None)
+        if key := keys.get("qwen"):
+            result["llm_qwen_ref"] = "CETOURA_LLM_" + uuid.uuid4().hex.upper()
+            pending[result["llm_qwen_ref"]] = key
         ref = result.get("llm_qwen_ref")
-        if validate and (not isinstance(ref, str) or not re.fullmatch(r"CETOURA_LLM_[0-9A-F]{32}", ref)):
+        if require_key and (not isinstance(ref, str) or not re.fullmatch(r"CETOURA_LLM_[0-9A-F]{32}", ref)):
             raise ValueError("请填写该工作空间的文字整理 API Key。")
-    elif key:
-        if provider not in ("deepseek", "opencode-go"):
-            raise ValueError("请先选择要保存 API Key 的服务商。")
-        if result.get("llm_key_ref") or result.get("llm_endpoint"):
-            raise ValueError("使用自定义服务时，请直接在 .env 中配置密钥。")
-        return result, {llm.PROVIDERS[provider]["key_ref"]: key}
-    return result, {}
+    for name in ("deepseek", "opencode-go"):
+        if key := keys.get(name):
+            service = dict(cfg)
+            llm.select_provider(service, name)
+            if service.get("llm_key_ref") or service.get("llm_endpoint"):
+                raise ValueError("使用自定义服务时，请直接在 .env 中配置密钥。")
+            pending[llm.PROVIDERS[name]["key_ref"]] = key
+    return result, pending
+
+
+def _local_hotwords(values, cfg):
+    words = _text(values, "qwen_hotwords", cfg.get("qwen_hotwords") or "")
+    terms = words.replace("，", ",").replace("、", ",").split(",")
+    words = ",".join(term.strip() for term in terms if term.strip())
+    if len(words.encode("utf-8")) > 256:
+        raise ValueError("本地热词过多，请精选少量词条（合计不超过 256 字节）。")
+    return words
 
 
 def prepare(cfg, values, *, validate=True):
@@ -223,7 +242,7 @@ def prepare(cfg, values, *, validate=True):
     active = None
     for row in _rows(values):
         ident = _text(row, "id")
-        p, pending = _profile(row, previous.get(ident, {}), validate=validate)
+        p, pending = _profile(row, previous, validate=validate)
         if ident in seen or not p["name"] or p["name"] in names:
             raise ValueError("请输入未被使用的听写方案名称。")
         seen.add(ident)
@@ -231,7 +250,12 @@ def prepare(cfg, values, *, validate=True):
         options = row
         if ident == values.get("asr_active"):
             active = p
-            options = values
+            # GPUI 在切换前已把当前编辑项同步回行。仅切换活动 ID 时，
+            # 不能把上一个方案的服务、热词和清理方式覆盖到目标方案。
+            if ident == cfg.get("asr_active", "local") or "provider" not in previous.get(ident, {}):
+                options = values
+        p.update(_service_options(options, cfg))
+        p["qwen_hotwords"] = _local_hotwords(options, cfg)
         mode = options.get("cleanup")
         pauses, repeats = _flag(options, "pauses"), _flag(options, "repeats")
         if validate and mode == "local" and not (pauses or repeats):
@@ -249,8 +273,12 @@ def prepare(cfg, values, *, validate=True):
         raise ValueError("请保留本地默认方案，并选择听写方案。")
     smart = active["edit_mode"] in ("api", "preview")
     check = validate and (cfg.get("llm_enabled") or smart)
-    result, pending = prepare_service(cfg, values, validate=check)
+    selection = {k: active[k] for k in ("provider", *cleanup.MODEL_FIELDS)}
+    if values.get("llm_key") and active["provider"] != values.get("provider"):
+        raise ValueError("请重新检查当前方案的整理服务密钥。")
+    result, pending = prepare_service(cfg, dict(values, **selection), validate=check, apply_all=True)
     result.update(asr_profiles=profiles, asr_active=active["id"], smart_slots=_slots(values.get("smart_slots", [])))
+    result = cleanup.activate_profile(result)
     if validate:
         if active.get("folder") and not api.local_files(result):
             raise ValueError("本地目录缺少模型文件或 tokens.txt。")
@@ -258,6 +286,8 @@ def prepare(cfg, values, *, validate=True):
             raise ValueError("请重新填写听写 API Key。")
         if smart and not result["llm_provider"]:
             raise ValueError("请在「整理服务」明确选择本机模型或在线服务。")
-        if check and not pending and not llm.PostEditor(dict(result, llm_enabled=True, llm_task="format")).available():
-            raise ValueError("请检查整理服务的模型名称和 API Key。")
+        if check:
+            editor = llm.PostEditor(dict(result, llm_enabled=True, llm_task="format"))
+            if not editor.model or (editor.key_ref not in pending and not editor.available()):
+                raise ValueError("请检查整理服务的模型名称和 API Key。")
     return result, keys | pending

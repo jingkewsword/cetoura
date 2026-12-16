@@ -502,7 +502,7 @@ class Controller:
             if not current():
                 return
             sample.mark("processed")
-            if text and self.cfg.get("debug_capture", False):
+            if text and (self.cfg.get("save_audio") or self.cfg.get("save_transcript")):
                 self.archive.save(samples, text, {
                     "asr_kind": profile["kind"],
                     "local_retry": local_retry,
@@ -574,11 +574,7 @@ class Controller:
             self._log_result("已发送文字", text)
 
     def _log_result(self, stage: str, text: str) -> None:
-        """隐私：默认只记字数，不把识别文本写进日志。"""
-        if self.cfg.get("log_transcript", False):
-            log.info("结果（%s）：%s", stage, text)
-        else:
-            log.info("结果（%s）：%d 字（文本未记录，见设置→隐私）", stage, len(text))
+        log.info("结果（%s）：%d 字", stage, len(text))
 
     def confirm_action(self) -> None:
         """✓：录音中=结束并识别；等待确认=插入文本。"""
@@ -759,7 +755,7 @@ class Controller:
         ctypes.windll.user32.MessageBoxW(
             None, "无法打开设置。请检查程序目录中的 cetoura-settings.exe 是否完整且版本匹配。", "鲸尾设置", 0x10)
 
-    def apply_settings(self, new_cfg: dict, merge=None, asr_keys=None) -> None:
+    def apply_settings(self, new_cfg: dict, merge=None, asr_keys=None, *, reset_scope=None) -> None:
         if self.state != "idle" or self.capturing_key:
             raise ValueError("请先结束听写或按键检测，再应用设置。")
         if not hotkeys.parse_combo(new_cfg["hotkey"]):
@@ -768,8 +764,11 @@ class Controller:
             if merge.paths != (self.lexicon_path, paths.dict_path(new_cfg["dict_location"])):
                 raise ValueError("词库位置已改变，请重新应用设置。")
             merge.apply()
-        target = paths.prepare_dict(new_cfg["dict_location"])
-        lexicon = postprocess.load_lexicon(target)
+        if reset_scope is not None:
+            target, lexicon = self.lexicon_path, self.lexicon
+        else:
+            target = paths.prepare_dict(new_cfg["dict_location"])
+            lexicon = postprocess.load_lexicon(target)
         reload_model = any(self.cfg.get(k) != new_cfg.get(k) for k in
                            ("model_dir", "language", "num_threads", "vad_model", "engine",
                             "qwen_final", "qwen_hotwords", "stream_preview", "partial_enabled"))
@@ -779,13 +778,16 @@ class Controller:
                          online_asr.streaming(self.cfg) != online_asr.streaming(new_cfg) or
                          online_asr.local_config(self.cfg).get("model_dir") !=
                          online_asr.local_config(new_cfg).get("model_dir"))
-        if asr_keys:
-            envfile.upsert(asr_keys)
-        cfg_mod.save(new_cfg)
-        try:
-            envfile.remove_asr_keys(self.cfg, new_cfg)
-        except OSError:
-            self.post("notice", "配置已保存，旧密钥未能从 .env 清除")
+        if reset_scope is not None:
+            cfg_mod.save_reset(new_cfg, reset_scope)
+        else:
+            if asr_keys:
+                envfile.upsert(asr_keys)
+            cfg_mod.save(new_cfg)
+            try:
+                envfile.remove_asr_keys(self.cfg, new_cfg)
+            except (OSError, ValueError):
+                self.post("notice", "配置已保存，旧密钥未能从 .env 清除")
         self.lexicon_path, self.lexicon = target, lexicon
         self.cfg = new_cfg
         self.timings.enable(new_cfg.get("log_timing"))
@@ -797,8 +799,10 @@ class Controller:
         self.register_hotkeys()
         if self.tray:
             self.tray.update_menu()
-        self.needs_setup = False
-        if reload_model or (not online_asr.remote(self.cfg) and not self.engine.loaded):
+        self.needs_setup = reset_scope is not None and not online_asr.local_files(new_cfg)
+        if self.needs_setup:
+            self.engine.close()
+        elif reload_model or (not online_asr.remote(self.cfg) and not self.engine.loaded):
             self.reload_model()
         elif switch_backend:
             self.engine.switch_backend()

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from . import audio, cleanup, download, hotkeys, online_asr, paths, settings_profiles, timing
+from . import audio, cleanup, download, hotkeys, online_asr, paths, privacy, settings_profiles, timing
 from .settings_tools import Question
 from .llm import PRESETS, PostEditor, light_edit
 
@@ -31,9 +31,10 @@ def microphones():
 def archive_status(archive):
     try:
         count, mb = archive.stats()
-    except OSError:
-        return "暂时无法读取归档统计"
-    return f"已保存 {count} 条，约 {mb:.1f} MB"
+    except (OSError, ValueError):
+        return "暂时无法读取归档统计，请检查目录权限和链接。"
+    size = f"{mb:.2f} MiB" if mb >= 1 else f"{mb * 1024:.1f} KiB"
+    return f"已保存 {count} 条，约 {size}"
 
 
 def prompt_preview(values):
@@ -175,26 +176,16 @@ def run_action(controller, action, values, background, progress, answer=None):
         return "已更新档位说明。", {"prompt_preview": prompt_preview(values)}
     if action == "timing_summary":
         return background(lambda: (controller.timings.report(), {}))
-    if action == "open_timing":
+    if action in ("open_timing", "open_logs"):
         directory = timing.path().parent
+        privacy.ensure_safe(directory)
         directory.mkdir(parents=True, exist_ok=True)
         os.startfile(str(directory))
         return "已打开日志目录。", {}
     if action == "open_archive":
         directory = controller.archive.base_dir
+        privacy.ensure_safe(directory)
         directory.mkdir(parents=True, exist_ok=True)
         os.startfile(str(directory))
         return "已打开归档目录。", {}
-    if action == "export_archive":
-        output = controller.archive.export_manifest()
-        return (f"已导出 {output}" if output else "还没有归档。"), {}
-    if action == "purge_archive":
-        if controller.state != "idle":
-            raise ValueError("请先结束听写。")
-        if not answer:
-            directory = controller.archive.base_dir
-            scope = "同一用户下共用此目录的其他版本也会失去这些记录。\n" if directory.parent == paths.user_dir() else ""
-            raise Question(f"将删除以下目录中的录音、识别结果和导出清单，无法撤销。\n{scope}{directory}", "确认清空")
-        count = controller.archive.purge()
-        return f"已清理 {count} 个归档文件。", {"archive_status": archive_status(controller.archive)}
     raise ValueError("未知的设置操作，请检查设置组件版本。")

@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import paths
+from . import cleanup, paths
 
 HF_REV = "2365baeacb507f821a0c8120fcee3d484dba7a07"
 HF_REPO = f"https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/{HF_REV}"
@@ -51,10 +51,10 @@ DEFAULTS: dict = {
     "paste": True,
     "beep": True,
     "start_minimized": True,
-    # 调试归档与日志原文分别控制，默认均关闭。
-    "debug_capture": False,
+    # 归档内容与分段耗时分别授权。旧版开关仅在加载时读取。
+    "save_audio": False,
+    "save_transcript": False,
     "debug_keep": 100,
-    "log_transcript": False,
     "log_timing": False,
     # LLM 后处理（默认关闭；key 复用 DSH）
     "llm_enabled": False,
@@ -101,7 +101,7 @@ def _first_run(path: Path) -> tuple[dict, Path | None]:
     # 只接手原地升级的旧配置。任一共享文件已存在时，都不能混用另一个包的凭据和服务地址。
     if path.parent != program and not path.with_name(".env").exists():
         legacy = _read(program / "config.json")
-        if legacy.keys() & DEFAULTS.keys():
+        if legacy.keys() & (DEFAULTS.keys() | {"debug_capture", "log_transcript"}):
             source_env = program / ".env"
             return legacy, source_env if source_env.is_file() else None
 
@@ -134,12 +134,19 @@ def load(*, initialize: bool = False) -> dict:
     path = paths.config_path()
     missing = not path.exists()
     source_env = None
+    initial = {}
     if not missing:
-        cfg.update(_read(path))
+        initial = _read(path)
     elif paths.packaged():
         initial, source_env = _first_run(path)
-        cfg.update(initial)
+    cfg.update(initial)
+    # 旧日志开关只允许在运行日志写入结果，未授权归档原始识别和元数据。
+    legacy = cfg.pop("debug_capture", False) is True
+    cfg.pop("log_transcript", None)
+    for field in ("save_audio", "save_transcript"):
+        cfg[field] = initial.get(field, legacy) is True
     cfg["log_timing"] = cfg.get("log_timing") is True
+    cfg = cleanup.activate_profile(cfg)
     # 旧版会把默认值 portable 也写进配置。只有用户主动切换后才固定便携位置。
     if cfg.get("dict_location") != "user" and not (
             cfg.get("dict_location") == "portable" and cfg.get("dict_location_explicit") is True):
@@ -160,6 +167,25 @@ def load(*, initialize: bool = False) -> dict:
     if missing and initialize:
         _initialize(path, cfg, source_env)
     return cfg
+
+
+def reset_defaults(current: dict) -> dict:
+    """保留本机资源位置。重置时不合并词库、不迁移旧配置，也不自动下载。"""
+    cfg = dict(DEFAULTS)
+    for key in ("dict_location", "model_dir", "model_file", "tokens_file", "vad_model"):
+        if key in current:
+            cfg[key] = current[key]
+    cfg["dict_location_explicit"] = True
+    return cfg
+
+
+def save_reset(cfg: dict, scope) -> None:
+    from . import privacy
+
+    target, stamp = scope
+    if target != paths.config_path():
+        raise ValueError("设置目录已改变，请重新确认。")
+    privacy.replace_file(target, _serialize(cfg).encode("utf-8"), stamp)
 
 
 def save(cfg: dict) -> None:

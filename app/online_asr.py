@@ -64,8 +64,12 @@ def local_config(cfg):
     if remote(cfg):
         return dict(cfg, final_backend="cpu", qwen_final=False,
                     stream_preview=cfg.get("stream_preview", False) and not streaming(cfg))
-    folder = active(cfg).get("folder")
-    return dict(cfg, model_dir=folder) if folder else cfg
+    profile = active(cfg)
+    folder = profile.get("folder")
+    if folder or "qwen_hotwords" in profile:
+        return dict(cfg, model_dir=folder or cfg.get("model_dir", ""),
+                    qwen_hotwords=profile.get("qwen_hotwords", cfg.get("qwen_hotwords", "")))
+    return cfg
 
 
 def local_files(cfg):
@@ -95,6 +99,16 @@ def endpoint(p):
         if addr is None or not addr.is_private:
             raise ValueError("公网服务请使用 HTTPS。")
     return base if base.endswith("/audio/transcriptions") else base + "/audio/transcriptions"
+
+
+def same_service(profile, previous):
+    """只有相同的转写服务可以共用已保存的凭据。"""
+    if profile["kind"] in BAILIAN_KINDS:
+        return (previous.get("kind") in BAILIAN_KINDS
+                and profile["region"] == previous.get("region", "北京")
+                and profile["workspace"] == previous.get("workspace", ""))
+    return (profile["kind"] == previous.get("kind") == "openai"
+            and bool(profile["url"]) and profile["url"] == previous.get("url"))
 
 
 def credential(p):
