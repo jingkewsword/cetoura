@@ -49,6 +49,31 @@ class SettingsFlow(unittest.TestCase):
         self.assertTrue(response["ok"], response.get("message"))
         return response["settings"]
 
+    def test_stats_switch_query_and_confirmed_clear_are_independent(self):
+        from app import dictation_stats
+        for name in ("model.int8.onnx", "tokens.txt"):
+            (self.folder / name).touch()
+        values = self.c.native_settings._snapshot()
+        self.assertFalse(values["dictation_stats"])
+        self.apply(dict(values, dictation_stats=True))
+        settings = config.load()
+        self.assertTrue(settings["dictation_stats"])
+        self.assertFalse(settings["log_timing"] or settings["save_audio"] or settings["save_transcript"])
+
+        def act(action):
+            self.c.handle("settings_request", (self.proc, dict(protocol=3, action=action, settings=dict(span="today"))))
+            return json.loads(self.proc.stdin.write.call_args.args[0])
+
+        dictation_stats.Session().finish("cancelled")
+        self.assertIn("取消 1", str(act("stats_report")["patch"]["stats_summary"]))
+        self.assertIn("question", act("stats_clear"))
+        act("dismiss")
+        self.assertIn("取消 1", str(act("stats_report")))
+        self.assertIn("question", act("stats_clear"))
+        self.assertTrue(act("accept")["ok"])
+        self.assertIn("暂无", str(act("stats_report")))
+        self.assertTrue(config.load()["dictation_stats"])
+
     def test_version_matches_in_settings_and_protocol_error(self):
         self.assertEqual(self.c.native_settings._snapshot()["version"], __version__)
         self.c.handle("settings_request", (self.proc, {"protocol": -1}))

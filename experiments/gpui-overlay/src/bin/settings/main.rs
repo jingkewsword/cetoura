@@ -10,6 +10,7 @@ mod preferences;
 mod protocol;
 mod quick;
 mod setup;
+mod stats;
 mod tools;
 
 use gpui::{Entity, ScrollHandle};
@@ -85,6 +86,7 @@ struct Probe {
 
 struct Editor {
     tools: tools::Tools,
+    stats: stats::StatsView,
     quick: Option<setup::Quick>,
     branding: chrome::Branding,
     window_icons: chrome::WindowIcons,
@@ -382,6 +384,10 @@ impl Editor {
                 }
             }
             let mut patch = reply.patch;
+            if let Some(lines) = patch.stats_summary.take() {
+                self.stats.summary = lines;
+                self.stats.calls = patch.stats_calls.take().unwrap_or_default();
+            }
             if let Some(quick) = self.quick.as_mut() {
                 if let Some(status) = patch.trial_status.take() {
                     quick.status = status;
@@ -994,6 +1000,7 @@ fn main() -> std::io::Result<()> {
                     .detach();
                     let mut editor = Editor {
                         tools: tools::Tools::default(),
+                        stats: stats::StatsView::default(),
                         quick: None,
                         window_icons: chrome::WindowIcons::default(),
                         branding: chrome::Branding::new(settings.initial_page == "about"),

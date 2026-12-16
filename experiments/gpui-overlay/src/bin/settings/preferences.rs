@@ -298,13 +298,14 @@ impl Editor {
     fn clear_records_row(&self, cx: &mut Context<Self>) -> Div {
         row(
             "输入记录",
-            "清理当前归档、旧清单、上一段听写缓存和当前运行日志。保留分段耗时。",
+            "清理当前归档、旧清单、上一段听写缓存和当前运行日志。保留听写统计和分段耗时。",
             self.command("clear_records", "清理输入记录…", cx)
                 .text_color(rgb(0xb33922)),
         )
     }
 
     pub(super) fn debug(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let statistics = self.stats_panel(window, cx);
         let timing = panel()
             .child(self.switch(
                 "记录分段耗时",
@@ -385,6 +386,7 @@ impl Editor {
                     .child(hint("应用后跨重启生效。关闭开关只停止新增，不删除历史。"))
                     .child(capture),
             )
+            .child(section("听写统计").child(statistics))
             .child(section("听写性能").child(timing))
             .child(section("运行信息").child(logs))
     }
