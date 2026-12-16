@@ -51,8 +51,9 @@ def _command(action, task_id, p):
 class RealtimeSession:
     """录音线程只入队。网络线程收发消息，finish 在解码线程等待服务端定稿。"""
 
-    def __init__(self, p, key, on_preview=None, *, probe=False, cancel_event=None):
+    def __init__(self, p, key, on_preview=None, *, probe=False, cancel_event=None, timing=None):
         self._probe = probe
+        self._timing = timing
         self._on_preview = None if probe else on_preview
         self._cancelled = cancel_event if cancel_event is not None else threading.Event()
         self._done = threading.Event()
@@ -132,6 +133,7 @@ class RealtimeSession:
         return self._text
 
     def _run(self, p, key):
+        closing = None
         try:
             if self._stopped():
                 return
@@ -146,6 +148,8 @@ class RealtimeSession:
                          open_timeout=5, close_timeout=0.5, compression=None,
                          logger=_wire_log) as ws:
                 self._socket = ws.socket
+                if self._timing:
+                    self._timing.connected = True
                 try:
                     if not self._stopped():
                         text = self._stream(ws, p)
@@ -153,6 +157,9 @@ class RealtimeSession:
                             self._publish(text=text)
                 except Exception as exc:
                     self._publish(error=self._failure(exc))
+                finally:
+                    if self._timing:
+                        closing = time.monotonic()
         except RecognitionError as exc:
             self._publish(error=str(exc))
         except InvalidStatus as exc:
@@ -163,6 +170,8 @@ class RealtimeSession:
             self._publish(error=self._failure(exc))
         finally:
             self._socket = None
+            if closing is not None:
+                self._timing.disconnected(closing)
 
     @staticmethod
     def _failure(exc):
@@ -208,6 +217,8 @@ class RealtimeSession:
                 finishing = self._send_packet(ws, pending)
                 if finishing and not self._stopped():
                     ws.send(_command("finish-task", task_id, p))
+                    if self._timing:
+                        self._timing.mark("finish_sent")
 
             # recv() uses the library's buffered reader. Poll also when idle so
             # cancellation and new audio don't depend on incoming speech events.
@@ -234,6 +245,8 @@ class RealtimeSession:
                         or type(sentence["sentence_end"]) is not bool):
                     raise ValueError
                 if sentence["sentence_end"] is True:
+                    if finishing and self._timing:
+                        self._timing.mark("sentence")
                     final[index] = text
                     draft.pop(index, None)
                 elif index not in final:
@@ -245,6 +258,8 @@ class RealtimeSession:
                     except Exception:
                         self._on_preview = None  # keep processing the final transcript
             elif event == "task-finished" and finishing:
+                if self._timing:
+                    self._timing.mark("task_done")
                 if (any(has_content(t) for t in draft.values())
                         or (p["kind"] == "qwen_stream" and final and
                             (min(final) > 1 or max(final) - min(final) + 1 != len(final)))):

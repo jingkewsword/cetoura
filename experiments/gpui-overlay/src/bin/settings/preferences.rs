@@ -314,6 +314,26 @@ impl Editor {
     }
 
     pub(super) fn debug(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let timing = panel()
+            .child(self.switch(
+                "保存听写分段耗时",
+                "应用后跨重启保留。每次在本机记录时间、随机编号、模式、结果类别、回退和耗时，不上传。不含录音或文字，不会打开录音归档和原文日志。",
+                |s| &mut s.log_timing,
+                cx,
+            ))
+            .child(divider())
+            .child(row(
+                if self.saved.log_timing { "当前已开启" } else { "当前已关闭" },
+                "统计已保存的记录。发送耗时从停止请求算到系统输入调用返回，包含手动确认等待，无法确认屏幕何时显示。",
+                self.command("timing_summary", "查看耗时统计", cx),
+            ))
+            .child(divider())
+            .child(row(
+                "耗时日志",
+                self.draft.timing_path.clone(),
+                self.command("open_timing", "打开目录", cx),
+            ))
+            .child(hint("每份最多 1 MiB，另保留 3 份旧文件。关闭后停止新增，历史保留。退出后可删除 timing.jsonl 及其 .1 到 .3 备份。记录时间可与其他日志关联。").pb(px(14.)));
         let keep = self.field("debug_keep", "100", false, window, cx);
         let capture = panel()
             .child(self.switch(
@@ -357,6 +377,7 @@ impl Editor {
                 self.purge_button(cx),
             ));
         div()
+            .child(section("本机耗时统计").child(timing))
             .child(section("录音归档").child(capture))
             .child(section("管理归档").child(archive))
     }
@@ -386,6 +407,7 @@ impl Editor {
             .child(hint("手动整理使用模型服务时，点击生成预览才会发送本段文字。本机模式只连接本机地址。下载基础模型会访问 Hugging Face 或 hf-mirror。"))
             .child(divider())
             .child("本机文件")
+            .child(hint("「调试与语料」可另开耗时日志，仅保存在本机，不进诊断报告。它不改变在线听写发送的内容。"))
             .child(hint("打包版默认把 config.json 和 .env 保存在 %APPDATA%\\jksword\\cetoura。程序目录中有 portable.flag 时，这两个文件随程序保存。"))
             .child(hint("录音和识别结果保存在配置目录下的 debug-sessions。个人词库 dict.txt 的位置单独设置，不改变录音归档位置。"))
             .child(hint("密钥可来自环境变量、本机 .env 文件或 DSH。诊断报告在本机生成，含设备名和路径，分享前请检查。"));

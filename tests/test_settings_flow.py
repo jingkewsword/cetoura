@@ -12,6 +12,7 @@ from app import __version__, config, envfile, online_asr, paths
 from app.archive import Archive
 from app.main import Controller
 from app.settings_bridge import NativeSettings
+from app.timing import TimingLog
 
 
 class SettingsFlow(unittest.TestCase):
@@ -27,6 +28,7 @@ class SettingsFlow(unittest.TestCase):
         self.http.return_value.open.return_value.__enter__.return_value.read.return_value = (
             json.dumps({"output": {"text": "今天试一下吧。"}}).encode())
         c = self.c = Controller.__new__(Controller)
+        c.timings = TimingLog()
         c.cfg = dict(config.DEFAULTS, model_dir=str(self.folder), qwen_final=True, final_backend="cuda17")
         c.lexicon_path = paths.prepare_dict("portable")
         c.state, c.session, c.capturing_key = "idle", 1, False

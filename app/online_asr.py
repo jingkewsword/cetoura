@@ -173,7 +173,7 @@ def _read_text(response, qwen):
     return text.strip()
 
 
-def start_stream(p, on_preview=None, *, key=None, probe=False, cancel_event=None):
+def start_stream(p, on_preview=None, *, key=None, probe=False, cancel_event=None, timing=None):
     from .realtime_asr import RealtimeSession
     try:
         endpoint(p)
@@ -183,7 +183,7 @@ def start_stream(p, on_preview=None, *, key=None, probe=False, cancel_event=None
         raise RecognitionError("请检查听写方案的地域、业务空间和密钥") from None
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]+", key):
         raise RecognitionError("请在听写方案里重新填写 API Key")
-    return RealtimeSession(p, key, on_preview, probe=probe, cancel_event=cancel_event)
+    return RealtimeSession(p, key, on_preview, probe=probe, cancel_event=cancel_event, timing=timing)
 
 
 def transcribe(p, samples, key=None, *, probe=False, cancel_event=None):

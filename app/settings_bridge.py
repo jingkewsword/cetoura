@@ -14,13 +14,14 @@ import time
 
 from . import __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .dict_merge import DictionaryMerge
+from . import timing
 from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
 log = logging.getLogger("cetoura")
 FLAGS = ("paste", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
          "overlay_enabled", "partial_enabled", "stream_preview", "homophones",
-         "debug_capture", "log_transcript")
+         "debug_capture", "log_transcript", "log_timing")
 LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
 PROBE_TIMEOUT = 10
 
@@ -35,6 +36,7 @@ def snapshot(cfg, status, devices=None, archive_status=""):
                 admin_status=winutil.describe(), device=index, devices=[name for name, _ in devices],
                 dict_portable_path=str(portable), dict_user_path=str(paths.dict_path("user")),
                 portable_available=portable.parent == paths.base_dir(), archive_status=archive_status,
+                timing_path=str(timing.path()),
                 model_dir=cfg.get("model_dir") or str(paths.models_dir()), language=cfg["language"],
                 stream_available=asr.streaming_ready(online_asr.local_config(cfg).get("model_dir")),
                 qwen_hotwords=cfg.get("qwen_hotwords") or "",

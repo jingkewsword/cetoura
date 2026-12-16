@@ -154,6 +154,10 @@ pub struct Settings {
     pub homophones: bool,
     pub debug_capture: bool,
     pub log_transcript: bool,
+    #[serde(default)]
+    pub log_timing: bool,
+    #[serde(default, skip_serializing)]
+    pub timing_path: String,
     pub stream_available: bool,
 }
 
@@ -412,6 +416,21 @@ mod tests {
             cleanup: "off".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn timing_opt_in_is_independent_and_local_path_is_read_only() {
+        let mut wire = serde_json::to_value(sample()).unwrap();
+        wire.as_object_mut().unwrap().remove("log_timing");
+        wire["timing_path"] = "test/path".into();
+        let mut draft: Settings = serde_json::from_value(wire).unwrap();
+        assert!(!draft.log_timing);
+        draft.log_timing = true;
+        let saved = serde_json::to_value(draft).unwrap();
+        assert_eq!(saved["log_timing"], true);
+        assert_eq!(saved["debug_capture"], false);
+        assert_eq!(saved["log_transcript"], false);
+        assert!(saved.get("timing_path").is_none());
     }
 
     #[test]

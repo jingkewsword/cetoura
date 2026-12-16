@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from . import audio, cleanup, download, hotkeys, online_asr, paths, settings_profiles
+from . import audio, cleanup, download, hotkeys, online_asr, paths, settings_profiles, timing
 from .settings_tools import Question
 from .llm import PRESETS, PostEditor, light_edit
 
@@ -173,6 +173,13 @@ def run_action(controller, action, values, background, progress, answer=None):
         return "仅在本机预览，未发送请求。", {"prompt_preview": preview}
     if action == "preview_prompt":
         return "已更新档位说明。", {"prompt_preview": prompt_preview(values)}
+    if action == "timing_summary":
+        return background(lambda: (controller.timings.report(), {}))
+    if action == "open_timing":
+        directory = timing.path().parent
+        directory.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(directory))
+        return "已打开日志目录。", {}
     if action == "open_archive":
         directory = controller.archive.base_dir
         directory.mkdir(parents=True, exist_ok=True)
