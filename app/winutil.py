@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Windows 权限相关：判断当前进程/前台窗口是否提权，以及以管理员身份重启。
+"""Windows 输入目标、编辑控件和进程权限检查。
 
 背景（UIPI）：Windows 的 User Interface Privilege Isolation 规定，低完整性
 （普通权限）进程不能向高完整性（管理员）窗口发送输入、也收不到发往这些窗口的
 键盘事件。因此：
   - 普通权限下，热键/粘贴对"管理员权限的前台窗口"无效；
   - 同权限运行即可正常。
-
-本模块只做三件事：检测、提示、重启。
 """
 
 from __future__ import annotations
@@ -15,7 +13,10 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import threading
 from ctypes import wintypes
+from dataclasses import dataclass, field
+from enum import StrEnum
 
 kernel32 = ctypes.windll.kernel32
 user32 = ctypes.windll.user32
@@ -27,19 +28,162 @@ TokenElevation = 20
 SW_SHOWNORMAL = 1
 
 
-def blocked_input(hwnd: int) -> bool:
-    """检查已知非编辑控件和只读样式，不读取输入框中的文字。"""
+class InputIssue(StrEnum):
+    CHOOSE = "选择长文上屏方式"
+    MANUAL = "请手动粘贴"
+    CANCELLED = "未输入"
+    CHANGED = "焦点已变，未输入"
+    MISSING = "找不到输入框"
+    MODIFIERS = "组合键未松开"
+    DENIED = "权限不足"
+    REJECTED = "系统未接收输入"
+    INVALID = "含空字符，无法上屏或复制"
+    CLIPBOARD_BUSY = "剪贴板忙或含非文本，未粘贴"
+    BLOCKED = "无法编辑"
+    READ_ONLY = "只读输入框"
+    SPECIAL = "包含特殊字符"
+    NUMERIC = "输入框仅限数字"
+    LIMIT = "超出输入框长度限制"
+    PASSWORD = "密码框未输入"
+    UNAVAILABLE = "无法核实输入框，未输入"
+    PASTE_TIMEOUT = "粘贴未响应，请先核对原框"
+    PARTIAL = "部分发送，请先核对原框"
+    UNCERTAIN = "输入结果不明，请先核对原框"
+
+
+WM_GETTEXTLENGTH = 0x000E
+EM_GETSEL = 0x00B0
+EM_REPLACESEL = 0x00C2
+WM_PASTE = 0x0302
+EM_GETPASSWORDCHAR = 0x00D2
+EM_GETLIMITTEXT = 0x00D5
+SMTO_ABORTIFHUNG = 0x0002
+SMTO_ERRORONEXIT = 0x0020
+ES_MULTILINE = 0x04
+ES_PASSWORD = 0x20
+ES_READONLY = 0x800
+ES_NUMBER = 0x2000
+GWL_STYLE = -16
+user32.SendMessageTimeoutW.argtypes = (
+    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+    wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t))
+user32.SendMessageTimeoutW.restype = wintypes.LPARAM
+
+
+def _edit_message(hwnd, message, wparam=0, lparam=0) -> int:
+    result = ctypes.c_size_t()
+    if not user32.SendMessageTimeoutW(hwnd, message, wparam, lparam,
+                                      SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 60, ctypes.byref(result)):
+        raise OSError("无法确认编辑控件的响应")
+    return result.value
+
+
+def _selection(hwnd) -> tuple[int, int]:
+    # 不能依赖 EM_GETSEL 的打包返回值，选区位置可能超过 65535。
+    start, end = wintypes.DWORD(-1), wintypes.DWORD(-1)
+    _edit_message(hwnd, EM_GETSEL, ctypes.addressof(start), ctypes.addressof(end))
+    return start.value, end.value
+
+
+@dataclass
+class EditReplacement:
+    hwnd: int
+    buffer: ctypes.Array = field(repr=False)
+    length: int
+    caret: int
+    selection: tuple[int, int]
+    initial_length: int
+
+    def replace(self, *, paste=False) -> InputIssue | None:
+        """一次可撤销的替换。超时后仍可能写入，不能改走键盘或重发。"""
+        try:
+            if paste:
+                try:
+                    _edit_message(self.hwnd, WM_PASTE)
+                except OSError:
+                    return InputIssue.PASTE_TIMEOUT
+            else:
+                _edit_message(self.hwnd, EM_REPLACESEL, 1, ctypes.addressof(self.buffer))
+            if (_edit_message(self.hwnd, WM_GETTEXTLENGTH) == self.length
+                    and _selection(self.hwnd) == (self.caret, self.caret)):
+                return None
+        except OSError:
+            pass
+        return InputIssue.UNCERTAIN
+
+
+def prepare_input(target, text: str) -> EditReplacement | str | None:
+    """只查询控件元数据。返回待替换选区、停止原因或 None（沿用键盘输入）。"""
+    _, hwnd, tid, pid = target
     name = ctypes.create_unicode_buffer(256)
     handle = wintypes.HWND(hwnd)
     if not user32.GetClassNameW(handle, name, len(name)) or not user32.IsWindowEnabled(handle):
-        return True
+        return InputIssue.UNAVAILABLE
     kind = name.value.lower()
     if kind in {"button", "static", "systreeview32", "syslistview32", "listbox",
                 "shell_traywnd", "progman", "workerw", "#32770"}:
+        return InputIssue.BLOCKED
+    if kind != "edit" and not kind.startswith("richedit"):
+        return None
+    style = user32.GetWindowLongW(handle, GWL_STYLE)
+    if style & ES_PASSWORD:
+        return InputIssue.PASSWORD
+    if kind != "edit":
+        return InputIssue.READ_ONLY if style & ES_READONLY else None
+
+    owner = wintypes.DWORD()
+    if (user32.GetWindowThreadProcessId(handle, ctypes.byref(owner)) != tid or owner.value != pid
+            or not user32.IsWindowUnicode(handle)
+            # 同进程跨线程消息超时后，接收方可能仍在使用缓冲区。
+            or (pid == os.getpid() and tid != threading.get_native_id())):
+        return InputIssue.UNAVAILABLE
+    try:
+        if _edit_message(hwnd, EM_GETPASSWORDCHAR):
+            return InputIssue.PASSWORD
+        if style & ES_READONLY:
+            return InputIssue.READ_ONLY
+        if style & ES_NUMBER and not (text.isascii() and text.isdigit()):
+            return InputIssue.NUMERIC
+        multiline = bool(style & ES_MULTILINE)
+        if not text or any(ord(ch) < 32 and not (multiline and ch in "\r\n") for ch in text):
+            return InputIssue.SPECIAL
+        limit = _edit_message(hwnd, EM_GETLIMITTEXT)
+        length = _edit_message(hwnd, WM_GETTEXTLENGTH)
+        start, end = _selection(hwnd)
+    except OSError:
+        return InputIssue.UNAVAILABLE
+    if not limit or not 0 <= start <= end <= length or length > 0x7FFFFFFF:
+        return InputIssue.UNAVAILABLE
+    if multiline:
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+    buffer = ctypes.create_unicode_buffer(text)
+    units = len(buffer) - 1  # Windows WCHAR，排除结尾 NUL，表情等可占两个码元。
+    final_length = length - (end - start) + units
+    if final_length > limit:
+        return InputIssue.LIMIT
+    if not user32.IsWindowEnabled(handle) or user32.GetWindowLongW(handle, GWL_STYLE) != style:
+        return InputIssue.UNAVAILABLE
+    return EditReplacement(hwnd, buffer, final_length, start + units, (start, end), length)
+
+
+def paste_finished(hwnd: int) -> bool:
+    """粘贴超时后，不要在控件仍无响应时把旧剪贴板暴露给迟到的粘贴。"""
+    if not user32.IsWindow(wintypes.HWND(hwnd)):
         return True
-    if kind == "edit" or kind.startswith("richedit"):
-        return bool(user32.GetWindowLongW(handle, -16) & 0x800)  # ES_READONLY
-    return False
+    try:
+        _edit_message(hwnd, 0)  # WM_NULL
+        return True
+    except OSError:
+        return False
+
+
+def choose_long_input() -> bool:
+    # 默认选“否”，不把定稿正文放进系统对话框。
+    return user32.MessageBoxW(
+        None, "当前输入框无法直接整段插入。临时复制后，请在 30 秒内自行粘贴。\n"
+        "文字可能留在剪贴板历史或同步到其他设备，恢复原内容也无法撤回。\n"
+        "是否临时使用剪贴板？选“否”只在内存中保留定稿。",
+        "鲸尾 · 长文上屏", 0x4 | 0x100 | 0x30 | 0x40000) == 6
 
 
 class MONITORINFO(ctypes.Structure):

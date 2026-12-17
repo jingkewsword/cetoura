@@ -56,6 +56,7 @@ DEFAULTS: dict = {
     "normalize_cjk_spaces": True,
     "apply_dict": True,
     "paste": True,
+    "delivery_mode": "smart",
     "beep": True,
     "start_minimized": True,
     # 归档内容与分段耗时分别授权。旧版开关仅在加载时读取。

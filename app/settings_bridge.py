@@ -24,11 +24,13 @@ FLAGS = ("paste", "trim_period", "llm_enabled", "normalize_numbers", "normalize_
          "save_audio", "save_transcript", "log_timing", "dictation_stats")
 LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
 PROBE_TIMEOUT = 10
+DELIVERY_MODES = ("smart", "keyboard", "paste")
 
 
 def snapshot(cfg, status, devices=None, archive_status=""):
     devices = devices or [("系统默认", None)]
     index = next((i for i, (_, device) in enumerate(devices) if device == cfg.get("device")), 0)
+    delivery = cfg.get("delivery_mode")
     portable = paths.dict_path("portable")
     profiles = settings_profiles.snapshot(cfg)
     base = dict(cfg, asr_active="local", asr_profiles=[], model_dir=cfg.get("model_dir") or str(paths.models_dir()))
@@ -43,6 +45,7 @@ def snapshot(cfg, status, devices=None, archive_status=""):
                 dsh_model_path=str(dsh.models()), dsh_key_path=str(dsh.credentials()),
                 local_available=online_asr.local_files(base), version=__version__, hotkey=cfg["hotkey"],
                 mode=cfg["mode"], backend=gpu.selection(cfg),
+                delivery_mode=delivery if delivery in DELIVERY_MODES else "smart",
                 profile=online_asr.active(cfg)["name"], remote=online_asr.remote(cfg), status=str(status),
                 llm_task=preset_key(cfg.get("llm_task")), dict_location=cfg["dict_location"],
                 admin_status=winutil.describe(), device=index, devices=[name for name, _ in devices],
@@ -60,6 +63,7 @@ def snapshot(cfg, status, devices=None, archive_status=""):
 
 def prepare(cfg, values, devices):
     if (not isinstance(values, dict) or values.get("mode") not in ("hold", "toggle", "hybrid")
+            or values.get("delivery_mode", cfg.get("delivery_mode", "smart")) not in DELIVERY_MODES
             or values.get("backend") not in tuple(gpu.BACKENDS)
             or values.get("language") not in ("auto", "zh", "en", "yue", "ja", "ko")
             or values.get("dict_location") not in ("portable", "user")
@@ -80,6 +84,7 @@ def prepare(cfg, values, devices):
     new = dict(cfg, mode=values["mode"], hotkey=values["hotkey"].strip(), llm_task=values["llm_task"],
                dict_location=values["dict_location"], language=values["language"], model_dir=str(folder),
                device=devices[values["device"]][1],
+               delivery_mode=values.get("delivery_mode", cfg.get("delivery_mode", "smart")),
                final_backend=values["backend"], qwen_final=values["backend"] != "fast",
                **{k: values[k] for k in (*FLAGS, *LIMITS)})
     if new["dict_location"] != cfg["dict_location"]:
