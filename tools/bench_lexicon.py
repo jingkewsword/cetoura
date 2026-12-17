@@ -3,20 +3,36 @@ from __future__ import annotations
 
 import argparse
 import cProfile
+import math
 import platform
 import random
 import re
 import statistics
+import subprocess
+import sys
+import tracemalloc
+import types
 from time import perf_counter_ns
 
 import pypinyin
 
-from app import lexicon as old
-from tools import lexicon_candidate as new
+from app import lexicon as new
+from app.postprocess import normalize
+
+BASE = "7bd52a2544299accb5141a12ff2e9806ffced9c1"
+
+
+def baseline():
+    # 固定受信任的历史版本，避免把另一套词库实现放进应用包。
+    source = subprocess.check_output(["git", "show", BASE + ":app/lexicon.py"])
+    module = types.ModuleType("baseline_lexicon")
+    sys.modules[module.__name__] = module
+    exec(compile(source, BASE + ":app/lexicon.py", "exec"), module.__dict__)
+    return module
 
 
 def build(mod, lines):
-    return mod.Lexicon([old._parse_line(line) for line in lines])
+    return mod.Lexicon([mod._parse_line(line) for line in lines])
 
 
 def cases(rounds):
@@ -40,6 +56,14 @@ def cases(rounds):
     yield "dense-1000", chinese, True, ["实施" * 250] * (rounds + 1)
     yield "many-edits", ["时事", "实事", "事实"] * 10, True, ["实施" * 250] * (rounds + 1)
 
+    varied = ["鲸尾", "Luna|lu na", "GPUI", "Codex", "时事", "事实"] + [
+        sample(2 + i % 7) for i in range(94)
+    ]
+    yield "varied-zh-en", varied, True, [
+        "鲸围 露娜 codex 跟 gpui 实施 " + sample(90) + "，" + str(i)
+        for i in range(rounds + 1)
+    ]
+
 
 def timing(mod, lines, enabled, texts):
     re.purge()
@@ -47,10 +71,24 @@ def timing(mod, lines, enabled, texts):
     outputs, times = [], []
     for text in texts:
         start = perf_counter_ns()
-        result = lex.apply(text, enabled)
+        result = normalize(text, {"homophones": enabled}, lex)
         times.append((perf_counter_ns() - start) / 1e6)
         outputs.append(result)
-    return outputs, times[0], statistics.median(times[1:])
+    warm = sorted(times[1:])
+    return outputs, times[0], statistics.median(warm), warm[math.ceil(0.95 * len(warm)) - 1]
+
+
+def peak_kib(mod, lines, enabled, texts):
+    # 独立于计时；含词库初始化与最多连续三次处理，不含准备合成文本和导入依赖。
+    re.purge()
+    tracemalloc.start()
+    try:
+        lex = build(mod, lines)
+        for text in texts[:3]:
+            normalize(text, {"homophones": enabled}, lex)
+        return round(tracemalloc.get_traced_memory()[1] / 1024)
+    finally:
+        tracemalloc.stop()
 
 
 def differential(old, new):
@@ -75,7 +113,9 @@ def cache_probe(mod):
     lex = build(mod, ["鲸尾", "海岸线", "春夏秋冬"])
     for _ in range(100):
         lex.apply("".join(chr(0x4e00 + rng.randrange(120)) for _ in range(300)), True)
-    return len(lex._pinyin_cache) + len(getattr(lex, "_term_pinyin", {}))
+    if hasattr(lex, "_pinyin_cache"):
+        return len(lex._pinyin_cache)
+    return len(lex._term_pinyin) + lex._short_pinyin.cache_info().currsize
 
 
 def profile_calls(mod, lines, enabled, text):
@@ -96,18 +136,22 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--rounds", type=int, default=9)
     parser.add_argument("--profile", action="store_true", help="also count second-call operations")
+    parser.add_argument("--memory", action="store_true", help="also trace Python allocation peaks (KiB)")
     args = parser.parse_args()
+    old = baseline()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
     print(platform.python_version(), pypinyin.__version__, "rounds", args.rounds)
     differential(old, new)
-    print("case chars old_first_ms new_first_ms old_median_ms new_median_ms")
+    print("case chars old_first_ms new_first_ms old_median_ms new_median_ms old_p95_ms new_p95_ms")
     for name, lines, enabled, texts in cases(args.rounds):
-        a, first_a, med_a = timing(old, lines, enabled, texts)
-        b, first_b, med_b = timing(new, lines, enabled, texts)
+        a, first_a, med_a, p95_a = timing(old, lines, enabled, texts)
+        b, first_b, med_b, p95_b = timing(new, lines, enabled, texts)
         if a != b:
             raise AssertionError(name)
-        print(name, len(texts[0]), *(round(t, 3) for t in (first_a, first_b, med_a, med_b)))
+        print(name, len(texts[0]), *(round(t, 3) for t in (first_a, first_b, med_a, med_b, p95_a, p95_b)))
+        if args.memory:
+            print(name, "peak_KiB", *(peak_kib(mod, lines, enabled, texts) for mod in (old, new)))
     print("retained pinyin keys after 100 sentences", cache_probe(old), cache_probe(new))
     if args.profile:
         for name, lines, enabled, texts in cases(args.rounds):

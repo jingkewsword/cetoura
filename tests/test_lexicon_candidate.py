@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.lexicon import _parse_line
-from tools import lexicon_candidate as lexicon
+from app import lexicon
 
 
 def rules(*lines):
@@ -41,7 +41,7 @@ class LexiconTests(unittest.TestCase):
     def test_polyphonic_phrases(self):
         self.assertEqual(rules("Bank|yin hang", "Walk|xing zou").apply("银行行走"), "BankWalk")
 
-    def test_only_dictionary_terms_survive_between_sentences(self):
+    def test_only_dictionary_terms_are_cached_without_eviction(self):
         lex = rules("鲸尾", "海岸线", "Luna|lu na")
         lex.apply("春光明媚，露娜到达。", True)
         self.assertEqual(set(lex._term_pinyin), {"鲸尾", "海岸线"})
@@ -66,3 +66,21 @@ class LexiconTests(unittest.TestCase):
             )
             self.assertEqual(lex.apply("实施实施"), "实施实施")
             self.assertEqual(lex.apply(""), "")
+
+
+    def test_short_cache_bounded_and_long_sentences_not_retained(self):
+        lex = rules("鲸尾", "海岸线", "Luna|lu na")
+        for i in range(540):
+            lex.apply("云" + chr(0x4e00 + i), True)
+        self.assertEqual(lex._short_pinyin.cache_info().currsize, 512)
+        initial = lex._short_pinyin.cache_info()
+        self.assertEqual(lex.apply("露娜" * 100), "Luna" * 100)
+        self.assertEqual(lex._short_pinyin.cache_info(), initial)
+
+    def test_postprocess_flags_and_spaces(self):
+        from app.postprocess import normalize
+        lex = rules("鲸围=>鲸尾", "事实", "GPUI", "Luna|lu na")
+        text = "鲸 围，露 娜实施 gpui"
+        self.assertEqual(normalize(text, {"apply_dict": False}, lex), "鲸围，露娜实施 gpui")
+        self.assertEqual(normalize(text, {}, lex), "鲸尾，Luna实施 GPUI")
+        self.assertEqual(normalize(text, {"homophones": True}, lex), "鲸尾，Luna事实 GPUI")
