@@ -32,6 +32,7 @@ DEFAULTS: dict = {
     "engine": "sensevoice",
     "qwen_final": False,
     "final_backend": "cpu",
+    "cuda_standby": False,
     "qwen_hotwords": "",
     "model_dir": "",
     "model_file": "model.int8.onnx",
@@ -138,6 +139,7 @@ def load(*, initialize: bool = False) -> dict:
     elif paths.packaged():
         initial, source_env = _first_run(path)
         cfg.update(initial)
+    cfg["cuda_standby"] = cfg.get("cuda_standby") is True
     # 旧版会把默认值 portable 也写进配置。只有用户主动切换后才固定便携位置。
     if cfg.get("dict_location") != "user" and not (
             cfg.get("dict_location") == "portable" and cfg.get("dict_location_explicit") is True):

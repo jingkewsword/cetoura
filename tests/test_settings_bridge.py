@@ -58,9 +58,30 @@ class SettingsBridgeTests(unittest.TestCase):
         self.assertEqual(changed["asr_profiles"][1]["url"], self.cfg["asr_profiles"][1]["url"])
         self.assertEqual(cleanup.local_edit("我觉得，嗯，能不能，能不能试试？", p), "我觉得，嗯，能不能试试？")
 
+    def test_cuda_standby_persists_and_can_be_disabled_on_cpu(self):
+        self.assertIs(self.data["cuda_standby"], False)
+        with patch.object(paths, "config_path", return_value=self.folder / "config.json"):
+            values = dict(self.data, backend="cuda06", cuda_standby=True)
+            changed, _ = prepare(self.cfg, values, self.devices)
+            config.save(changed)
+            saved = config.load()
+            draft = snapshot(saved, "就绪", self.devices)
+            self.assertIs(draft["cuda_standby"], True)
+            legacy = dict(draft, backend="cpu")
+            del legacy["cuda_standby"]
+            changed, _ = prepare(saved, legacy, self.devices)
+            self.assertIs(changed["cuda_standby"], True)
+            draft = snapshot(changed, "就绪", self.devices)
+            changed, _ = prepare(changed, dict(draft, cuda_standby=False), self.devices)
+            config.save(changed)
+            self.assertIs(config.load()["cuda_standby"], False)
+            config.save(dict(changed, cuda_standby="false"))
+            self.assertIs(config.load()["cuda_standby"], False)
+
     def test_no_silent_api_or_invalid_draft(self):
         for bad in (dict(paste="false"), dict(cleanup="local", pauses=False, repeats=False),
-                    dict(backend="unknown"), dict(cleanup="other"), dict(num_threads=0),
+                    dict(backend="unknown"), dict(cuda_standby="false"),
+                    dict(cleanup="other"), dict(num_threads=0),
                     dict(device=-1), dict(max_seconds=601), dict(language=""), dict(debug_keep=False)):
             with self.assertRaises(ValueError):
                 prepare(self.cfg, dict(self.data, **bad), self.devices)

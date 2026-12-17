@@ -76,18 +76,41 @@ class CudaWorker:
         self._guard = threading.Lock()
         self._seq = 0
         self.started = threading.Event()
+        self._activate = threading.Event()
+
+    @property
+    def live_state(self):
+        proc = self._process
+        if self.state in ("ready", "standby") and proc and proc.poll() is not None:
+            self._fail("exited")
+        return self.state
 
     @property
     def ready(self):
-        proc = self._process
-        if self.state == "ready" and proc and proc.poll() is not None:
-            self._fail("exited")
-        return self.state == "ready"
+        return self.live_state == "ready"
 
-    def start(self):
-        threading.Thread(target=self._load, name="cuda-warmup", daemon=True).start()
+    def start(self, *, standby=False):
+        threading.Thread(target=self._load, args=(standby,), name="cuda-warmup", daemon=True).start()
 
-    def _load(self):
+    def resume(self):
+        """Request a load even if imports have not finished yet."""
+        with self._guard:
+            if self.state not in ("loading", "standby"):
+                return False
+            if self._process is not None and self._process.poll() is not None:
+                return False
+            self._activate.set()
+            return True
+
+    def _expect(self, proc, phase):
+        timer = self._deadline(90)
+        try:
+            if _response(proc.stdout) != {phase: self.backend, "protocol": 1}:
+                raise ValueError("CUDA handshake failed")
+        finally:
+            timer.cancel()
+
+    def _load(self, standby=False):
         try:
             if not installed(self.backend, self.model_dir):
                 raise FileNotFoundError("CUDA component missing")
@@ -95,19 +118,32 @@ class CudaWorker:
             with self._guard:
                 if self.state != "loading":
                     return
+                cmd = [str(root / "runtime/python.exe"), "-I", "-B", "-u", "-X", "utf8",
+                       str(root / "cuda_worker.py")]
+                if standby:
+                    cmd.append("--standby")
+                cmd.extend([self.backend, str(weights(self.backend, self.model_dir).resolve())])
                 self._process = proc = subprocess.Popen(
-                    [str(root / "runtime/python.exe"), "-I", "-B", "-u", "-X", "utf8",
-                     str(root / "cuda_worker.py"), self.backend, str(weights(self.backend, self.model_dir).resolve())],
+                    cmd,
                     cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     env=dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),
                 )
-            timer = self._deadline(90)
-            try:
-                if _response(proc.stdout) != {"ready": self.backend, "protocol": 1}:
-                    raise ValueError("CUDA handshake failed")
-            finally:
-                timer.cancel()
+            if standby:
+                self._expect(proc, "standby")
+                with self._guard:
+                    if self.state != "loading":
+                        return
+                    self.state = "standby"
+                log.info("轻量待机已就绪，等待恢复 %s", self.backend)
+                self._activate.wait()
+                with self._guard:
+                    if self.state != "standby":
+                        return
+                    self.state = "loading"
+                proc.stdin.write(b"R")
+                proc.stdin.flush()
+            self._expect(proc, "ready")
             with self._guard:
                 if self.state == "loading":
                     self.state = "ready"
@@ -132,6 +168,7 @@ class CudaWorker:
                 return self._process is None
             self.state = "failed" if reason else "closed"
             proc, self._process = self._process, None
+            self._activate.set()
         if reason:
             log.warning("CUDA 定稿不可用（%s），回退 CPU", reason)
         exited = True

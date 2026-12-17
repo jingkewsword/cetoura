@@ -226,7 +226,17 @@ impl Editor {
                         }))
                     }),
             )
-            .child(section("本地定稿引擎").child(panel().child(engine)))
+            .child(section("本地定稿引擎").child(
+                panel()
+                    .child(engine)
+                    .child(divider())
+                    .child(self.switch(
+                        "游戏模式下轻量待机",
+                        "仅在选用 CUDA 定稿时生效。游戏期间预先导入 Python 依赖，不加载定稿模型，退出游戏模式后再加载。原试验中待机工作集约 500 MiB，实际用量因设备而异。",
+                        |s| &mut s.cuda_standby,
+                        cx,
+                    )),
+            ))
             .child(section("本地模型").child(model))
             .child(
                 section("本地预览模型")
