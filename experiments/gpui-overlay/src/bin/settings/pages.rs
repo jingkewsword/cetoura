@@ -61,6 +61,31 @@ pub(super) fn row(
         .child(control)
 }
 
+// A path can contain many directories. Keep it in a single layout node and
+// give the line breaker a soft break after each separator. Only the display
+// string contains U+200B. The original path stays in the settings snapshot.
+pub(super) fn path_text(path: &str) -> Div {
+    div().min_w_0().child(path.replace('\\', "\\\u{200b}"))
+}
+
+pub(super) fn path_row(title: &'static str, path: &str, control: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .py(px(14.))
+        .child(
+            div().flex_1().min_w_0().child(title).child(
+                path_text(path)
+                    .mt(px(3.))
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(rgb(MUTED)),
+            ),
+        )
+        .child(control)
+}
+
 pub(super) fn divider() -> Div {
     div().h(px(1.)).bg(rgb(LINE))
 }
@@ -130,7 +155,13 @@ impl Editor {
                     if on {
                         return;
                     }
-                    *field(&mut s.draft) = value.into();
+                    if key == "provider" {
+                        s.draft.select_provider(value);
+                        s.inputs.remove("llm_key");
+                        s.inputs.remove("llm_model");
+                    } else {
+                        *field(&mut s.draft) = value.into();
+                    }
                     match key {
                         "region" => {
                             s.clear_profile_key();
@@ -140,9 +171,7 @@ impl Editor {
                             s.clear_service_key();
                             s.inputs.remove("llm_workspace");
                         }
-                        "provider" => s.clear_service_key(),
                         "tier" => {
-                            s.advanced = false;
                             if value == "local" && !s.draft.valid_cleanup() {
                                 s.draft.pauses = true;
                             }

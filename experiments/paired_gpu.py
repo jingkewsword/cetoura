@@ -7,10 +7,8 @@ from statistics import mean, median
 from time import perf_counter
 
 import numpy as np
-import torch
 
-from .bench_gpu import waveform
-from .native_asr import FP16
+from .bench_gpu import prepare_work, waveform
 
 
 def main():
@@ -21,6 +19,9 @@ def main():
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
+    prepare_work(args.models, args.report)
+    import torch
+    from .native_asr import FP16
     if args.rounds < 2 or args.rounds % 2:
         parser.error("Use a positive even number of timed rounds")
     clips = [waveform(p) for p in args.files]

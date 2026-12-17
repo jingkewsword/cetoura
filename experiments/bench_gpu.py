@@ -3,12 +3,33 @@
 import argparse
 import hashlib
 import json
+import os
 import statistics
 import time
 import wave
 from pathlib import Path
 
 import numpy as np
+
+
+def prepare_work(folders, report=None):
+    # Also support running bench_gpu.py directly from the checkout.
+    if not __package__:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from app.model_storage import cache_environment, check_output
+
+    roots = list(folders)
+    for folder in folders:
+        for path in (folder, folder.resolve()):
+            if path.name.lower() in {"qwen-fp16", "qwen-17-fp16", "qwen3-asr", "x-asr"}:
+                roots.append(path.parent)
+    if os.environ.get("CETOURA_MODEL_ROOT"):
+        roots.append(Path(os.environ["CETOURA_MODEL_ROOT"]))
+    if report:
+        check_output(report, roots)
+    parent = Path(__file__).resolve().parents[1] / ".tmp-run" / "model-cache"
+    os.environ.update(cache_environment(parent, roots))
 
 
 def waveform(path, *, segment=True):
@@ -39,6 +60,7 @@ def main():
                         help="Force PyTorch's math attention backend for comparison")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
+    prepare_work([args.model], args.report)
     if args.rounds < 1 or len(set(args.modes)) != len(args.modes):
         parser.error("Use positive rounds and unique modes")
     clips = [waveform(path) for path in args.files]

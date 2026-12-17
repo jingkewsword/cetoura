@@ -1,17 +1,5 @@
 # -*- coding: utf-8 -*-
-"""调试录音归档：默认关闭，开启后把最近 N 条录音与识别结果存到配置目录。
-
-用途（用户视角）：
-  - 把归档喂给大模型 → 找出识别错得最多的词 → 扩充词库
-  - 用真实口述样本做行文风格匹配 / 后处理 prompt 调优
-
-设计要点：
-  - 默认关闭（config.debug_capture=False），开启时界面明确提示"会上盘保存你的语音"
-  - 环形保留：只保留最近 debug_keep 条（默认 100，最多 500），超出自动删最旧
-  - 每条两个文件：<ts>.wav（16k 单声道 PCM16）+ <ts>.json（识别文本与元数据）
-  - 可一键导出 manifest.jsonl（纯文本 + 元数据，不含音频），方便直接喂给模型
-  - 可一键清空；也可恢复默认关闭
-"""
+"""按时间戳保留最近 N 条输入记录。音频和文字独立保存，默认均关闭。"""
 
 from __future__ import annotations
 
@@ -26,13 +14,17 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__, paths
+from .privacy import FileStamp, ensure_safe, file_stamp, replace_file
 
 log = logging.getLogger("voicetyping")
 SAMPLE_RATE = 16000
+MANIFEST = "manifest.jsonl"
+_TEXT_META = {"asr_kind", "local_retry", "trigger", "hotkey", "mode", "language", "raw",
+              "llm", "trim_period", "edit_mode", "clean_pauses", "clean_repeats"}
 
 
 def _record(path: Path) -> bool:
-    return bool(re.fullmatch(r"\d{8}-\d{6}_\d{3}\.(?:wav|json)", path.name))
+    return bool(re.fullmatch(r"[0-9]{8}-[0-9]{6}_[0-9]{3}\.(?:wav|json)", path.name))
 
 
 class Archive:
@@ -48,91 +40,107 @@ class Archive:
         match = re.fullmatch(r"cetoura-[\d.]+-([a-f0-9]{7,40}(?:-dirty)?)", Path(sys.executable).stem)
         self.build = match.group(1) if paths.packaged() and match else None
 
-    def _enabled(self) -> bool:
-        return bool(self.cfg.get("debug_capture", False))
-
     def _keep(self) -> int:
         try:
-            return max(1, min(500, int(self.cfg.get("debug_keep", 100))))
-        except Exception:
+            keep = self.cfg.get("debug_keep", 100)
+            return 100 if isinstance(keep, bool) else max(1, min(500, int(keep)))
+        except (TypeError, ValueError, OverflowError):
             return 100
 
-    # -- 写入 ----------------------------------------------------------
+    def managed_files(self) -> dict[Path, FileStamp]:
+        """只识别本目录内的标准名称，轮转、统计、清理使用同一范围。"""
+        ensure_safe(self.base_dir)
+        found = {}
+        if self.base_dir.exists():
+            for path in self.base_dir.iterdir():
+                if path.name == MANIFEST or _record(path):
+                    stamp = file_stamp(path)
+                    if stamp is not None:
+                        found[path] = stamp
+        return found
+
+    def _next_stem(self) -> str:
+        # 同一毫秒内仍需独立编号，避免覆盖原记录或配上另一条记录的文字。
+        ms = int(time.time() * 1000)
+        while True:
+            ts = time.strftime("%Y%m%d-%H%M%S", time.localtime(ms // 1000))
+            stem = f"{ts}_{ms % 1000:03d}"
+            if all(file_stamp(self.base_dir / (stem + ext)) is None for ext in (".wav", ".json")):
+                return stem
+            ms += 1
+
     def save(self, samples: np.ndarray, text: str, meta: dict | None = None) -> None:
-        if not self._enabled() or samples.size == 0 or not text:
+        legacy = self.cfg.get("debug_capture") is True
+        audio = self.cfg.get("save_audio", legacy) is True and samples.size > 0
+        transcript = self.cfg.get("save_transcript", legacy) is True and bool(text)
+        if not audio and not transcript:
             return
         try:
+            # 先确认已有归档安全可轮转，避免在链接异常时持续追加新记录。
+            previous = self.managed_files()
             self.base_dir.mkdir(parents=True, exist_ok=True)
-            ts = time.strftime("%Y%m%d-%H%M%S")
-            stem = f"{ts}_{int(time.time() * 1000) % 1000:03d}"
-            wav_path = self.base_dir / f"{stem}.wav"
-            with wave.open(str(wav_path), "wb") as fp:
-                fp.setnchannels(1)
-                fp.setsampwidth(2)
-                fp.setframerate(SAMPLE_RATE)
-                pcm = np.clip(samples, -1.0, 1.0)
-                fp.writeframes((pcm * 32767).astype(np.int16).tobytes())
-            payload = {
-                "record_id": stem,
-                "version": __version__,
-                "build": self.build,
-                "ts": ts,
-                "duration": round(samples.size / SAMPLE_RATE, 2),
-                "rms": round(float(np.sqrt(np.mean(np.square(samples)))), 5),
-                "text": text,
-                "meta": meta or {},
-            }
-            (self.base_dir / f"{stem}.json").write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            self._rotate()
-        except Exception:
-            log.exception("归档写入失败")
+            stem = self._next_stem()
+            if audio:
+                with (self.base_dir / f"{stem}.wav").open("xb") as stream, wave.open(stream, "wb") as fp:
+                    fp.setnchannels(1)
+                    fp.setsampwidth(2)
+                    fp.setframerate(SAMPLE_RATE)
+                    pcm = np.clip(samples, -1.0, 1.0)
+                    fp.writeframes((pcm * 32767).astype(np.int16).tobytes())
+            if transcript:
+                payload = dict(record_id=stem, version=__version__, build=self.build, ts=stem[:15],
+                               text=text, meta={k: v for k, v in (meta or {}).items()
+                                                if k in _TEXT_META and isinstance(v, (str, bool))})
+                if audio:
+                    payload.update(duration=round(samples.size / SAMPLE_RATE, 2),
+                                   rms=round(float(np.sqrt(np.mean(np.square(samples)))), 5))
+                with (self.base_dir / f"{stem}.json").open("x", encoding="utf-8") as stream:
+                    json.dump(payload, stream, ensure_ascii=False, indent=2)
+            self._rotate(previous)
+        except Exception as exc:
+            log.warning("归档写入或轮转失败：%s", type(exc).__name__)
 
-    def _rotate(self) -> None:
-        try:
-            wavs = sorted(p for p in self.base_dir.glob("*.wav") if _record(p))
-            extra = len(wavs) - self._keep()
-            for wav in wavs[:max(0, extra)]:
-                for p in (wav, wav.with_suffix(".json")):
-                    try:
-                        p.unlink()
-                    except OSError:
-                        pass
-        except Exception:
-            pass
+    def _rotate(self, files: dict[Path, FileStamp]) -> None:
+        stems = sorted({p.stem for p in files if _record(p)})
+        # 本次新增占用一条，即使系统时间回拨也保留刚保存的记录。
+        expired = set(stems[:max(0, len(stems) + 1 - self._keep())])
+        # 已导出的清单是单独的快照，只有显式清理记录才删除。
+        for path, stamp in files.items():
+            if path.stem in expired:
+                self._remove(path, stamp)
+
+    def _remove(self, path: Path, stamp: FileStamp) -> None:
+        ensure_safe(self.base_dir)
+        if file_stamp(path) != stamp:
+            raise ValueError("输入记录已变更，请重新确认。")
+        path.unlink()
 
     # -- 统计 / 导出 ---------------------------------------------------
     def stats(self) -> tuple[int, float]:
-        if not self.base_dir.exists():
-            return 0, 0.0
-        files = [p for p in self.base_dir.glob("*.wav") if _record(p)]
-        total = sum(f.stat().st_size for f in files)
-        return len(files), total / 1048576.0
+        files = self.managed_files()
+        count = len({p.stem for p in files if _record(p)})
+        return count, sum(stamp.size for stamp in files.values()) / 1048576.0
 
     def export_manifest(self) -> Path | None:
-        if not self.base_dir.exists():
-            return None
+        files = self.managed_files()
         rows = []
-        for js in sorted(p for p in self.base_dir.glob("*.json") if _record(p)):
+        for js in sorted(p for p in files if p.suffix == ".json"):
             try:
-                rows.append(json.loads(js.read_text(encoding="utf-8")))
-            except Exception:
+                row = json.loads(js.read_text(encoding="utf-8"))
+            except (ValueError, RecursionError):
                 continue
-        out = self.base_dir / "manifest.jsonl"
-        out.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows),
-                       encoding="utf-8")
+            if isinstance(row, dict) and isinstance(row.get("text"), str):
+                rows.append(json.dumps(row, ensure_ascii=False))
+        if not rows:
+            return None
+        out = self.base_dir / MANIFEST
+        replace_file(out, "\n".join(rows).encode("utf-8"), files.get(out))
         return out
 
-    def purge(self) -> int:
-        if not self.base_dir.exists():
-            return 0
-        n = 0
-        for p in list(self.base_dir.glob("*")):
-            if p.name != "manifest.jsonl" and not _record(p):
-                continue
-            try:
-                p.unlink()
-                n += 1
-            except OSError:
-                pass
-        return n
+    def purge(self, expected=None) -> int:
+        files = self.managed_files()
+        if expected is not None and expected != files:
+            raise ValueError("输入记录已变更，请重新确认。")
+        for path, stamp in files.items():
+            self._remove(path, stamp)
+        return len(files)

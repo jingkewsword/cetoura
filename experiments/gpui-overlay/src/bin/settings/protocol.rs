@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 
 pub const ASR_ENGINES: &[(&str, &str)] = &[
@@ -37,9 +38,13 @@ impl Default for Smart {
 #[serde(default)]
 pub struct Profile {
     pub id: String,
+    #[serde(skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub copy_from: String,
     pub name: String,
     pub kind: String,
     pub folder: String,
+    #[serde(default, skip_serializing)]
+    pub folder_available: bool,
     pub region: String,
     pub workspace: String,
     pub url: String,
@@ -49,6 +54,15 @@ pub struct Profile {
     pub has_key: bool,
     pub fallback: bool,
     pub keep_dialect: bool,
+    pub online_hotwords_enabled: bool,
+    pub online_hotwords: String,
+    pub qwen_hotwords: String,
+    pub provider: String,
+    pub llm_model: String,
+    #[serde(skip)]
+    pub model_drafts: HashMap<String, String>,
+    pub llm_local_model: String,
+    pub llm_qwen_model: String,
     pub cleanup: String,
     pub pauses: bool,
     pub repeats: bool,
@@ -82,6 +96,7 @@ impl Profile {
     pub fn forget_key(&mut self) {
         self.key.clear();
         self.has_key = false;
+        self.copy_from.clear();
     }
 }
 
@@ -130,10 +145,26 @@ pub struct Settings {
     pub llm_region: String,
     #[serde(skip_deserializing)]
     pub llm_key: String,
+    #[serde(skip_deserializing, skip_serializing_if = "HashMap::is_empty")]
+    pub service_keys: HashMap<String, String>,
+    #[serde(default, skip_serializing)]
+    pub configured_services: Vec<String>,
     pub llm_prompt_custom: String,
     pub llm_timeout: i32,
     pub llm_has_key: bool,
+    #[serde(default, skip_serializing)]
+    pub dsh_models: bool,
+    #[serde(default, skip_serializing)]
+    pub dsh_credentials: bool,
+    #[serde(default, skip_serializing)]
+    pub dsh_model_path: String,
+    #[serde(default, skip_serializing)]
+    pub dsh_key_path: String,
+    #[serde(default, skip_serializing)]
+    pub download_path: String,
     pub model_dir: String,
+    #[serde(default, skip_serializing)]
+    pub local_available: bool,
     pub language: String,
     pub qwen_hotwords: String,
     pub admin_status: String,
@@ -152,8 +183,20 @@ pub struct Settings {
     pub debug_keep: i32,
     pub portable_available: bool,
     pub homophones: bool,
-    pub debug_capture: bool,
-    pub log_transcript: bool,
+    pub save_audio: bool,
+    pub save_transcript: bool,
+    #[serde(default)]
+    pub log_timing: bool,
+    #[serde(default)]
+    pub dictation_stats: bool,
+    #[serde(default, skip_serializing)]
+    pub timing_path: String,
+    #[serde(default, skip_serializing)]
+    pub log_path: String,
+    #[serde(default, skip_serializing)]
+    pub env_path: String,
+    #[serde(default, skip_serializing)]
+    pub config_path: String,
     pub stream_available: bool,
 }
 
@@ -162,6 +205,16 @@ fn default_delivery_mode() -> String {
 }
 
 impl Settings {
+    pub fn recommend_natural(&mut self) {
+        self.cleanup = "local".into();
+        self.pauses = true;
+        self.context = true;
+        self.repeats = true;
+        self.normalize_numbers = true;
+        self.normalize_cjk_spaces = true;
+        self.trim_period = false;
+    }
+
     pub fn use_smart(&mut self, smart: Smart) {
         self.smart = smart;
         if self.smart.task == "points" {
@@ -182,6 +235,7 @@ impl Settings {
         }
         let was_bailian = profile.bailian();
         profile.kind = kind.into();
+        profile.online_hotwords_enabled = false;
         let forget_key = !was_bailian || !profile.bailian();
         if forget_key {
             profile.forget_key();
@@ -234,12 +288,45 @@ impl Settings {
             p.trim_period = self.trim_period;
             p.normalize_numbers = self.normalize_numbers;
             p.normalize_cjk_spaces = self.normalize_cjk_spaces;
+            p.qwen_hotwords.clone_from(&self.qwen_hotwords);
+            p.provider.clone_from(&self.provider);
+            p.llm_model.clone_from(&self.llm_model);
+            p.llm_local_model.clone_from(&self.llm_local_model);
+            p.llm_qwen_model.clone_from(&self.llm_qwen_model);
         }
+    }
+
+    // Only the service owns a typed key. Profile rows contain model choices, never service secrets.
+    fn switch_service(&mut self, provider: &str) {
+        if provider == self.provider {
+            return;
+        }
+        if !self.llm_key.is_empty() {
+            self.service_keys
+                .insert(self.provider.clone(), std::mem::take(&mut self.llm_key));
+        }
+        self.llm_key = self.service_keys.remove(provider).unwrap_or_default();
+        self.llm_has_key = self.configured_services.iter().any(|name| name == provider);
+        self.provider = provider.into();
+    }
+
+    pub fn select_provider(&mut self, provider: &str) {
+        if self.provider == provider {
+            return;
+        }
+        let previous = self.provider.clone();
+        let model = std::mem::take(&mut self.llm_model);
+        let models = &mut self.active_mut().model_drafts;
+        models.insert(previous, model);
+        self.llm_model = models.remove(provider).unwrap_or_default();
+        self.switch_service(provider);
     }
 
     pub fn select(&mut self, id: &str) {
         self.sync_cleanup();
-        if let Some(p) = self.asr_profiles.iter().find(|p| p.id == id) {
+        if let Some(i) = self.asr_profiles.iter().position(|p| p.id == id) {
+            self.switch_service(&self.asr_profiles[i].provider.clone());
+            let p = &self.asr_profiles[i];
             self.asr_active.clone_from(&p.id);
             self.profile.clone_from(&p.name);
             self.remote = p.kind != "local";
@@ -251,7 +338,23 @@ impl Settings {
             self.trim_period = p.trim_period;
             self.normalize_numbers = p.normalize_numbers;
             self.normalize_cjk_spaces = p.normalize_cjk_spaces;
+            self.qwen_hotwords.clone_from(&p.qwen_hotwords);
+            self.llm_model.clone_from(&p.llm_model);
+            self.llm_local_model.clone_from(&p.llm_local_model);
+            self.llm_qwen_model.clone_from(&p.llm_qwen_model);
         }
+    }
+
+    pub fn copy_active(&mut self, id: String, name: String) {
+        self.sync_cleanup();
+        let mut copy = self.active().clone();
+        if copy.has_key && copy.copy_from.is_empty() {
+            copy.copy_from.clone_from(&copy.id);
+        }
+        copy.key.clear();
+        copy.id = id;
+        copy.name = name;
+        self.asr_profiles.push(copy);
     }
 
     pub fn number(&mut self, key: &str) -> Option<(&mut i32, i32, i32, &'static str)> {
@@ -274,6 +377,7 @@ impl Settings {
             "profile_workspace" => &mut self.active_mut().workspace,
             "profile_url" => &mut self.active_mut().url,
             "profile_model" => &mut self.active_mut().model,
+            "profile_hotwords" => &mut self.active_mut().online_hotwords,
             "profile_key" => &mut self.active_mut().key,
             "llm_model" => &mut self.llm_model,
             "llm_local_url" => &mut self.llm_local_url,
@@ -294,6 +398,10 @@ pub struct Patch {
     pub review_result: Option<String>,
     pub document: Option<String>,
     pub hotkey: Option<String>,
+    pub stats_summary: Option<Vec<String>>,
+    pub stats_calls: Option<Vec<String>>,
+    pub trial_status: Option<String>,
+    pub trial_text: Option<String>,
     pub model_dir: Option<String>,
     pub archive_status: Option<String>,
     pub status: Option<String>,
@@ -417,6 +525,43 @@ mod tests {
     }
 
     #[test]
+    fn timing_opt_in_is_independent_and_local_path_is_read_only() {
+        let mut wire = serde_json::to_value(sample()).unwrap();
+        wire.as_object_mut().unwrap().remove("log_timing");
+        wire["timing_path"] = "test/path".into();
+        let mut draft: Settings = serde_json::from_value(wire).unwrap();
+        assert!(!draft.log_timing);
+        draft.log_timing = true;
+        let saved = serde_json::to_value(draft).unwrap();
+        assert_eq!(saved["log_timing"], true);
+        assert_eq!(saved["save_audio"], false);
+        assert_eq!(saved["save_transcript"], false);
+        for key in ["config_path", "log_path", "env_path"] {
+            assert!(saved.get(key).is_none());
+        }
+        assert!(saved.get("timing_path").is_none());
+    }
+
+    #[test]
+    fn online_terms_stay_with_their_profile_and_require_opt_in() {
+        let mut s = sample();
+        s.select("test");
+        s.change_engine("qwen_stream");
+        assert!(!s.active().online_hotwords_enabled);
+        *s.text("profile_hotwords") = "云棉,澜霁".into();
+        s.active_mut().online_hotwords_enabled = true;
+        s.select("local");
+        assert!(s.active().online_hotwords.is_empty() && s.qwen_hotwords.is_empty());
+        s.select("test");
+        let mut saved: Settings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+        assert!(saved.active().online_hotwords_enabled);
+        assert_eq!(saved.active().online_hotwords, "云棉,澜霁");
+        saved.change_engine("funasr");
+        saved.change_engine("qwen_stream");
+        assert!(!saved.active().online_hotwords_enabled);
+    }
+
+    #[test]
     fn streaming_engines_warn_about_cost_and_share_only_bailian_keys() {
         let mut s = sample();
         s.select("test");
@@ -468,6 +613,61 @@ mod tests {
         s.select("local");
         assert!(s.context && s.normalize_numbers && s.smart.custom == "按日期分组");
         assert!(s.cleanup == "preview" && s.smart.task == "points");
+    }
+
+    #[test]
+    fn drafts_keep_service_keys_shared_and_models_separate() {
+        let mut s = sample();
+        s.provider = "deepseek".into();
+        s.llm_model = "custom-first".into();
+        s.llm_key = "first-secret".into();
+        s.qwen_hotwords = "本地词".into();
+        s.configured_services.push("qwen".into());
+        s.asr_profiles[1].provider = "qwen".into();
+        s.asr_profiles[1].llm_qwen_model = "cloud".into();
+        s.select("test");
+        assert!(s.llm_key.is_empty() && s.llm_has_key && s.qwen_hotwords.is_empty());
+        assert_eq!(s.llm_qwen_model, "cloud");
+        s.llm_key = "cloud-secret".into();
+        s.select_provider("deepseek");
+        assert_eq!(s.llm_key, "first-secret");
+        assert!(s.llm_model.is_empty());
+        s.llm_model = "custom-second".into();
+        s.select_provider("opencode-go");
+        assert!(s.llm_model.is_empty() && s.llm_key.is_empty());
+        s.select_provider("deepseek");
+        assert_eq!(s.llm_model, "custom-second");
+        s.select("local");
+        assert_eq!(s.llm_model, "custom-first");
+        assert_eq!(s.qwen_hotwords, "本地词");
+        s.select("test");
+        assert_eq!(s.llm_model, "custom-second");
+        let wire = serde_json::to_string(&s).unwrap();
+        for key in ["first-secret", "cloud-secret"] {
+            assert_eq!(wire.matches(key).count(), 1);
+        }
+        let restored: Settings = serde_json::from_str(&wire).unwrap();
+        assert!(restored.llm_key.is_empty() && restored.service_keys.is_empty());
+    }
+
+    #[test]
+    fn copy_inherits_rules_and_saved_service_but_never_typed_asr_key() {
+        let mut s = sample();
+        s.select("test");
+        s.active_mut().has_key = true;
+        s.active_mut().key = "typed-only".into();
+        s.smart.custom = "按日期分组".into();
+        s.copy_active("new-copy".into(), "副本".into());
+        s.select("new-copy");
+        assert!(s.active().key.is_empty());
+        assert_eq!(s.active().copy_from, "test");
+        assert_eq!(s.smart.custom, "按日期分组");
+        s.change_engine("openai");
+        assert!(!s.active().has_key && s.active().copy_from.is_empty());
+        s.smart.custom.clear();
+        s.select("test");
+        assert_eq!(s.active().key, "typed-only");
+        assert_eq!(s.smart.custom, "按日期分组");
     }
 
     #[test]

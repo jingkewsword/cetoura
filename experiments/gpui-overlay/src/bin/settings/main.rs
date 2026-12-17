@@ -1,14 +1,19 @@
 #![windows_subsystem = "windows"]
 
+mod about;
+mod chrome;
 mod editing;
 mod engines;
 mod forms;
 mod pages;
 mod preferences;
 mod protocol;
+mod quick;
+mod setup;
+mod stats;
 mod tools;
 
-use gpui::Entity;
+use gpui::{Entity, ScrollHandle};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::theme::{Theme, ThemeMode};
@@ -29,16 +34,40 @@ const TINT: u32 = 0xe4edff;
 const LINE: u32 = 0xdfe6ef;
 const WHITE: u32 = 0xffffff;
 const REGIONS: &[(&str, &str)] = &[("北京", "北京"), ("新加坡", "新加坡")];
-const PAGES: [(&str, &str, &str); 8] = [
-    ("dictate", "听写", "\u{e720}"),
+// Each entry corresponds to one direct child of the settings scroller. Subsections
+// have their own link and validation targets but share a sidebar entry.
+const ANCHORS: [(&str, &str, &str); 9] = [
+    ("dictate", "常规", "\u{e713}"),
     ("engine", "听写方案", "\u{e8f1}"),
-    ("asr", "识别", "\u{e9d9}"),
-    ("cleanup", "文字整理", "\u{e70f}"),
-    ("service", "整理服务", "\u{e774}"),
-    ("overlay", "浮窗与词库", "\u{e8a4}"),
+    ("asr", "", ""),
+    ("service", "文字整理", "\u{e70f}"),
+    ("cleanup", "", ""),
+    ("overlay", "浮窗与预览", "\u{e8a4}"),
+    ("dictionary", "个人词库", "\u{e8f9}"),
     ("debug", "调试与语料", "\u{e90f}"),
-    ("privacy", "隐私与许可", "\u{e72e}"),
+    ("privacy", "隐私与数据", "\u{e72e}"),
 ];
+
+gpui::actions!(settings, [RevealFocused]);
+
+fn visible_anchor(scroll: &ScrollHandle) -> &'static str {
+    let guide = scroll.bounds().top() - scroll.offset().y
+        + (scroll.bounds().size.height * 0.2).min(px(96.));
+    ANCHORS
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(i, _)| scroll.bounds_for_item(*i).is_some_and(|b| b.top() <= guide))
+        .map_or("dictate", |(_, anchor)| anchor.0)
+}
+
+fn chapter(anchor: &'static str) -> &'static str {
+    match anchor {
+        "asr" => "engine",
+        "cleanup" => "service",
+        _ => anchor,
+    }
+}
 
 #[derive(PartialEq, Eq, Copy, Clone)]
 enum ProbePhase {
@@ -57,9 +86,16 @@ struct Probe {
 
 struct Editor {
     tools: tools::Tools,
+    stats: stats::StatsView,
+    quick: Option<setup::Quick>,
+    branding: chrome::Branding,
+    window_icons: chrome::WindowIcons,
     draft: Settings,
     saved: Settings,
-    page: usize,
+    settings_scroll: ScrollHandle,
+    tool_scroll: ScrollHandle,
+    content_focus: FocusHandle,
+    refocus: bool,
     pending: Option<&'static str>,
     probe: Option<Probe>,
     next_probe_id: u64,
@@ -68,8 +104,8 @@ struct Editor {
     inputs: HashMap<&'static str, Entity<InputState>>,
     prompt: Option<Entity<TextareaState>>,
     smart_prompt: Option<Entity<TextareaState>>,
-    advanced: bool,
     preview: String,
+    preview_action: &'static str,
     notice: Option<(String, bool)>,
     focus: FocusHandle,
 }
@@ -79,7 +115,7 @@ impl Editor {
         Request {
             protocol: 3,
             action,
-            page: PAGES[self.page].0,
+            page: visible_anchor(&self.settings_scroll),
             probe_id: Some(id),
             settings: None,
         }
@@ -138,8 +174,33 @@ impl Editor {
         }
         self.stop_probe();
         match action {
+            "quick" | "quick_first" => {
+                self.start_quick(action == "quick_first", cx);
+                return;
+            }
             "about" => {
                 self.open_tool("about");
+                return;
+            }
+            "dsh_models" | "dsh_credentials" => {
+                if self.draft != self.saved
+                    || self.inputs.iter().any(|(&key, input)| {
+                        self.draft.number(key).is_some_and(|(n, ..)| {
+                            input.read(cx).value().parse::<i32>().ok() != Some(*n)
+                        })
+                    })
+                {
+                    self.notice = Some((
+                        "请先应用其他更改，或取消并重新打开设置后再管理授权。".into(),
+                        true,
+                    ));
+                    return;
+                }
+                self.tool_request(action, serde_json::json!({}));
+                return;
+            }
+            "clear_records" | "clear_keys" | "reset_settings" => {
+                self.tool_request(action, serde_json::json!({}));
                 return;
             }
             "browse_profile" | "browse_model" | "words_import" => return self.browse(action, cx),
@@ -159,7 +220,9 @@ impl Editor {
         let writing = matches!(action, "apply" | "save");
         let service = matches!(action, "check_service" | "test_service");
         if writing && !self.draft.valid_cleanup() {
-            self.go("cleanup");
+            if self.quick.is_none() {
+                self.go("cleanup");
+            }
             self.notice = Some(("请至少选择一项本机清理规则。".into(), true));
             return;
         }
@@ -177,6 +240,12 @@ impl Editor {
                     {
                         self.notice =
                             Some((format!("{label}需填写 {min} 到 {max} 的整数。"), true));
+                        if self.quick.is_some() {
+                            self.quick_step(2);
+                            self.notice =
+                                Some((format!("{label}需填写 {min} 到 {max} 的整数。"), true));
+                            return;
+                        }
                         self.go(match key {
                             "max_seconds" => "dictate",
                             "debug_keep" => "debug",
@@ -191,11 +260,14 @@ impl Editor {
         self.draft.sync_cleanup();
         let mut outgoing = self.draft.clone();
         if !writing {
+            outgoing.service_keys.clear();
             if !service {
                 outgoing.llm_key.clear();
             }
             for p in &mut outgoing.asr_profiles {
-                if action != "test_asr" || p.id != outgoing.asr_active {
+                if !matches!(action, "test_asr" | "try_voice" | "quick_check")
+                    || p.id != outgoing.asr_active
+                {
                     p.key.clear();
                 }
             }
@@ -207,7 +279,7 @@ impl Editor {
         let request = Request {
             protocol: 3,
             action,
-            page: PAGES[self.page].0,
+            page: visible_anchor(&self.settings_scroll),
             probe_id,
             settings: Some(&outgoing),
         };
@@ -228,6 +300,11 @@ impl Editor {
             });
             self.watch_probe(id, ProbePhase::Preparing, cx);
         } else {
+            if action == "try_voice"
+                && let Some(quick) = self.quick.as_mut()
+            {
+                quick.result.clear();
+            }
             self.pending = Some(action);
             self.notice = None;
         }
@@ -270,6 +347,7 @@ impl Editor {
                 label,
                 message: reply.message,
                 merge: reply.merge,
+                cancel: cx.focus_handle().tab_index(0).tab_stop(true),
             });
             cx.notify();
             return;
@@ -279,7 +357,10 @@ impl Editor {
                 cx.quit();
                 return;
             }
-            if action == "apply" {
+            if matches!(
+                action,
+                "apply" | "clear_keys" | "reset_settings" | "dsh_models" | "dsh_credentials"
+            ) {
                 let Some(settings) = reply.settings.filter(Settings::validate) else {
                     self.notice = Some(("无法读取新配置，请重新打开设置。".into(), true));
                     cx.notify();
@@ -289,10 +370,35 @@ impl Editor {
                 self.prompt = None;
                 self.smart_prompt = None;
                 self.preview.clear();
+                self.selecting_device = false;
+                self.deleting = false;
                 self.saved = settings.clone();
                 self.draft = settings;
+                if self.quick.as_ref().is_some_and(|q| q.first) {
+                    cx.quit();
+                    return;
+                }
+                if self.quick.take().is_some() {
+                    let _ = tools::send("quick_close", serde_json::json!({}));
+                    self.go("engine");
+                }
             }
             let mut patch = reply.patch;
+            if let Some(lines) = patch.stats_summary.take() {
+                self.stats.summary = lines;
+                self.stats.calls = patch.stats_calls.take().unwrap_or_default();
+            }
+            if let Some(quick) = self.quick.as_mut() {
+                if let Some(status) = patch.trial_status.take() {
+                    quick.status = status;
+                    self.quick_step(2);
+                } else if let Some(text) = patch.trial_text.take() {
+                    quick.result = text;
+                }
+            }
+            if action == "download_models" && patch.model_dir.is_some() {
+                self.draft.local_available = true;
+            }
             self.tool_response(action, &mut patch);
             for (key, value) in [
                 ("model_dir", patch.model_dir),
@@ -312,13 +418,12 @@ impl Editor {
                 self.saved.archive_status = status.clone();
                 self.draft.archive_status = status;
             }
-            if let Some(text) = patch.prompt_preview.filter(|_| {
-                matches!(
-                    (action, PAGES[self.page].0),
-                    ("smart_prompt", "cleanup") | ("preview_prompt", "service")
-                )
-            }) {
-                self.preview = text
+            if let Some(text) = patch
+                .prompt_preview
+                .filter(|_| matches!(action, "smart_prompt" | "preview_prompt"))
+            {
+                self.preview_action = action;
+                self.preview = text;
             }
         }
         self.notice = (!reply.message.is_empty())
@@ -327,11 +432,48 @@ impl Editor {
     }
 
     fn go(&mut self, page: &str) {
-        self.preview.clear();
+        self.refocus = self.tools.page.is_some();
         self.tools.page = None;
-        self.page = PAGES.iter().position(|p| p.0 == page).unwrap_or(0);
+        let index = ANCHORS.iter().position(|p| p.0 == page).unwrap_or(0);
+        self.settings_scroll.scroll_to_top_of_item(index);
         self.selecting_device = false;
         self.deleting = false;
+    }
+
+    fn scroll(&self) -> &ScrollHandle {
+        if self.tools.page.is_some() {
+            &self.tool_scroll
+        } else {
+            &self.settings_scroll
+        }
+    }
+
+    // Only Tab requests a reveal. A wheel gesture must be free to move away
+    // from a focused control without the next frame pulling it back into view.
+    fn focus_row(&self) -> Div {
+        let scroll = self.scroll().clone();
+        let content = self.content_focus.clone();
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+        let measured = bounds.clone();
+        div()
+            .on_children_prepainted(move |children, _, _| measured.set(children.first().copied()))
+            .on_action(move |_: &RevealFocused, window, cx| {
+                if !content.contains_focused(window, cx) {
+                    return;
+                }
+                let Some(row) = bounds.get() else { return };
+                let view = scroll.bounds();
+                let mut offset = scroll.offset();
+                if row.top() < view.top() + px(22.) {
+                    offset.y += view.top() + px(22.) - row.top();
+                } else if row.bottom() > view.bottom() - px(22.) {
+                    offset.y += view.bottom() - px(22.) - row.bottom();
+                } else {
+                    return;
+                }
+                scroll.set_offset(offset);
+                window.refresh();
+            })
     }
 
     fn button(
@@ -340,7 +482,7 @@ impl Editor {
         cx: &mut Context<Self>,
         click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        div()
+        self.focus_row()
             .id(id.into())
             .flex_none()
             .flex()
@@ -362,72 +504,98 @@ impl Editor {
             })
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let logo = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(2.))
-            .size(px(33.))
-            .rounded(px(10.))
-            .bg(rgb(ACCENT))
-            .children(
-                [7., 14., 21., 12., 6.]
-                    .map(|h| div().w(px(2.5)).h(px(h)).rounded_full().bg(rgb(WHITE))),
-            );
+    fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let compact = window.viewport_size().height < px(540.);
+        let selected = match self.tools.page {
+            Some(("manage_words", _)) => "dictionary",
+            Some(("review", _)) => "service",
+            Some(_) => "about",
+            None => chapter(visible_anchor(&self.settings_scroll)),
+        };
         let mut side = div()
             .id("sidebar")
             .overflow_y_scroll()
             .flex_none()
-            .w(px(180.))
+            .w(px(178.))
             .h_full()
             .flex()
             .flex_col()
             .bg(rgb(0xf3f6fb))
             .border_r_1()
             .border_color(rgb(LINE))
-            .p(px(14.))
-            .gap(px(5.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .ml(px(10.))
-                    .my(px(15.))
-                    .child(logo)
-                    .child(
-                        div()
-                            .font_family("Segoe UI")
-                            .text_size(px(21.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Cetoura"),
-                    ),
-            );
-        for (i, (id, label, glyph)) in PAGES.into_iter().enumerate() {
-            if id == "debug" {
+            .px(px(13.))
+            .py(px(if compact { 10. } else { 16. }))
+            .gap(px(if compact { 3. } else { 5. }))
+            .child(self.branding.sidebar_header(window, cx, compact));
+        for (id, label, glyph) in ANCHORS
+            .into_iter()
+            .filter(|(_, title, _)| !title.is_empty())
+            .chain([("about", "关于", "\u{e946}")])
+        {
+            if id == "privacy" {
                 side = side
-                    .child(div().flex_1().min_h(px(16.)))
-                    .child(divider().flex_none().mb(px(8.)));
+                    .child(div().flex_1().min_h(px(8.)))
+                    .child(divider().flex_none().mb(px(5.)));
             }
-            let selected = self.page == i;
             side = side.child(
-                self.button(id, cx, move |editor, _| editor.go(id))
-                    .h(px(40.))
+                self.button(id, cx, move |editor, cx| editor.navigate(id, cx))
+                    .h(px(if compact { 36. } else { 41. }))
                     .justify_start()
-                    .pl(px(15.))
-                    .gap(px(13.))
-                    .when(selected, |s| {
+                    .pl(px(13.))
+                    .gap(px(12.))
+                    .when(selected == id, |s| {
                         s.bg(rgb(TINT))
                             .text_color(rgb(ACCENT))
                             .font_weight(FontWeight::SEMIBOLD)
                     })
-                    .when(!selected, |s| s.hover(|s| s.bg(rgb(0xe9eef6))))
+                    .when(selected != id, |s| s.hover(|s| s.bg(rgb(0xe9eef6))))
                     .child(icon(glyph))
                     .child(label),
             );
         }
         side.into_any_element()
+    }
+
+    fn profile_bar(&self, cx: &mut Context<Self>) -> Div {
+        let profile = self.draft.active();
+        let name = profile.name.trim();
+        let name = if name.is_empty() { "未命名" } else { name };
+        div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(12.))
+            .child(chrome::caption(
+                hint("正在编辑的方案")
+                    .pl(px(24.))
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .items_center(),
+            ))
+            .child(
+                self.button("current-profile", cx, |s, _| s.go("engine"))
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .h(px(32.))
+                    .px(px(9.))
+                    .gap(px(7.))
+                    .bg(rgb(0xf0f5ff))
+                    .hover(|el| el.bg(rgb(TINT)))
+                    .text_color(rgb(ACCENT))
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().truncate().child(name.to_owned()))
+                    .child(icon("\u{e76c}").text_size(px(10.)).flex_none()),
+            )
+            .child(chrome::caption(
+                hint(profile.label())
+                    .min_w_0()
+                    .truncate()
+                    .h_full()
+                    .flex()
+                    .items_center(),
+            ))
     }
 
     fn link(
@@ -509,14 +677,45 @@ impl Editor {
                     .text_color(rgb(if error { 0xb33922 } else { MUTED }))
                     .child(message),
             );
-        if self.tools.page.is_some() {
+        if self.pending == Some("download_models") {
+            return bar.child(
+                div()
+                    .id("cancel-download")
+                    .cursor_pointer()
+                    .text_color(rgb(ACCENT))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if s.pending == Some("download_models") {
+                            let request = Request {
+                                protocol: 3,
+                                action: "cancel_download",
+                                page: "asr",
+                                probe_id: None,
+                                settings: None,
+                            };
+                            let message = if request.send(std::io::stdout().lock()).is_ok() {
+                                "正在取消，等待当前网络请求结束…"
+                            } else {
+                                "连接已断开，请关闭设置。"
+                            };
+                            s.notice = Some((message.into(), false));
+                            cx.notify();
+                        }
+                    }))
+                    .child("取消下载"),
+            );
+        }
+        if self.tools.page.is_some() && self.probe.is_none() {
             return bar.child(
                 self.button("back", cx, |s, _| s.back())
                     .h(px(36.))
                     .px(px(16.))
                     .border_color(rgb(LINE))
                     .hover(|el| el.bg(rgb(TINT)))
-                    .child("返回设置"),
+                    .child(if self.tools.document_open() {
+                        "返回关于"
+                    } else {
+                        "返回设置"
+                    }),
             );
         }
         if let Some(probe) = &self.probe {
@@ -586,26 +785,135 @@ fn icon(glyph: &'static str) -> Div {
         .child(glyph)
 }
 
+fn heading(title: &'static str) -> Div {
+    div()
+        .text_size(px(23.))
+        .line_height(px(32.))
+        .font_weight(FontWeight::BOLD)
+        .mb(px(14.))
+        .child(title)
+}
+
+impl Editor {
+    fn contents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let scroll = self.scroll().clone();
+        let mut area = div();
+        let id = if let Some((id, title)) = self.tools.page {
+            let contents = match id {
+                "quick" => self.quick_page(window, cx),
+                "manage_words" => self.word_page(window, cx),
+                "review" => self.review_page(window, cx),
+                "about" => self.about_page(window, cx),
+                _ => self.document_page(),
+            };
+            area = area.child(
+                div()
+                    .flex_none()
+                    .pt(px(22.))
+                    .pb(px(14.))
+                    .when(!matches!(id, "about" | "quick"), |s| {
+                        s.child(heading(title))
+                    })
+                    .child(contents),
+            );
+            id
+        } else {
+            let selected = chapter(visible_anchor(&scroll));
+            let measured = scroll.clone();
+            area = area.on_children_prepainted(move |_, window, _| {
+                // Anchor jumps and reflow only have their final offset after layout.
+                if chapter(visible_anchor(&measured)) != selected {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            });
+            for (id, title, _) in ANCHORS {
+                let controls = match id {
+                    "dictate" => self.dictate(window, cx),
+                    "engine" => self.engine(window, cx),
+                    "asr" => self.recognize(window, cx),
+                    "service" => self.service(window, cx),
+                    "cleanup" => self.cleanup(window, cx),
+                    "overlay" => self.overlay(window, cx),
+                    "dictionary" => self.dictionary(window, cx),
+                    "debug" => self.debug(window, cx),
+                    "privacy" => self.privacy(window, cx),
+                    _ => unreachable!(),
+                };
+                area = area.child(
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .min_w_0()
+                        .when(!title.is_empty(), |s| s.pt(px(20.)).child(heading(title)))
+                        .when(id == "privacy", |s| s.min_h_full())
+                        .child(controls),
+                );
+            }
+            "settings"
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(
+                area.id(id)
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .px(px(if window.viewport_size().width < px(800.) {
+                        18.
+                    } else {
+                        26.
+                    }))
+                    .track_focus(&self.content_focus)
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&scroll),
+            )
+            .vertical_scrollbar(&scroll)
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        match stroke.key.as_str() {
+            "tab" => {
+                if stroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                window.dispatch_action(Box::new(RevealFocused), cx);
+            }
+            "escape" if self.tools.question.is_some() => self.answer("dismiss"),
+            _ if self.tools.question.is_some() => return,
+            "escape" if self.pending == Some("try_voice") => self.stop_trial(),
+            "escape" if self.probe.is_some() => self.stop_probe(),
+            "escape" if self.quick.is_some() && self.pending.is_none() => self.cancel_quick(cx),
+            "escape" if self.tools.page.is_some() && self.pending.is_none() => self.back(),
+            "escape" if self.pending.is_none() => cx.quit(),
+            "s" if stroke.modifiers.control && self.tools.page.is_none() => {
+                self.request("save", cx)
+            }
+            "pageup" | "pagedown" => {
+                let scroll = self.scroll();
+                let mut offset = scroll.offset();
+                let step = scroll.bounds().size.height * 0.85;
+                offset.y += if stroke.key == "pageup" { step } else { -step };
+                scroll.set_offset(offset);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window_icons.update(window);
         if self.probe.as_ref().is_some_and(|p| p.draft != self.draft) {
             self.stop_probe();
         }
-        let (page, title, _) = PAGES[self.page];
-        let (page, title) = self.tools.page.unwrap_or((page, title));
-        let contents = match page {
-            "manage_words" => self.word_page(window, cx),
-            "review" => self.review_page(window, cx),
-            "about" => self.about_page(cx),
-            "dictate" => self.dictate(window, cx),
-            "asr" => self.recognize(window, cx),
-            "cleanup" => self.cleanup(window, cx),
-            "overlay" => self.overlay(window, cx),
-            "engine" => self.engine(window, cx),
-            "service" => self.service(window, cx),
-            "debug" => self.debug(window, cx),
-            _ => self.privacy(window, cx),
-        };
         let root = div()
             .size_full()
             .flex()
@@ -615,69 +923,42 @@ impl Render for Editor {
             .text_size(px(15.))
             .line_height(px(23.))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let stroke = &event.keystroke;
-                match stroke.key.as_str() {
-                    "escape" if this.tools.question.is_some() => {
-                        this.answer("dismiss");
-                        cx.notify();
-                    }
-                    _ if this.tools.question.is_some() => return,
-                    "escape" if this.tools.page.is_some() && this.pending.is_none() => {
-                        this.back();
-                        cx.notify();
-                    }
-                    "tab" if stroke.modifiers.shift => window.focus_prev(cx),
-                    "tab" => window.focus_next(cx),
-                    "escape" if this.probe.is_some() => {
-                        this.stop_probe();
-                        cx.notify();
-                    }
-                    "escape" if this.pending.is_none() => cx.quit(),
-                    "s" if stroke.modifiers.control && this.tools.page.is_none() => {
-                        this.request("save", cx);
-                        cx.notify();
-                    }
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }));
+            .on_key_down(cx.listener(Self::key_down));
         if let Some(q) = &self.tools.question {
-            return root.child(self.confirmation(q, cx));
+            if !q.cancel.is_rendered(window) {
+                window.focus(&q.cancel, cx);
+            }
+            return root
+                .flex_col()
+                .child(chrome::title_row(window, None))
+                .child(div().flex_1().min_h_0().child(self.confirmation(q, cx)));
         }
-        root.child(self.sidebar(cx)).child(
+        if std::mem::take(&mut self.refocus) || window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
+        if self.quick.is_some() {
+            return root
+                .flex_col()
+                .child(chrome::title_row(window, None))
+                .child(self.quick_header(window))
+                .child(self.contents(window, cx))
+                .child(self.quick_footer(cx));
+        }
+        if !matches!(self.tools.page, Some(("about", _))) {
+            self.branding.visible.set(false);
+        }
+        root.child(self.sidebar(window, cx)).child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .h_full()
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(28.))
-                        .h(px(78.))
-                        .child(
-                            div()
-                                .text_size(px(25.))
-                                .line_height(px(36.))
-                                .font_weight(FontWeight::BOLD)
-                                .child(title),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .px(px(28.))
-                        .pb(px(20.))
-                        .child(contents)
-                        .overflow_y_scrollbar()
-                        .id(SharedString::from(format!("page-{page}"))),
-                )
+                .child(chrome::title_row(
+                    window,
+                    self.tools.page.is_none().then(|| self.profile_bar(cx)),
+                ))
+                .child(self.contents(window, cx))
                 .child(self.footer(cx)),
         )
     }
@@ -689,12 +970,14 @@ fn main() -> std::io::Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_reduce_motion(chrome::reduce_motion());
             Theme::change(ThemeMode::Light, None, cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(894.), px(660.)), cx)),
                 window_min_size: Some(size(px(746.), px(462.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Cetoura 设置".into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -717,19 +1000,23 @@ fn main() -> std::io::Result<()> {
                     .detach();
                     let mut editor = Editor {
                         tools: tools::Tools::default(),
+                        stats: stats::StatsView::default(),
+                        quick: None,
+                        window_icons: chrome::WindowIcons::default(),
+                        branding: chrome::Branding::new(settings.initial_page == "about"),
                         saved: settings.clone(),
                         draft: settings.clone(),
-                        page: PAGES
-                            .iter()
-                            .position(|p| p.0 == settings.initial_page)
-                            .unwrap_or(0),
+                        settings_scroll: ScrollHandle::new(),
+                        tool_scroll: ScrollHandle::new(),
+                        content_focus: cx.focus_handle().tab_stop(false),
+                        refocus: false,
                         selecting_device: false,
                         deleting: false,
                         inputs: HashMap::new(),
                         prompt: None,
                         smart_prompt: None,
-                        advanced: false,
                         preview: String::new(),
+                        preview_action: "",
                         pending: None,
                         probe: None,
                         next_probe_id: 0,

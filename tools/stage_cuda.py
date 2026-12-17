@@ -5,9 +5,13 @@ from importlib import metadata
 import hashlib
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from app.model_storage import check_output, plain
+
 PACKAGES = """
 certifi charset-normalizer colorama filelock fsspec huggingface_hub idna Jinja2
 MarkupSafe mpmath networkx numpy packaging PyYAML qwen-asr regex requests
@@ -51,9 +55,11 @@ def stage(target, models):
     for name, version in {"torch": "2.8.0+cu128", "transformers": "4.57.6", "qwen-asr": "0.0.6"}.items():
         if metadata.version(name) != version:
             raise RuntimeError(f"Expected {name} {version}")
-    if target.exists():
-        raise FileExistsError(target)
     temp = target.with_name(target.name + ".partial")
+    for output in (target, temp):
+        check_output(output, [models] if models else [])
+        if plain(output):
+            raise FileExistsError(output)
     temp.mkdir(parents=True)
     base = Path(sys.base_prefix)
     runtime = temp / "runtime"
@@ -68,6 +74,11 @@ def stage(target, models):
     copy_packages(runtime / "Lib" / "site-packages")
     for name in ("native_asr.py", "cuda_worker.py"):
         shutil.copyfile(ROOT / "experiments" / name, temp / name)
+    # Only prepare the new runtime. A trial linked to an existing runtime skips staging.
+    subprocess.run([
+        str(runtime / "python.exe"), "-I", "-B", "-X", "utf8",
+        str(ROOT / "tools" / "precompile_cuda.py"), str(runtime),
+    ], check=True)
     if models is None:
         temp.rename(target)
         return
@@ -95,4 +106,4 @@ if __name__ == "__main__":
     parser.add_argument("--models", type=Path, default=ROOT / "models")
     parser.add_argument("--no-models", action="store_true", help="Stage the runtime without ASR weights")
     args = parser.parse_args()
-    stage(args.target.resolve(), None if args.no_models else args.models.resolve())
+    stage(args.target.absolute(), None if args.no_models else args.models.resolve())

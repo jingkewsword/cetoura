@@ -12,6 +12,7 @@ from app import __version__, config, envfile, online_asr, paths
 from app.archive import Archive
 from app.main import Controller
 from app.settings_bridge import NativeSettings
+from app.timing import TimingLog
 
 
 class SettingsFlow(unittest.TestCase):
@@ -27,6 +28,7 @@ class SettingsFlow(unittest.TestCase):
         self.http.return_value.open.return_value.__enter__.return_value.read.return_value = (
             json.dumps({"output": {"text": "今天试一下吧。"}}).encode())
         c = self.c = Controller.__new__(Controller)
+        c.timings = TimingLog()
         c.cfg = dict(config.DEFAULTS, model_dir=str(self.folder), qwen_final=True, final_backend="cuda17")
         c.lexicon_path = paths.prepare_dict("portable")
         c.state, c.session, c.capturing_key = "idle", 1, False
@@ -46,6 +48,31 @@ class SettingsFlow(unittest.TestCase):
         response = json.loads(self.proc.stdin.write.call_args.args[0])
         self.assertTrue(response["ok"], response.get("message"))
         return response["settings"]
+
+    def test_stats_switch_query_and_confirmed_clear_are_independent(self):
+        from app import dictation_stats
+        for name in ("model.int8.onnx", "tokens.txt"):
+            (self.folder / name).touch()
+        values = self.c.native_settings._snapshot()
+        self.assertFalse(values["dictation_stats"])
+        self.apply(dict(values, dictation_stats=True))
+        settings = config.load()
+        self.assertTrue(settings["dictation_stats"])
+        self.assertFalse(settings["log_timing"] or settings["save_audio"] or settings["save_transcript"])
+
+        def act(action):
+            self.c.handle("settings_request", (self.proc, dict(protocol=3, action=action, settings=dict(span="today"))))
+            return json.loads(self.proc.stdin.write.call_args.args[0])
+
+        dictation_stats.Session().finish("cancelled")
+        self.assertIn("取消 1", str(act("stats_report")["patch"]["stats_summary"]))
+        self.assertIn("question", act("stats_clear"))
+        act("dismiss")
+        self.assertIn("取消 1", str(act("stats_report")))
+        self.assertIn("question", act("stats_clear"))
+        self.assertTrue(act("accept")["ok"])
+        self.assertIn("暂无", str(act("stats_report")))
+        self.assertTrue(config.load()["dictation_stats"])
 
     def test_version_matches_in_settings_and_protocol_error(self):
         self.assertEqual(self.c.native_settings._snapshot()["version"], __version__)
@@ -90,6 +117,51 @@ class SettingsFlow(unittest.TestCase):
         self.assertFalse(envfile.read())
         self.assertEqual([p["id"] for p in config.load()["asr_profiles"]], ["local"])
         self.http.return_value.open.assert_called_once()
+
+    def test_quick_setup_missing_models_and_cancel_use_no_keys_or_network(self):
+        c = self.c
+        data = c.native_settings._snapshot()
+        self.assertFalse(data["local_available"])
+        with self.assertRaisesRegex(ValueError, "本地模型目录"):
+            c.native_settings._apply(dict(data, local_available=True, cleanup="local", pauses=True))
+        self.assertFalse(paths.config_path().exists())
+        self.assertFalse(envfile.env_path().exists())
+        self.http.assert_not_called()
+        for name in ("model.int8.onnx", "tokens.txt"):
+            (self.folder / name).touch()
+        self.assertTrue(c.native_settings._snapshot()["local_available"])
+        c.handle("settings_exit", (self.proc, 0))
+        self.assertFalse(paths.config_path().exists())
+        self.assertFalse(envfile.env_path().exists())
+
+    def test_quick_setup_completion_and_reopen_preserve_saved_key(self):
+        c = self.c
+        data = c.native_settings._snapshot()
+        row = dict(data["asr_profiles"][0], id="new-quick", name="快速设置测试", kind="qwen",
+                   region="北京", key="fake-key", workspace="")
+        data["asr_profiles"].append(row)
+        data.update(asr_active=row["id"], cleanup="local", pauses=True, repeats=True,
+                    context=True, normalize_numbers=True)
+        result = self.apply(data)
+        self.assertEqual(result["cleanup"], "local")
+        self.assertFalse(result["llm_enabled"])
+        self.assertNotIn("fake-key", str(result))
+        self.assertNotIn("fake-key", paths.config_path().read_text(encoding="utf-8"))
+        saved = envfile.env_path().read_bytes()
+        c.cfg = config.load()
+        reopened = c.native_settings._snapshot()
+        self.assertEqual(reopened["asr_profiles"][1]["key"], "")
+        self.assertTrue(reopened["asr_profiles"][1]["has_key"])
+        self.apply(dict(reopened, cleanup="raw"))
+        self.assertEqual(online_asr.active(config.load())["edit_mode"], "raw")
+        self.assertEqual(envfile.env_path().read_bytes(), saved)
+        c.cfg = config.load()
+        changed = c.native_settings._snapshot()
+        changed["asr_profiles"][1]["workspace"] = "another"
+        with self.assertRaises(ValueError):
+            c.native_settings._apply(changed)
+        self.assertEqual(envfile.env_path().read_bytes(), saved)
+        self.http.assert_not_called()
 
     def test_apply_while_recording_has_no_side_effect(self):
         self.c.state = "recording"

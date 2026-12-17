@@ -3,13 +3,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import time
 from urllib.parse import urlsplit
 
 import numpy as np
 
-from . import audio, cleanup, download, hotkeys, online_asr, paths, settings_profiles
+from . import audio, cleanup, download, hotkeys, online_asr, paths, privacy, settings_profiles, timing
 from .settings_tools import Question
 from .llm import PRESETS, PostEditor, light_edit
 
@@ -31,9 +30,10 @@ def microphones():
 def archive_status(archive):
     try:
         count, mb = archive.stats()
-    except OSError:
-        return "暂时无法读取归档统计"
-    return f"已保存 {count} 条，约 {mb:.1f} MB"
+    except (OSError, ValueError):
+        return "暂时无法读取归档统计，请检查目录权限和链接。"
+    size = f"{mb:.2f} MiB" if mb >= 1 else f"{mb * 1024:.1f} KiB"
+    return f"已保存 {count} 条，约 {size}"
 
 
 def prompt_preview(values):
@@ -107,7 +107,7 @@ def prepare_test(cfg, action, values, cancelled):
             f"{target.scheme}://{target.netloc} · {editor.model}"), probe_service
 
 
-def run_action(controller, action, values, background, progress, answer=None):
+def run_action(controller, action, values, background, progress, answer=None, cancelled=None):
     """同步操作返回消息与局部更新。耗时操作交给工作线程，完成后回到事件队列。"""
     if action in ("record_hotkey", "selftest"):
         if controller.capturing_key or controller.state != "idle":
@@ -132,9 +132,14 @@ def run_action(controller, action, values, background, progress, answer=None):
         controller.post("elevate")
         return "正在请求重启。", {}
     if action == "download_models":
-        directory = Path(values.get("model_dir", "").strip() or paths.models_dir())
+        directory = paths.downloaded_models()
         if not answer:
-            raise Question(f"下载约 240 MB 到\n{directory}\n大小不符的同名文件会被替换。", "下载模型")
+            raise Question(f"将校验已有套件，或从 huggingface.co 下载（失败后尝试 hf-mirror.com）。约 240 MB，保存到\n{directory}\n"
+                           "不会修改现有文件。校验成功后可另行选用。", "继续")
+        profile = online_asr.active(values)
+        custom = profile["kind"] == "local" and profile["id"] != "local"
+        label = f"方案「{profile['name']}」" if custom else "默认模型（含在线回退）"
+        cfg = controller.cfg
 
         def fetch():
             last = None
@@ -146,8 +151,12 @@ def run_action(controller, action, values, background, progress, answer=None):
                     last = name, step
                     progress(f"{name}  {step * 5}%")
 
-            download.ensure_models(directory, directory, update)
-            return "模型已就绪，点击应用加载。", {"model_dir": str(directory)}
+            path = download.ensure_models(cfg, values, update, cancelled)
+            message = (f"基础套件已校验：{path}\n是否将此目录填入{label}的草稿？"
+                       "点击应用后生效。套件不含 X-ASR 和千问。")
+            if paths.development_models():
+                message += "当前开发进程仍优先使用 CETOURA_MODEL_ROOT。"
+            return message, {"profile_folder" if custom else "model_dir": str(path)}
 
         return background(fetch)
     if action == "check_service":
@@ -173,21 +182,18 @@ def run_action(controller, action, values, background, progress, answer=None):
         return "仅在本机预览，未发送请求。", {"prompt_preview": preview}
     if action == "preview_prompt":
         return "已更新档位说明。", {"prompt_preview": prompt_preview(values)}
+    if action == "timing_summary":
+        return background(lambda: (controller.timings.report(), {}))
+    if action in ("open_timing", "open_logs"):
+        directory = timing.path().parent
+        privacy.ensure_safe(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(directory))
+        return "已打开日志目录。", {}
     if action == "open_archive":
         directory = controller.archive.base_dir
+        privacy.ensure_safe(directory)
         directory.mkdir(parents=True, exist_ok=True)
         os.startfile(str(directory))
         return "已打开归档目录。", {}
-    if action == "export_archive":
-        output = controller.archive.export_manifest()
-        return (f"已导出 {output}" if output else "还没有归档。"), {}
-    if action == "purge_archive":
-        if controller.state != "idle":
-            raise ValueError("请先结束听写。")
-        if not answer:
-            directory = controller.archive.base_dir
-            scope = "同一用户下共用此目录的其他版本也会失去这些记录。\n" if directory.parent == paths.user_dir() else ""
-            raise Question(f"将删除以下目录中的录音、识别结果和导出清单，无法撤销。\n{scope}{directory}", "确认清空")
-        count = controller.archive.purge()
-        return f"已清理 {count} 个归档文件。", {"archive_status": archive_status(controller.archive)}
     raise ValueError("未知的设置操作，请检查设置组件版本。")

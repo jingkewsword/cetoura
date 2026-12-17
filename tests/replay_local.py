@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 from time import perf_counter, sleep
 
-from app import config
+from app import config, online_asr
 from app.asr import AsrEngine
 from app.audio import SAMPLE_RATE
 from app.main import read_wav
@@ -53,8 +53,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("wav", nargs="+", type=Path)
     args = parser.parse_args()
-    cfg = dict(config.load(), stream_preview=True, partial_enabled=True, qwen_final=True,
-               num_threads=4, qwen_hotwords="")
+    cfg = dict(online_asr.local_config(config.load()), stream_preview=True, partial_enabled=True,
+               qwen_final=True, final_backend="cpu", num_threads=4, qwen_hotwords="")
     engine = AsrEngine(cfg)
     engine.load()
     if not engine.streaming or engine._final is None:

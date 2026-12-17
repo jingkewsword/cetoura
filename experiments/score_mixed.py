@@ -7,7 +7,7 @@ from statistics import median
 import time
 import unicodedata
 
-from .bench_gpu import waveform
+from .bench_gpu import prepare_work, waveform
 
 
 def normalize(text):
@@ -36,12 +36,13 @@ def score(decode, cases):
 
 
 def main():
-    import torch
-    from .native_asr import FP16
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", type=Path)
     p.add_argument("folder", type=Path)
     args = p.parse_args()
+    prepare_work([args.model])
+    import torch
+    from .native_asr import FP16
     refs = Path(__file__).with_name("mixed.txt").read_text(encoding="utf8").splitlines()
     cases = [(ref, waveform(args.folder / f"{i}.wav")) for i, ref in enumerate(refs, 1)]
     torch.set_num_threads(4)

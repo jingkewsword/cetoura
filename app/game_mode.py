@@ -18,6 +18,16 @@ class GameMode:
         self._switching = False
 
     @property
+    def menu_label(self):
+        if self._switching:
+            return "游戏模式（正在切换）"
+        if self.pending:
+            return "游戏模式（听写结束后切换，点击撤销）"
+        if not self.available:
+            return "游戏模式（仅本地 CUDA 定稿可用）"
+        return "游戏模式（已暂停 CUDA）" if self.enabled else "游戏模式（暂停 CUDA）"
+
+    @property
     def available(self):
         # Online profiles already disable local CUDA in online_asr.local_config.
         return not self._switching and (

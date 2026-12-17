@@ -1,6 +1,7 @@
 """Optional local integration test. No input device, real paste, or cloud service."""
 
 import argparse
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -8,13 +9,15 @@ from unittest.mock import patch
 
 from app import config, gpu, paths
 from app.main import Controller, read_wav
+from app.model_storage import check_output
 
 
 def run(models, component, sample, directory, backends=("cuda06", "cuda17")):
     audio = read_wav(sample)
     if not 0 < len(audio) <= 12 * 16000:
         raise ValueError("Choose a non-silent short test sentence")
-    with patch.object(paths, "base_dir", return_value=directory), \
+    with patch.dict(os.environ, CETOURA_MODEL_ROOT=str(models)), \
+            patch.object(paths, "base_dir", return_value=directory), \
             patch.object(paths, "models_dir", return_value=models), \
             patch.object(gpu, "component", return_value=component):
         config.save(dict(config.DEFAULTS, qwen_final=True, stream_preview=True,
@@ -78,6 +81,9 @@ if __name__ == "__main__":
     parser.add_argument("--backend", choices=("cuda06", "cuda17"),
                         help="Only test this worker if there is limited free VRAM")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as tmp:
+    work = Path(__file__).resolve().parents[1] / ".tmp-run" / "cuda-replay"
+    check_output(work, [args.models, args.component])
+    work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
         run(args.models.resolve(), args.component.resolve(), args.sample, Path(tmp),
             [args.backend] if args.backend else ["cuda06", "cuda17"])

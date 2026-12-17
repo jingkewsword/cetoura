@@ -27,10 +27,6 @@ def build(controller) -> object:
         pystray.MenuItem("复制上一段定稿", lambda: controller.post("copy_last"),
                          enabled=lambda _: controller.cfg.get("delivery_mode") != "keyboard"),
         pystray.MenuItem("整理上一段…", lambda: controller.post("review")),
-        pystray.MenuItem("设置…", lambda: controller.post("settings")),
-        pystray.MenuItem("游戏模式（暂停 CUDA）", lambda: controller.post("game_toggle"),
-                         checked=lambda _: controller.game.enabled,
-                         enabled=lambda _: controller.game.available),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("管理个人词库", lambda: controller.post("open_dict")),
         pystray.MenuItem("打开日志", lambda: controller.post("open_log")),
@@ -40,7 +36,12 @@ def build(controller) -> object:
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("重新加载模型", lambda: controller.post("reload_model")),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem(lambda _: controller.game.menu_label, lambda: controller.post("game_toggle"),
+                         checked=lambda _: controller.game.enabled,
+                         enabled=lambda _: controller.game.available),
+        pystray.MenuItem("设置…", lambda: controller.post("settings")),
         pystray.MenuItem("关于鲸尾", lambda: controller.post("about")),
+        pystray.Menu.SEPARATOR,
         pystray.MenuItem("退出", lambda: controller.post("quit")),
     )
     tray = pystray.Icon("cetoura", image, "cetoura · 待命", menu)

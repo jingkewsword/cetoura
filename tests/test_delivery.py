@@ -1,12 +1,15 @@
 """Regression checks for routing, cancellation and foreground delivery."""
 
 import ctypes
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
 
-from app import config, hotkeys, online_asr, winutil
+from app import config, dictation_stats, hotkeys, online_asr, paths, winutil
 from app.main import Controller
 from app import settings_profiles
 
@@ -44,6 +47,22 @@ class DeliveryTests(unittest.TestCase):
         c.engine.decode.return_value = raw
         c._decode_worker(np.ones(16000), None, 3)
         c.post.assert_called_once_with("final", (3, (raw, raw)))
+
+    @patch("app.main.tray_mod.set_state")
+    def test_unsent_results_are_not_copies(self, _):
+        for issue in (winutil.InputIssue.UNCERTAIN, winutil.InputIssue.PASTE_TIMEOUT,
+                      winutil.InputIssue.CANCELLED, winutil.InputIssue.CLIPBOARD_BUSY):
+            with self.subTest(issue=issue):
+                c = controller()
+                c._stats = stats = Mock()
+                c._sample = sample = Mock()
+                c.paste = Mock(return_value=issue)
+                c.deliver("定稿")
+                c.confirm_action()
+                c.paste.assert_called_once()
+                cancelled = issue == winutil.InputIssue.CANCELLED
+                stats.finish.assert_called_once_with("cancelled" if cancelled else "failed", 0)
+                sample.finish.assert_called_once_with("cancelled" if cancelled else "write_error")
 
     def test_press_keeps_original_target(self):
         c = controller()
@@ -105,7 +124,18 @@ class DeliveryTests(unittest.TestCase):
                 copy.reset_mock()
                 send.return_value = accepted
                 c = controller()
-                c.handle("final", (3, ("鲸鱼", "小🐋")))
+                c._sample = sample = Mock()
+                c._stats = session = dictation_stats.Session()
+                session.begin_call(dictation_stats.STREAM, "北京")
+                session.call_success = True
+                session.observe(dict(input_tokens=12, output_tokens=3))
+                with tempfile.TemporaryDirectory() as root, patch.object(paths, "settings_dir", return_value=Path(root)):
+                    c.handle("final", (3, ("鲸鱼", "小🐋")))
+                    row = json.loads(dictation_stats.path().read_bytes())[session.day][session.call]
+                sample.finish.assert_called_once_with("write_error")
+                self.assertEqual((row["failed"], row["calls"], row["input"], row["output"]), (1, 1, 12, 3))
+                for key in ("success", "chars", "success_samples", "call_failed", "call_cancelled"):
+                    self.assertNotIn(key, row)
                 self.assertEqual(c.state, "idle")
                 self.assertEqual(c.pending_text, "")
                 self.assertEqual(c.last_dictation, "鲸鱼")
@@ -137,13 +167,20 @@ class DeliveryTests(unittest.TestCase):
     @patch("app.hotkeys.user32.GetAsyncKeyState", return_value=0)
     def test_retry_after_copy_failure(self, *_):
         c = controller()
+        c._stats = stats = Mock()
+        c._sample = sample = Mock()
         with patch("pyperclip.copy", side_effect=OSError):
             c.handle("final", (3, ("原文", "输出")))
+        stats.finish.assert_not_called()
+        sample.finish.assert_not_called()
         self.assertEqual(c.state, "awaiting_confirm")
         self.assertEqual(c.pending_text, "输出")
         with patch("pyperclip.copy") as copy:
             c.confirm_action()
             copy.assert_called_once_with("输出")
+        c.confirm_action()
+        stats.finish.assert_called_once_with("success", 2)
+        sample.finish.assert_called_once_with("copied")
         self.assertEqual(c.state, "idle")
         self.assertEqual(c.last_dictation, "原文")
         self.assertEqual(c.last_output, "输出")
