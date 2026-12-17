@@ -9,6 +9,6 @@
 | 基础识别 | [SenseVoiceSmall](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17) 和 [Silero VAD](https://huggingface.co/csukuangfj/vad) | 根目录放 model.int8.onnx、tokens.txt 和 silero_vad.onnx |
 | 流式预览 | [X-ASR 流式 480 ms INT8](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | x-asr 下放 encoder.int8.onnx、decoder.onnx、joiner.int8.onnx 和 tokens.txt |
 | CPU 定稿 | [Qwen3-ASR 0.6B INT8](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) | qwen3-asr 下放 conv_frontend.onnx、encoder.int8.onnx、decoder.int8.onnx，保留 tokenizer 子目录 |
-| CUDA 定稿 | [千问 0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) 或 [千问 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) | 分别在 qwen-fp16 或 qwen-17-fp16 下保留原始 safetensors 权重、索引、配置和分词文件 |
+| CUDA / RX 9070 XT 定稿 | [千问 0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) 或 [千问 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) | 分别在 qwen-fp16 或 qwen-17-fp16 下保留原始 safetensors 权重、索引、配置和分词文件 |
 
-下载时请查看各模型的许可。CUDA 定稿还需要兼容的驱动和鲸尾 CUDA 组件。只有模型文件时可以使用 CPU。首次切换目录后请先应用，再选择预览和定稿引擎。
+下载时请查看各模型的许可。GPU 定稿还需要兼容的驱动和对应的 CUDA 或 ROCm 运行库。两种显卡共用原始 BF16 权重，加载时转为 FP16。首次切换目录后请先应用，再选择预览和定稿引擎。

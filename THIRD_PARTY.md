@@ -36,6 +36,10 @@
 | [Qwen3-ASR 0.6B](https://github.com/QwenLM/Qwen3-ASR) | [sherpa-onnx INT8](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) | 本机试用包可选定稿，权重不进仓库 |
 | [X-ASR](https://github.com/Gilgamesh-J/X-ASR) | [sherpa-onnx 480 ms INT8](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | 本机试用包可选流式预览，权重不进仓库 |
 
+## 可选的 Radeon 试用组件
+
+RX 9070 XT 测试包使用 AMD 发布的 [PyTorch ROCm 10.2.0](https://rocm.docs.amd.com/projects/ai-ecosystem/en/latest/frameworks/pytorch/install.html) Windows 轮包、ROCm SDK 运行库和 gfx1201 设备代码。Python、Transformers、Qwen3-ASR 和模型与下列 CUDA 组件共用来源。组件版本见 [构建清单](tools/stage_cuda.py)。自检句由 Windows 系统语音离线生成。此包用于定向适配测试，公开分发前应复核各组件、语音与模型的授权。
+
 ## 可选的 CUDA 试用组件
 
 试用脚本使用独立的 Python 3.12、[PyTorch](https://pytorch.org/)、[Transformers](https://github.com/huggingface/transformers)、[Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) 实现与 0.6B、1.7B 权重，详见[构建清单](tools/stage_cuda.py)。NVIDIA 运行库随所选 PyTorch 轮包提供。仓库不包含这些二进制文件和权重。试用目录仅供本机验证，公开分发前需逐项核对组件、模型和再分发条款。

@@ -1,0 +1,314 @@
+diff --git a/app/asr.py b/app/asr.py
+--- a/app/asr.py
++++ b/app/asr.py
+@@ -243,9 +243,19 @@ class AsrEngine:
+             text = self._decode_once(samples, partial=True)
+             return text if has_content(text) else ""
+
++    def decode_parts(self, samples: np.ndarray, *, current=None) -> tuple[str, ...]:
++        """完整录音重试也保留真实分段。取消后不再计算后续片段。"""
++        parts = []
++        for block in chunks(samples):
++            if current is not None and not current():
++                return ()
++            text = self.decode_segment(block)
++            if text:
++                parts.append(text)
++        return tuple(parts)
++
+     def decode(self, samples: np.ndarray) -> str:
+-        """文件输入与麦克风共用同一个切点规则，含末尾不足一帧的采样。"""
+-        return " ".join(filter(None, (self.decode_segment(block) for block in chunks(samples))))
++        return " ".join(self.decode_parts(samples))
+
+     def decode_partial(self, samples: np.ndarray) -> str:
+         """准实时：只解最近 partial_window 秒，控制 CPU 开销。"""
+@@ -253,5 +263,10 @@ class AsrEngine:
+             return ""
+         window = float(self.cfg.get("partial_window", 12.0)) * SAMPLE_RATE
+         chunk = samples[-int(window):] if samples.size > window else samples
+-        with self._lock:
+-            return self._decode_once(chunk, partial=True)
++        # 定稿或加载期间跳过本轮预览，避免旧窗口排队阻塞下一段定稿。
++        if not self._lock.acquire(blocking=False):
++            return ""
++        try:
++            return self._decode_once(chunk, partial=True) if self.loaded else ""
++        finally:
++            self._lock.release()
+diff --git a/app/main.py b/app/main.py
+--- a/app/main.py
++++ b/app/main.py
+@@ -402,6 +402,7 @@ class Controller:
+         try:
+             profile = online_asr.active(self.cfg)
+             local_retry = False
++            parts = ()
+             if online_asr.remote(self.cfg):
+                 try:
+                     if not current():
+@@ -419,15 +420,19 @@ class Controller:
+                         return
+                     self.post("decode_notice", (session, f"{exc}，改用本地识别"))
+                     local_retry = True
+-                    raw = self.engine.decode(samples)
++                    parts = self.engine.decode_parts(samples, current=current)
++                    raw = " ".join(parts)
+             elif live is not None:
+                 try:
+                     raw = live.finish()
++                    if isinstance(live, LiveTranscript):
++                        parts = live.parts
+                 except Exception:
+                     if not current():
+                         return
+                     log.exception("后台定稿出错，使用完整录音重新分段")
+-                    raw = self.engine.decode(samples)
++                    parts = self.engine.decode_parts(samples, current=current)
++                    raw = " ".join(parts)
+             else:
+                 raw = self.engine.decode(samples)
+             if not current():
+@@ -444,13 +449,10 @@ class Controller:
+             if not current():
+                 return
+             if text and mode == "local":
+-                if (profile.get("clean_pauses") and profile.get("context", True)
+-                        and isinstance(live, LiveTranscript) and not online_asr.remote(self.cfg)):
+-                    parts = live.parts
+-                    if len(parts) > 1 and " ".join(parts) == raw:
+-                        joined = join_segments(parts)
+-                        if joined != raw:
+-                            text = postprocess.normalize(joined, fmt, self.lexicon)
++                if len(parts) > 1 and profile.get("clean_pauses") and profile.get("context", True):
++                    joined = join_segments(parts)
++                    if joined != raw:
++                        text = postprocess.normalize(joined, fmt, self.lexicon)
+                 text = cleanup.local_edit(text, profile)
+             elif text and mode == "api" and self.cfg.get("llm_provider") not in (None, "", "auto"):
+                 try:
+@@ -575,8 +577,11 @@ class Controller:
+
+     def _partial_worker(self, snap: np.ndarray, session) -> None:
+         try:
++            if self.state != "recording" or session != self.session:
++                return
+             text = self.engine.decode_partial(snap)
+-            self.post("partial", (session, text))
++            if text and text != self._last_partial:
++                self.post("partial", (session, text))
+         except Exception:
+             pass
+         finally:
+@@ -723,15 +728,17 @@ class Controller:
+             merge.apply()
+         target = paths.prepare_dict(new_cfg["dict_location"])
+         lexicon = postprocess.load_lexicon(target)
+-        reload_model = any(self.cfg.get(k) != new_cfg.get(k) for k in
+-                           ("model_dir", "language", "num_threads", "vad_model", "engine",
+-                            "qwen_final", "qwen_hotwords", "stream_preview", "partial_enabled"))
+-        switch_backend = self.cfg.get("final_backend") != new_cfg.get("final_backend")
+-        # Changing only text cleanup must not unload the resident speech model.
++        # 在线听写仅用快速模型预览或回退。调整备用的本地引擎或热词无需重新加载。
++        before = online_asr.local_config(self.cfg)
++        after = online_asr.local_config(new_cfg)
++        reload_model = any(before.get(k) != after.get(k) for k in
++                           ("model_dir", "language", "num_threads", "engine", "model_file",
++                            "tokens_file", "use_itn", "qwen_final", "stream_preview", "partial_enabled"))
++        if after.get("qwen_final") and before.get("qwen_hotwords") != after.get("qwen_hotwords"):
++            reload_model = True
++        switch_backend = before.get("final_backend") != after.get("final_backend")
+         reload_model |= (online_asr.remote(self.cfg) != online_asr.remote(new_cfg) or
+-                         online_asr.streaming(self.cfg) != online_asr.streaming(new_cfg) or
+-                         online_asr.local_config(self.cfg).get("model_dir") !=
+-                         online_asr.local_config(new_cfg).get("model_dir"))
++                         online_asr.streaming(self.cfg) != online_asr.streaming(new_cfg))
+         if asr_keys:
+             envfile.upsert(asr_keys)
+         cfg_mod.save(new_cfg)
+@@ -741,7 +748,7 @@ class Controller:
+             self.post("notice", "配置已保存，旧密钥未能从 .env 清除")
+         self.lexicon_path, self.lexicon = target, lexicon
+         self.cfg = new_cfg
+-        self.engine.cfg = online_asr.local_config(new_cfg)
++        self.engine.cfg = after
+         self.recorder.cfg = self.cfg
+         self.overlay.cfg = self.cfg
+         self.archive.cfg = self.cfg
+diff --git a/app/postprocess.py b/app/postprocess.py
+--- a/app/postprocess.py
++++ b/app/postprocess.py
+@@ -24,9 +24,10 @@ def has_content(text: str) -> bool:
+ def normalize(text: str, cfg: dict, lexicon: Lexicon | None = None) -> str:
+     text = (text or "").strip()
+     if cfg.get("normalize_cjk_spaces", True):
+-        text = re.sub(rf"(?<=[{CJK}])\s+(?=[{CJK}])", "", text)
+-        text = re.sub(rf"\s+(?=[，。！？；：、）】》」』])", "", text)
+-        text = re.sub(rf"(?<=[（【《「『])\s+", "", text)
++        # 在线听写可能已分段。只合并行内空白，避免停顿和重复规则跨段改写。
++        text = re.sub(rf"(?<=[{CJK}])[^\S\r\n]+(?=[{CJK}])", "", text)
++        text = re.sub(r"[^\S\r\n]+(?=[，。！？；：、）】》」』])", "", text)
++        text = re.sub(r"(?<=[（【《「『])[^\S\r\n]+", "", text)
+         text = re.sub(r"[ \t]{2,}", " ", text)
+     if cfg.get("normalize_numbers", False):
+         text = normalize_numbers(text)
+diff --git a/app/settings_bridge.py b/app/settings_bridge.py
+--- a/app/settings_bridge.py
++++ b/app/settings_bridge.py
+@@ -131,9 +131,14 @@ class NativeSettings:
+         c = self.controller
+         if online_asr.remote(c.cfg):
+             mode = "实时在线听写" if online_asr.streaming(c.cfg) else "松键后在线定稿"
+-            status = mode + " · " + online_asr.active(c.cfg)["name"]
++            profile = online_asr.active(c.cfg)
++            status = mode + " · " + profile["name"]
+             if not online_asr.local_files(c.cfg):
+-                status += " · 无本地预览或回退"
++                status += " · 缺少本地模型，无法回退"
++            elif profile.get("fallback"):
++                status += " · 失败时用本地快速模型重试"
++            else:
++                status += " · 本地回退已关闭"
+         else:
+             status = c.engine.final_status
+         return dict(status=status, archive_status=settings_actions.archive_status(c.archive))
+diff --git a/tests/test_delivery.py b/tests/test_delivery.py
+--- a/tests/test_delivery.py
++++ b/tests/test_delivery.py
+@@ -25,6 +25,41 @@ def controller():
+
+
+ class DeliveryTests(unittest.TestCase):
++    def test_stale_or_unchanged_cpu_preview_does_not_replace_current_text(self):
++        c = controller()
++        c.state, c._last_partial = "recording", "预览"
++        snap = np.ones(16000)
++        c._partial_worker(snap, 2)
++        c.engine.decode_partial.assert_not_called()
++        c.engine.decode_partial.side_effect = ["", "预览", "新预览"]
++        for _ in range(3):
++            c._partial_worker(snap, 3)
++        c.post.assert_called_once_with("partial", (3, "新预览"))
++
++    @patch("app.online_asr.local_files", return_value=True)
++    @patch("app.online_asr.transcribe")
++    def test_api_keeps_paragraphs_and_only_repairs_actual_local_retry_cuts(self, send, _):
++        c = controller()
++        profile = dict(id="remote", kind="openai", fallback=True, edit_mode="local",
++                       clean_pauses=True, context=True)
++        c.cfg.update(asr_active="remote", asr_profiles=[profile])
++        samples = np.ones(240000)
++        raw = "第 一行。\r\n第二行。\n\n能不能？先用蓝色积木搭桥？"
++        expected = raw.replace("第 一", "第一")
++        send.return_value = raw
++        c._decode_worker(samples, None, 3)
++        c.post.assert_called_once_with("final", (3, (expected, expected)))
++        c.engine.decode_parts.assert_not_called()
++        send.side_effect = online_asr.RecognitionError("断开")
++        c.engine.decode_parts.return_value = ("能不能？", "先用蓝色积木搭桥？")
++        for enabled in (True, False):
++            profile["context"] = enabled
++            c._decode_worker(samples, None, 3)
++            original = "能不能？先用蓝色积木搭桥？"
++            final = "能不能先用蓝色积木搭桥？" if enabled else original
++            c.post.assert_called_with("final", (3, (original, final)))
++        self.assertEqual(send.call_count, 3)
++
+     def test_local_pauses_preserve_original_and_never_call_service(self):
+         c = controller()
+         c.cfg.update(asr_active="local", normalize_numbers=True, llm_enabled=True,
+@@ -158,6 +193,7 @@ class DeliveryTests(unittest.TestCase):
+         c.post.assert_called_with("final", (4, ("定稿", "定稿")))
+         live.cancel.assert_not_called()
+         c.engine.decode.assert_not_called()
++        c.engine.decode_parts.assert_not_called()
+
+     @patch("app.online_asr.local_files", return_value=True)
+     def test_stream_failure_uses_only_the_opted_in_local_fallback(self, _):
+@@ -169,11 +205,13 @@ class DeliveryTests(unittest.TestCase):
+         samples = np.ones(16000)
+         c._decode_worker(samples, live, c.session)
+         c.engine.decode.assert_not_called()
++        c.engine.decode_parts.assert_not_called()
+         self.assertEqual(c.post.call_args.args[0], "decode_error")
+         p["fallback"] = True
+-        c.engine.decode.return_value = "本地"
++        c.engine.decode_parts.return_value = ("本地",)
+         c._decode_worker(samples, live, c.session)
+-        c.engine.decode.assert_called_once_with(samples)
++        c.engine.decode_parts.assert_called_once()
++        self.assertIs(c.engine.decode_parts.call_args.args[0], samples)
+         c.post.assert_called_with("final", (3, ("本地", "本地")))
+
+     def test_polish_needs_a_specific_provider_and_credentials(self):
+diff --git a/tests/test_live.py b/tests/test_live.py
+--- a/tests/test_live.py
++++ b/tests/test_live.py
+@@ -13,6 +13,25 @@ from app.segments import LiveTranscript, READY, chunks
+
+
+ class TestLive(unittest.TestCase):
++    def test_busy_engine_skips_preview_then_resumes(self):
++        engine = AsrEngine({})
++        engine._ready = True
++        samples = np.ones(16000, dtype=np.float32)
++        with patch.object(engine, "_decode_once", return_value="新预览") as decode:
++            with engine._lock:
++                self.assertEqual(engine.decode_partial(samples), "")
++                decode.assert_not_called()
++            self.assertEqual(engine.decode_partial(samples), "新预览")
++            decode.assert_called_once_with(samples, partial=True)
++
++    def test_cancelled_retry_stops_after_current_segment(self):
++        engine = AsrEngine({})
++        with patch.object(engine, "decode_segment", return_value="已取消") as decode:
++            checks = iter((True, False))
++            result = engine.decode_parts(np.ones(READY * 3), current=lambda: next(checks))
++            self.assertEqual(result, ())
++            self.assertEqual(decode.call_count, 1)
++
+     def test_frame_edges(self):
+         for size in (0, 1, 512, READY-1, READY, 30*SAMPLE_RATE+1, 58*SAMPLE_RATE+511):
+             speech = np.arange(size, dtype=np.float32)
+diff --git a/tests/test_online_asr.py b/tests/test_online_asr.py
+--- a/tests/test_online_asr.py
++++ b/tests/test_online_asr.py
+@@ -88,10 +88,11 @@ class OnlineTests(unittest.TestCase):
+             send.assert_called_once_with(c.cfg["asr_profiles"][0], SAMPLES)
+             c.post.assert_called_with("final", (c.session, ("你好。", "你好。")))
+             send.side_effect = api.RecognitionError("服务失败")
+-            c.engine.decode.return_value = "完整原文"
++            c.engine.decode_parts.return_value = ("完整原文",)
+             with patch.object(api, "local_files", return_value=True):
+                 c._decode_worker(SAMPLES, LiveTranscript(None), c.session)
+-            c.engine.decode.assert_called_once_with(SAMPLES)
++            c.engine.decode_parts.assert_called_once()
++            self.assertIs(c.engine.decode_parts.call_args.args[0], SAMPLES)
+             c.post.assert_called_with("final", (c.session, ("完整原文", "完整原文")))
+
+     def test_polish_pipeline_returns_original_for_review(self):
+diff --git a/tests/test_settings_flow.py b/tests/test_settings_flow.py
+--- a/tests/test_settings_flow.py
++++ b/tests/test_settings_flow.py
+@@ -66,6 +66,21 @@ class SettingsFlow(unittest.TestCase):
+         self.assertEqual(self.c.engine.switch_backend.call_count, 3)
+         self.http.assert_not_called()
+
++    def test_online_changes_to_inactive_local_backend_keep_preview(self):
++        c = self.c
++        profile = dict(id="api", kind="qwen", name="在线", fallback=True)
++        c.cfg.update(asr_profiles=[profile], asr_active="api")
++        self.assertIn("无法回退", c.native_settings._status()["status"])
++        for name in ("model.int8.onnx", "tokens.txt"):
++            (self.folder / name).touch()
++        self.assertIn("快速模型", c.native_settings._status()["status"])
++        profile["fallback"] = False
++        self.assertIn("回退已关闭", c.native_settings._status()["status"])
++        c.apply_settings(dict(c.cfg, qwen_hotwords="鲸尾", final_backend="fast", qwen_final=False))
++        c.reload_model.assert_not_called()
++        c.engine.switch_backend.assert_not_called()
++        self.http.assert_not_called()
++
+     def test_add_reload_dictate_switch_and_delete(self):
+         c = self.c
+         values = c.native_settings._snapshot()

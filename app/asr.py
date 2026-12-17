@@ -74,13 +74,13 @@ class AsrEngine:
         return True
 
     def shutdown_gpu(self):
-        # A queued tray action must not restart CUDA during application exit.
+        # A queued tray action must not restart GPU during application exit.
         with self._lock:
             self._shutdown = True
             self.stop_gpu()
 
     def set_game_mode(self, enabled):
-        """Only suspend local CUDA. Keep CPU and preview models, and the saved choice."""
+        """Only suspend local GPU. Keep CPU and preview models, and the saved choice."""
         with self._lock:
             self.game_mode = enabled
             if enabled:
@@ -119,8 +119,8 @@ class AsrEngine:
         if gpu.ready:
             return "已就绪  " + BACKENDS[gpu.backend]
         if gpu.state == "loading":
-            return "CUDA 正在预热，暂用 " + cpu
-        return "CUDA 不可用，已回退到 " + cpu
+            return gpu.label + " 正在预热，暂用 " + cpu
+        return gpu.label + " 不可用，已回退到 " + cpu
 
     def load(self) -> None:
         import sherpa_onnx
@@ -219,7 +219,7 @@ class AsrEngine:
         return (stream.result.text or "").strip()
 
     def decode_segment(self, samples: np.ndarray) -> str:
-        """CUDA、CPU 千问、快速模型依次回退，每次都使用同一段原始音频。"""
+        """GPU、CPU 千问、快速模型依次回退，每次都使用同一段原始音频。"""
         if not samples.size or np.max(np.abs(samples)) < 1e-5:
             return ""
         if not self.loaded:

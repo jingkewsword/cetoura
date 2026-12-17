@@ -13,6 +13,14 @@ certifi charset-normalizer colorama filelock fsspec huggingface_hub idna Jinja2
 MarkupSafe mpmath networkx numpy packaging PyYAML qwen-asr regex requests
 safetensors setuptools sympy tokenizers torch tqdm transformers typing_extensions urllib3
 """.split()
+ROCM_TORCH = "2.15.0+rocm10.2.0"
+ROCM_PACKAGES = {
+    "rocm": "10.2.0", "rocm-bootstrap": "0.3.0",
+    "rocm-sdk-core": "10.2.0", "rocm-sdk-libraries": "10.2.0",
+    "rocm-sdk-device-gfx1201": "10.2.0",
+    "amd-torch-device-gfx1201": ROCM_TORCH,
+    "amd-torch-device-gfx12-0": ROCM_TORCH,
+}
 MODELS = {
     "qwen-fp16": {
         "model.safetensors": "79d6cbd4c98c7bbffe9db2edac07f56cd6637d0d5944b27f6c2b8353840323ea"
@@ -24,9 +32,34 @@ MODELS = {
 }
 
 
-def copy_packages(target):
+def model_files(name):
+    files = ["chat_template.json", "config.json", "generation_config.json", "merges.txt",
+             "preprocessor_config.json", "tokenizer_config.json", "vocab.json"]
+    if len(MODELS[name]) > 1:
+        files.append("model.safetensors.index.json")
+    return [*files, *MODELS[name]]
+
+
+def stage_file(source, dest, link_assets):
+    # Link only immutable binary payloads. Keep scripts and configuration independent.
+    if link_assets and source.suffix.lower() in {
+        ".safetensors", ".dll", ".pyd", ".exe", ".lib", ".co", ".hsaco", ".bc", ".kpack", ".zip"
+    } and source.stat().st_size >= 256 * 1024 and not source.is_symlink():
+        try:
+            dest.hardlink_to(source)
+            return
+        except FileExistsError:
+            raise
+        except OSError:
+            pass  # Cross-volume or unsupported filesystem.
+    with source.open("rb") as src, dest.open("xb") as dst:
+        shutil.copyfileobj(src, dst)
+
+
+def copy_packages(target, rocm=False, link_assets=False):
     site = Path(sys.prefix) / "Lib" / "site-packages"
-    for name in PACKAGES:
+    staged = set()
+    for name in PACKAGES + (list(ROCM_PACKAGES) if rocm else []):
         dist = metadata.distribution(name)
         if not dist.files:
             raise RuntimeError(f"Missing package file list for {name}")
@@ -34,21 +67,33 @@ def copy_packages(target):
             path = Path(entry)
             if path.is_absolute() or ".." in path.parts or "__pycache__" in path.parts:
                 continue
-            if path.name in {"direct_url.json", "RECORD"} or path.suffix in {
-                ".pyc", ".pdb", ".lib", ".h", ".hpp", ".cuh", ".pth", ".whl"
-            }:
+            if path.name in {"direct_url.json", "RECORD"} or path.suffix in {".pyc", ".pdb", ".whl"}:
                 continue
-            if path.parts[:2] in {("torch", "include"), ("torch", "bin"), ("torch", "share")}:
+            if name not in ROCM_PACKAGES and path.suffix in {".lib", ".h", ".hpp", ".cuh", ".pth"}:
+                continue
+            if not rocm and path.parts[:2] in {("torch", "include"), ("torch", "bin"), ("torch", "share")}:
+                continue
+            # ROCm library and device wheels can list the same installed file.
+            if path in staged:
                 continue
             dest = target / path
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(site / path, dest)
+            stage_file(site / path, dest, link_assets)
+            staged.add(path)
+    if rocm:
+        for file in ("torch/.kpack/torch_gfx1201.kpack",
+                     "torch/lib/aotriton.images/amd-gfx120x/flash/attn_fwd.zip"):
+            if not (target / file).is_file():
+                raise FileNotFoundError(file)
 
 
-def stage(target, models):
+def stage(target, models, rocm=False, link_assets=False):
     if sys.version_info[:2] != (3, 12) or sys.prefix == sys.base_prefix:
         raise RuntimeError("Run in the dedicated Python 3.12 GPU venv")
-    for name, version in {"torch": "2.8.0+cu128", "transformers": "4.57.6", "qwen-asr": "0.0.6"}.items():
+    versions = {"torch": "2.8.0+cu128", "transformers": "4.57.6", "qwen-asr": "0.0.6"}
+    if rocm:
+        versions.update(ROCM_PACKAGES, torch=ROCM_TORCH)
+    for name, version in versions.items():
         if metadata.version(name) != version:
             raise RuntimeError(f"Expected {name} {version}")
     if target.exists():
@@ -65,7 +110,7 @@ def stage(target, models):
         shutil.copytree(base / name, runtime / name, ignore=shutil.ignore_patterns(
             "__pycache__", "site-packages", "*.pyc", "*.pdb", "test", "tests", "ensurepip"
         ))
-    copy_packages(runtime / "Lib" / "site-packages")
+    copy_packages(runtime / "Lib" / "site-packages", rocm, link_assets)
     for name in ("native_asr.py", "cuda_worker.py"):
         shutil.copyfile(ROOT / "experiments" / name, temp / name)
     if models is None:
@@ -74,13 +119,9 @@ def stage(target, models):
     for name, shards in MODELS.items():
         directory = temp / name
         directory.mkdir()
-        files = ["chat_template.json", "config.json", "generation_config.json", "merges.txt",
-                 "preprocessor_config.json", "tokenizer_config.json", "vocab.json"]
-        if len(shards) > 1:
-            files.append("model.safetensors.index.json")
-        for file in [*files, *shards]:
+        for file in model_files(name):
             dest = directory / file
-            shutil.copyfile(models / name / file, dest)
+            stage_file(models / name / file, dest, link_assets)
             if file in shards:
                 with dest.open("rb") as src:
                     if hashlib.file_digest(src, "sha256").hexdigest() != shards[file]:
@@ -93,6 +134,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", type=Path)
     parser.add_argument("--models", type=Path, default=ROOT / "models")
-    parser.add_argument("--no-models", action="store_true", help="Stage the runtime without ASR weights")
+    parser.add_argument("--rocm", action="store_true")
+    parser.add_argument("--link-assets", action="store_true")
+    parser.add_argument("--no-models", action="store_true", help="Stage runtime without weights")
     args = parser.parse_args()
-    stage(args.target.resolve(), None if args.no_models else args.models.resolve())
+    stage(args.target.resolve(), None if args.no_models else args.models.resolve(),
+          args.rocm, args.link_assets)

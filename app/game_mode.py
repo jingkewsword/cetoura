@@ -1,4 +1,4 @@
-"""Manual, session-only CUDA suspension. No GPU polling or config writes."""
+"""Manual, session-only GPU suspension. No GPU polling or config writes."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ class GameMode:
 
     @property
     def available(self):
-        # Online profiles already disable local CUDA in online_asr.local_config.
+        # Online profiles already disable local GPU in online_asr.local_config.
         return not self._switching and (
             self.enabled or selection(self.controller.engine.cfg) in FOLDERS
         )
@@ -63,7 +63,7 @@ class GameMode:
             return
         c.post("game_changed", (stopped, worker))
         if worker is not None:
-            # Do not hold the engine lock while CUDA warms up. The user can
+            # Do not hold the engine lock while GPU warms up. The user can
             # suspend it again, change profiles or quit during this wait.
             worker.started.wait()
             c.post("game_ready", worker)
@@ -75,9 +75,9 @@ class GameMode:
         if not stopped:
             self._notify("未能确认模型切换完成，请检查识别状态。")
         elif self.enabled:
-            self._notify("游戏模式已开启，已暂停 CUDA 定稿。")
+            self._notify("游戏模式已开启，已暂停 GPU 定稿。")
         elif worker is not None and worker is self.controller.engine.gpu:
-            self._notify("游戏模式已关闭，CUDA 预热期间可用 CPU 听写。")
+            self._notify("游戏模式已关闭，GPU 预热期间可用 CPU 听写。")
         else:
             self._notify("游戏模式已关闭，沿用当前听写方案。")
 
@@ -85,6 +85,6 @@ class GameMode:
         if self.enabled or worker is not self.controller.engine.gpu:
             return
         if worker.ready:
-            self._notify("已恢复 CUDA 定稿。")
+            self._notify("已恢复 GPU 定稿。")
         else:
-            self._notify("CUDA 预热失败，继续使用 CPU。可从托盘重新加载模型。")
+            self._notify("GPU 预热失败，继续使用 CPU。可从托盘重新加载模型。")

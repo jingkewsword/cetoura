@@ -17,11 +17,11 @@
 
 ## 独立环境
 
-以下 PowerShell 命令在仓库根目录使用单独的 Python 3.12 虚拟环境。默认 CPU 版不需要这些依赖。Windows CUDA 轮包较大，安装前应留出足够空间。
+先用 `uv cache dir` 核实共享缓存。多个工作树可以共用同一版本的模型和推理环境，分别传入模型目录与 Python 路径。CPU、CUDA、ROCm 的环境分开维护。切换版本时另建环境，避免原地升级影响并行工作。
+
+下面的 PowerShell 命令仅用于首次准备 CUDA 环境。已有匹配环境时，直接把 `$py` 指向它。默认 CPU 版不需要这些依赖。
 
 ```powershell
-# 将缓存设在与实验虚拟环境相同的磁盘，也可以使用该盘已有的共享缓存。
-$env:UV_CACHE_DIR = Join-Path $PWD ".uv-cache"
 uv cache dir
 uv venv --python 3.12 .tmp-run/torch-env
 $py = ".tmp-run/torch-env/Scripts/python.exe"
