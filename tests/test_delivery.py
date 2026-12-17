@@ -51,7 +51,7 @@ class DeliveryTests(unittest.TestCase):
     @patch("app.main.tray_mod.set_state")
     def test_unsent_results_are_not_copies(self, _):
         for issue in (winutil.InputIssue.UNCERTAIN, winutil.InputIssue.PASTE_TIMEOUT,
-                      winutil.InputIssue.CANCELLED, winutil.InputIssue.CLIPBOARD_BUSY):
+                      winutil.InputIssue.CLIPBOARD_BUSY):
             with self.subTest(issue=issue):
                 c = controller()
                 c._stats = stats = Mock()
@@ -60,9 +60,8 @@ class DeliveryTests(unittest.TestCase):
                 c.deliver("定稿")
                 c.confirm_action()
                 c.paste.assert_called_once()
-                cancelled = issue == winutil.InputIssue.CANCELLED
-                stats.finish.assert_called_once_with("cancelled" if cancelled else "failed", 0)
-                sample.finish.assert_called_once_with("cancelled" if cancelled else "write_error")
+                stats.finish.assert_called_once_with("failed", 0)
+                sample.finish.assert_called_once_with("write_error")
 
     def test_press_keeps_original_target(self):
         c = controller()
@@ -470,13 +469,25 @@ class NativeEditTests(unittest.TestCase):
         self.copy.assert_not_called()
         install.assert_not_called()
 
+    @patch("app.pasteboard.TemporaryText.install")
+    @patch("app.hotkeys.user32.SendInput", return_value=4)
+    def test_chromium_shortcut_but_no_console_paste(self, send, install):
+        for name in ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "Chrome_RenderWidgetHostHWND"):
+            self.user.GetClassNameW.side_effect = lambda hwnd, buf, size: setattr(buf, "value", name) or len(name)
+            result = self.c.paste("鲸" * 80, TARGET)
+            if name.startswith("Chrome"):
+                self.assertIsNone(result)
+                send.assert_called_once()
+            else:
+                self.assertEqual(result, winutil.InputIssue.BLOCKED)
+                install.assert_not_called()
+                send.assert_not_called()
+
     def test_controls_never_reach_replacement(self):
         self.assertEqual(self.c.paste("有\x00截断", TARGET), winutil.InputIssue.INVALID)
         self.copy.assert_not_called()
         self.assertIn("特殊字符", self.c.paste("表\t格", TARGET))
-        with patch("app.winutil.choose_long_input", return_value=False) as consent:
-            self.assertEqual(self.c.paste("换\n行", TARGET), winutil.InputIssue.CANCELLED)
-            consent.assert_called_once()
+        self.assertEqual(self.c.paste("换\n行", TARGET), winutil.InputIssue.SPECIAL)
         self.assertNotIn(winutil.EM_REPLACESEL, self.messages)
 
 
@@ -492,31 +503,73 @@ class ModeTests(unittest.TestCase):
         self.copy = self.enterContext(patch("pyperclip.copy"))
         self.install = self.enterContext(patch("app.pasteboard.TemporaryText.install"))
         self.install.return_value.wait_for = None
-        self.choose = self.enterContext(patch("app.winutil.choose_long_input", return_value=False))
+        self.keys = self.enterContext(patch("app.hotkeys.user32.SendInput", return_value=4))
 
-    def test_smart_long_is_opt_in_and_rechecks_focus(self):
+    def test_auto_paste_threshold_and_delayed_restore(self):
+        self.c.paste("鲸" * 79, TARGET)
+        self.send.assert_called_once_with("鲸" * 79)
+        self.install.assert_not_called()
+        self.keys.assert_not_called()
+        for mode, text in (("smart", "鲸" * 80), ("smart", "换\n行"), ("paste", "短")):
+            c = controller()
+            c.cfg["delivery_mode"] = mode
+            self.keys.reset_mock()
+            token = self.install.return_value
+            token.reset_mock()
+            with patch("app.main.time.monotonic", return_value=1) as clock:
+                c.deliver(text)
+                self.install.assert_called_with(text)
+                self.keys.assert_called_once()
+                count, events, _ = self.keys.call_args.args
+                self.assertEqual(count, 4)
+                self.assertEqual([(e.u.ki.wVk, e.u.ki.dwFlags) for e in events],
+                                 [(17, 0), (86, 0), (86, 2), (17, 2)])
+                c.after.assert_called_once_with(300, c._expire_clipboard, token)
+                self.assertFalse(c._restore_clipboard())
+                clock.return_value = 2
+                c._expire_clipboard(Mock())
+                token.restore.assert_not_called()
+                c._expire_clipboard(token)
+                token.restore.assert_called_once()
+        self.send.assert_called_once()
+        self.copy.assert_not_called()
+
+    def test_recheck_before_shortcut(self):
         text = "鲸" * 80
-        self.c.paste(text, TARGET)
-        self.choose.assert_called_once()
-        self.choose.return_value = True
-        self.focus.side_effect = [TARGET, TARGET, None]
-        self.c.paste(text, TARGET)
         self.c.paste(text, None)
         self.install.assert_not_called()
-        self.send.assert_not_called()
+        self.focus.side_effect = [TARGET, TARGET, None]
+        self.c.paste(text, TARGET)
+        self.focus.side_effect = None
+        self.prepare.side_effect = [None, winutil.InputIssue.PASSWORD]
+        self.c.paste(text, TARGET)
+        self.prepare.side_effect = None
+        self.install.return_value.current.return_value = False
+        self.c.paste(text, TARGET)
+        self.install.return_value.current.return_value = True
+        with patch("app.hotkeys.user32.GetAsyncKeyState", side_effect=lambda vk: 0x8000 if vk == 86 else 0):
+            self.c.paste(text, TARGET)
+        self.assertEqual(self.install.return_value.restore.call_count, 4)
+        self.keys.assert_not_called()
         self.copy.assert_not_called()
+        self.send.assert_not_called()
 
-    def test_smart_manual_paste_expires_without_global_keys(self):
-        self.choose.return_value = True
-        self.c.deliver("长" * 80)
+    def test_partial_shortcut_releases_only_and_preserves_output(self):
+        for sent, releases in ((0, []), (1, [17]), (2, [86, 17]), (3, [17])):
+            c = controller()
+            self.keys.reset_mock()
+            self.keys.side_effect = [sent] + [1] * len(releases)
+            c.deliver("鲸" * 80)
+            c.confirm_action()
+            self.assertEqual(c.last_output, "鲸" * 80)
+            c.overlay.flash.assert_called_once()
+            self.assertEqual(self.keys.call_count, 1 + len(releases))
+            for call, vk in zip(self.keys.call_args_list[1:], releases):
+                self.assertEqual(call.args[0], 1)
+                key = ctypes.cast(call.args[1], ctypes.POINTER(hotkeys.INPUT)).contents.u.ki
+                self.assertEqual((key.wVk, key.dwFlags), (vk, 2))
         self.send.assert_not_called()
         self.copy.assert_not_called()
-        token = self.install.return_value
-        self.c.after.assert_called_once_with(30000, self.c._expire_clipboard, token)
-        self.c._expire_clipboard(Mock())
-        token.restore.assert_not_called()
-        self.c._expire_clipboard(token)
-        token.restore.assert_called_once()
 
     def test_keyboard_never_uses_clipboard_even_on_failure_or_copy_command(self):
         self.c.cfg["delivery_mode"] = "keyboard"
@@ -526,7 +579,7 @@ class ModeTests(unittest.TestCase):
         self.c.handle("copy_last", None)
         self.c.paste("例子", None)
         self.assertEqual(self.c.state, "idle")
-        self.choose.assert_not_called()
+        self.keys.assert_not_called()
         self.copy.assert_not_called()
         self.install.assert_not_called()
 
@@ -535,7 +588,7 @@ class ModeTests(unittest.TestCase):
         edit.replace.return_value = None
         self.c.deliver("鲸" * 100)
         edit.replace.assert_called_once_with()
-        self.choose.assert_not_called()
+        self.keys.assert_not_called()
         self.send.assert_not_called()
         self.copy.assert_not_called()
         self.install.assert_not_called()
