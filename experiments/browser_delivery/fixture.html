@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+<title>Local delivery probe</title>
+<input id="normal">
+<textarea id="long"></textarea>
+<input id="short" maxlength="5">
+<div id="rich" contenteditable></div>
+<input id="password" type="password">
+<input id="other">
+<script>
+const field = id => document.getElementById(id);
+const events = [];
+for (const name of ['beforeinput', 'input', 'paste', 'keydown', 'keyup']) {
+  document.addEventListener(name, e => events.push([e.type, e.target.id, e.inputType, e.isTrusted]));
+}
+
+let target;
+function setup(id, action) {
+  target = field(id);
+  target.focus();
+  if (action === 'select' || action === 'moveCaret') {
+    target.value = '首old尾';
+    target.setSelectionRange(1, 4);
+  }
+  if (action === 'moveBefore') field('other').focus();
+  if (action === 'moveCaret') target.setSelectionRange(0, 0);
+  if (action === 'cancel') target.addEventListener('beforeinput', e => e.preventDefault(), {once: true});
+  if (action === 'moveAfter') target.addEventListener('input', () => field('other').focus(), {once: true});
+  if (action === 'replace') target.addEventListener('input', () => {
+    const next = target.cloneNode();
+    next.value = target.value;
+    target.replaceWith(next);
+  }, {once: true});
+  if (action === 'clear') target.addEventListener('input', () => { target.value = ''; }, {once: true});
+  events.length = 0;
+  // Deliberately narrow guard for these fixtures. No attempt to infer custom secrets.
+  return target === document.activeElement && target.type !== 'password'
+    && (action !== 'moveCaret' || (target.selectionStart === 1 && target.selectionEnd === 4));
+}
+
+function read(id) {
+  const node = field(id);
+  return {
+    value: node.value ?? node.innerText,
+    other: field('other').value,
+    focus: document.activeElement.id,
+    replaced: target !== node,
+    events,
+  };
+}
+</script>
