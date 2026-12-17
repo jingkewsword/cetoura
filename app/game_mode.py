@@ -6,6 +6,7 @@ import logging
 import threading
 
 from .gpu import FOLDERS, selection
+from .vram import VramWatch
 
 log = logging.getLogger("cetoura")
 
@@ -13,6 +14,7 @@ log = logging.getLogger("cetoura")
 class GameMode:
     def __init__(self, controller):
         self.controller = controller
+        self.watch = VramWatch(controller)
         self.enabled = False
         self.pending = False
         self._switching = False
@@ -46,6 +48,7 @@ class GameMode:
             return
         self.enabled = not self.enabled
         self.pending = self.enabled != self.controller.engine.game_mode
+        self.watch.refresh()
         if not self.pending or self.controller.state != "idle":
             self.controller.tray.update_menu()
         if not self.pending:
@@ -81,6 +84,7 @@ class GameMode:
     def changed(self, stopped, worker):
         self._switching = False
         self.enabled = self.controller.engine.game_mode
+        self.watch.refresh()
         self.controller.tray.update_menu()
         if not stopped:
             self._notify("未能确认模型切换完成，请检查识别状态。")
@@ -94,6 +98,7 @@ class GameMode:
     def ready(self, worker):
         if self.enabled or worker is not self.controller.engine.gpu:
             return
+        self.watch.refresh()
         if worker.ready:
             self._notify("已恢复 CUDA 定稿。")
         else:

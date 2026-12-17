@@ -30,7 +30,15 @@ def run():
     model.decode(np.zeros(16000, dtype=np.float32))
     if model.last_mode != "graph":
         raise RuntimeError("Graph warmup failed")
-    send(ready=sys.argv[1], protocol=1)
+    details = {}
+    if os.environ.get("CETOURA_REPORT_DEVICE") == "1":
+        # Capture the actual CUDA tensor's device, including visibility remapping.
+        # Older torch builds can still transcribe without device identification.
+        try:
+            details["device"] = str(torch.cuda.get_device_properties(model.pos.device).uuid)
+        except Exception:
+            pass
+    send(ready=sys.argv[1], protocol=1, **details)
     pipe = sys.stdin.buffer
     while header := pipe.read(8):
         seq, count = struct.unpack("<II", header)
