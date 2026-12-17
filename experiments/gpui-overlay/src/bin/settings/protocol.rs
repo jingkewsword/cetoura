@@ -185,6 +185,8 @@ pub struct Settings {
     pub save_transcript: bool,
     #[serde(default)]
     pub log_timing: bool,
+    #[serde(default)]
+    pub dictation_stats: bool,
     #[serde(default, skip_serializing)]
     pub timing_path: String,
     #[serde(default, skip_serializing)]
@@ -390,6 +392,8 @@ pub struct Patch {
     pub review_result: Option<String>,
     pub document: Option<String>,
     pub hotkey: Option<String>,
+    pub stats_summary: Option<Vec<String>>,
+    pub stats_calls: Option<Vec<String>>,
     pub trial_status: Option<String>,
     pub trial_text: Option<String>,
     pub model_dir: Option<String>,

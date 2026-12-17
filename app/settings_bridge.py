@@ -14,14 +14,14 @@ import time
 
 from . import __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .dict_merge import DictionaryMerge
-from . import config, download, dsh, envfile, privacy, timing, try_voice
+from . import config, dictation_stats, download, dsh, envfile, privacy, timing, try_voice
 from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
 log = logging.getLogger("cetoura")
 FLAGS = ("paste", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
          "overlay_enabled", "partial_enabled", "stream_preview", "homophones",
-         "save_audio", "save_transcript", "log_timing")
+         "save_audio", "save_transcript", "log_timing", "dictation_stats")
 LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
 PROBE_TIMEOUT = 10
 
@@ -307,6 +307,14 @@ class NativeSettings:
 
     def _tool(self, action, values, background, progress, answer):
         c = self.controller
+        if action == "stats_report":
+            summary, calls = dictation_stats.report(values)
+            return "", {"stats_summary": summary, "stats_calls": calls}
+        if action == "stats_clear":
+            if c.state != "idle":
+                raise ValueError("请先结束当前听写。")
+            dictation_stats.clear(answer)
+            return "已清空听写统计。", {"stats_summary": [], "stats_calls": []}
         if action == "quick_check":
             def check():
                 *_, status = try_voice.plan(c.cfg, values)

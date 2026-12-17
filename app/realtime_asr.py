@@ -51,7 +51,8 @@ def _command(action, task_id, p):
 class RealtimeSession:
     """录音线程只入队。网络线程收发消息，finish 在解码线程等待服务端定稿。"""
 
-    def __init__(self, p, key, on_preview=None, *, probe=False, cancel_event=None, timing=None):
+    def __init__(self, p, key, on_preview=None, *, probe=False, cancel_event=None, timing=None, stats=None):
+        self._stats = None if probe else stats
         self._probe = probe
         self._timing = timing
         self._on_preview = None if probe else on_preview
@@ -200,12 +201,16 @@ class RealtimeSession:
             pending.extend((np.clip(frame, -1, 1) * 32767).astype("<i2").tobytes())
         if pending and not self._stopped():
             ws.send(bytes(pending[:PACKET_BYTES]))
+            if self._stats:
+                self._stats.sent += min(len(pending), PACKET_BYTES) // 2
             del pending[:PACKET_BYTES]
         return eof
 
     def _stream(self, ws, p):
         task_id = str(uuid.uuid4())
         ws.send(_command("run-task", task_id, p))
+        if self._stats:
+            self._stats.begin_call(MODELS[p["kind"]], p.get("region"))
         start_deadline = time.monotonic() + 5
         started = finishing = False
         pending = bytearray()
@@ -230,6 +235,10 @@ class RealtimeSession:
                 return
             header = message["header"]
             event = header["event"]
+            if self._stats and header.get("task_id") == task_id:
+                payload = message.get("payload")
+                if isinstance(payload, dict):
+                    self._stats.observe(payload.get("usage"))
             if event == "task-failed":
                 raise RecognitionError("百炼实时转写失败，请检查密钥、业务空间、地域和额度")
             if header["task_id"] != task_id:
@@ -267,6 +276,8 @@ class RealtimeSession:
                 text = "".join(final[i] for i in sorted(final)).strip()
                 if not self._probe and not has_content(text):
                     raise RecognitionError("服务未识别出文字")
+                if self._stats:
+                    self._stats.call_success = True
                 return text
             else:
                 raise ValueError
