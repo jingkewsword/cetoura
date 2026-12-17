@@ -909,11 +909,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wav", type=Path, help="离线识别一个 16k 单声道 wav")
     parser.add_argument("--list-devices", action="store_true", help="列出麦克风")
     parser.add_argument("--check", action="store_true", help="打印路径与配置检查")
+    parser.add_argument("--rocm-check", action="store_true", help="使用随包合成音频验证 9070 XT")
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
 
     setup_logging()
     logging.getLogger().setLevel(args.log_level)
+
+    if args.rocm_check:
+        from .rocm_check import run
+        return run(read_wav)
 
     if args.list_devices:
         import sounddevice as sd
@@ -939,7 +944,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.wav:
         cfg = cfg_mod.load()
-        engine = AsrEngine(cfg)
+        engine = AsrEngine(online_asr.local_config(cfg))
         engine.load()
         try:
             if engine.gpu:

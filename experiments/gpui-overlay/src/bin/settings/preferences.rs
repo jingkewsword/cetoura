@@ -141,6 +141,9 @@ impl Editor {
         let details = match self.draft.backend.as_str() {
             "cuda06" => "千问 0.6B 约需 2 GiB 显存。CUDA 不可用时改用 CPU。",
             "cuda17" => "千问 1.7B 约需 4.3 GiB 显存。CUDA 不可用时改用 CPU。",
+            "rocm06" | "rocm17" => {
+                "仅适用于 RX 9070 XT。需另装 ROCm 运行库和对应权重。使用 FP16，预热或失败时用 CPU。"
+            }
             "cpu" => "使用千问 0.6B INT8。缺少千问模型时改用快速模型。",
             _ => "使用 SenseVoice 快速定稿，不使用千问热词。",
         };
@@ -153,6 +156,8 @@ impl Editor {
                     ("cpu", "0.6B CPU"),
                     ("cuda06", "0.6B CUDA"),
                     ("cuda17", "1.7B CUDA"),
+                    ("rocm06", "0.6B 9070 XT"),
+                    ("rocm17", "1.7B 9070 XT"),
                 ],
                 cx,
             ))
@@ -162,7 +167,7 @@ impl Editor {
                     .child("千问热词")
                     .child(self.field("qwen_hotwords", "Rust, GitHub", false, window, cx))
                     .child(hint(
-                        "仅千问 CPU 模型使用，包括从 CUDA 回退时。用逗号分隔，最多 256 字节。",
+                        "仅千问 CPU 模型使用，包括从显卡回退时。用逗号分隔，最多 256 字节。",
                     ))
             });
         let model = panel()
@@ -212,7 +217,8 @@ impl Editor {
                 cx,
             )
         } else {
-            hint("当前目录的 x-asr 文件不全，将使用 SenseVoice 预览。更换目录后请先应用。").py(px(14.))
+            hint("当前目录的 x-asr 文件不全，将使用 SenseVoice 预览。更换目录后请先应用。")
+                .py(px(14.))
         };
         div()
             .child(

@@ -11,9 +11,67 @@ import numpy as np
 
 from app import gpu
 from app.asr import AsrEngine
+from experiments.cuda_worker import No9070XT, select_amd
 
 
 class CudaTests(unittest.TestCase):
+    def test_rocm_prefers_selected_weights_and_supports_previous_bundle(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "program" / "rocm"
+            models = Path(temp) / "旧版" / "models"
+            models.mkdir(parents=True)
+            (models.parent / "9070XT-自检.cmd").touch()
+            with patch.object(gpu, "component", return_value=root):
+                for backend, name in gpu.ROCM.items():
+                    self.assertEqual(gpu.weights(backend, models), root / name)
+                    legacy = models.parent / "rocm" / name
+                    legacy.mkdir(parents=True)
+                    (legacy / "config.json").touch()
+                    self.assertEqual(gpu.weights(backend, models), legacy)
+                    (models / name).mkdir(parents=True)
+                    self.assertEqual(gpu.weights(backend, models), models / name)
+                    self.assertFalse(gpu.installed(backend, models))
+
+    def test_only_target_amd_device_is_selected(self):
+        torch = Mock()
+        torch.cuda.device_count.return_value = 3
+        devices = [Mock(gcnArchName="gfx1151"), Mock(gcnArchName="gfx1201"),
+                   Mock(gcnArchName="gfx1201:sramecc-:xnack-")]
+        devices[0].name = "AMD Radeon Graphics"
+        devices[1].name = "AMD Radeon RX 9070"
+        devices[2].name = "AMD Radeon RX 9070 XT"
+        torch.cuda.get_device_properties.side_effect = devices.__getitem__
+        self.assertEqual(select_amd(torch), 2)
+        torch.cuda.set_device.assert_called_once_with(2)
+        devices[2].gcnArchName = "gfx1200"
+        with self.assertRaises(No9070XT):
+            select_amd(torch)
+        torch.version.hip = None
+        with self.assertRaises(No9070XT):
+            select_amd(torch)
+
+    def test_rocm_handshake_and_worker_failures(self):
+        for message, expected in (
+            (b'{"ready":"rocm06","protocol":1,"device":"RX 9070 XT / gfx1201 / 1","mode":"original-math"}', True),
+            (b'{"ready":"rocm06","protocol":1}', False),
+            (b'{"ready":"cuda06","protocol":1}', False),
+            (b'{"error":"device:No9070XT"}', False),
+        ):
+            with self.subTest(message=message):
+                worker = gpu.CudaWorker("rocm06")
+                proc = Mock(stdin=BytesIO(), stdout=BytesIO(message + b'\n{"error":"decode:RuntimeError"}\n'))
+                proc.poll.return_value = None
+                with patch.object(gpu, "installed", return_value=True), patch("subprocess.Popen", return_value=proc) as launch:
+                    worker._load()
+                self.assertEqual(launch.call_args.kwargs["cwd"].name, "rocm")
+                self.assertEqual(worker.ready, expected)
+                if expected:
+                    self.assertIsNone(worker.decode(np.ones(16000)))
+                    self.assertEqual(worker.failure, "decode:RuntimeError")
+                if b"No9070XT" in message:
+                    self.assertEqual(worker.failure, "device:No9070XT")
+                worker.close()
+
     def test_runtime_and_scripts_stay_with_program_when_weights_are_elsewhere(self):
         with TemporaryDirectory() as temp:
             root = Path(temp) / "program" / "cuda"

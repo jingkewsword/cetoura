@@ -13,6 +13,9 @@ __pycache__/
 .uv-cache/
 /cuda/
 /cuda.partial/
+/rocm/
+/rocm.partial/
+/9070XT-result.txt
 
 # ---- 本机数据（便携程序的运行时数据，不进仓库）----
 config.json

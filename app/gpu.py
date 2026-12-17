@@ -1,10 +1,11 @@
-"""A single offline CUDA worker. No torch import in the tray process."""
+"""A single offline GPU worker. No torch import in the tray process."""
 
 from __future__ import annotations
 
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -19,8 +20,11 @@ BACKENDS = {
     "cpu": "千问 0.6B · CPU INT8",
     "cuda06": "千问 0.6B · CUDA FP16（约 2 GiB 显存）",
     "cuda17": "千问 1.7B · CUDA FP16（约 4.3 GiB 显存）",
+    "rocm06": "千问 0.6B · RX 9070 XT · ROCm FP16",
+    "rocm17": "千问 1.7B · RX 9070 XT · ROCm FP16",
 }
-FOLDERS = {"cuda06": "qwen-fp16", "cuda17": "qwen-17-fp16"}
+ROCM = {"rocm06": "qwen-fp16", "rocm17": "qwen-17-fp16"}
+FOLDERS = {"cuda06": "qwen-fp16", "cuda17": "qwen-17-fp16", **ROCM}
 
 
 def selection(cfg):
@@ -30,23 +34,28 @@ def selection(cfg):
     return name if isinstance(name, str) and name in FOLDERS else "cpu"
 
 
-def component():
+def component(backend=None):
     # Only run the bundled component, never an executable from user settings.
     root = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
-    return root / "cuda"
+    return root / ("rocm" if backend in ROCM else "cuda")
 
 
 def weights(backend, model_dir=None):
-    # 旧的自带权重试用包把权重放在 CUDA 组件旁。
+    # 旧版自带权重的试用包把权重放在对应运行库旁。
     if model_dir:
         folder = Path(model_dir) / FOLDERS[backend]
         if folder.is_dir():
             return folder
-    return component() / FOLDERS[backend]
+        # 0.0.2 的 models 与 rocm 相邻。只读取旧包权重，不接受旧包的脚本或解释器。
+        if backend in ROCM and folder.parent.name.lower() == "models":
+            legacy = folder.parent.parent / "rocm" / FOLDERS[backend]
+            if (legacy.parent.parent / "9070XT-自检.cmd").is_file() and (legacy / "config.json").is_file():
+                return legacy
+    return component(backend) / FOLDERS[backend]
 
 
 def installed(backend, model_dir=None):
-    root = component()
+    root = component(backend)
     return ((root / "runtime/python.exe").is_file()
             and (root / "cuda_worker.py").is_file()
             and (root / "native_asr.py").is_file()
@@ -56,11 +65,20 @@ def installed(backend, model_dir=None):
 def _response(pipe):
     line = pipe.readline(65537)
     if len(line) > 65536 or not line.endswith(b"\n"):
-        raise ValueError("Invalid CUDA response")
+        raise ValueError("Invalid GPU response")
     response = json.loads(line)
     if not isinstance(response, dict):
-        raise ValueError("Invalid CUDA reply")
+        raise ValueError("Invalid GPU reply")
+    if "error" in response:
+        code = response["error"]
+        if isinstance(code, str) and re.fullmatch(r"[a-z_]+:[A-Za-z0-9_]{1,48}", code):
+            raise WorkerError(code)
+        raise ValueError("Invalid GPU error")
     return response
+
+
+class WorkerError(RuntimeError):
+    """Only a stage and exception class cross the diagnostic boundary."""
 
 
 class CudaWorker:
@@ -68,8 +86,12 @@ class CudaWorker:
 
     def __init__(self, backend):
         if backend not in FOLDERS:
-            raise ValueError("Unknown CUDA model")
+            raise ValueError("Unknown GPU model")
         self.backend = backend
+        self.amd = backend in ROCM
+        self.label = "ROCm" if self.amd else "CUDA"
+        self.failure = None
+        self.device = ""
         self.model_dir = None
         self.state = "loading"
         self._process = None
@@ -85,13 +107,13 @@ class CudaWorker:
         return self.state == "ready"
 
     def start(self):
-        threading.Thread(target=self._load, name="cuda-warmup", daemon=True).start()
+        threading.Thread(target=self._load, name="gpu-warmup", daemon=True).start()
 
     def _load(self):
         try:
             if not installed(self.backend, self.model_dir):
-                raise FileNotFoundError("CUDA component missing")
-            root = component()
+                raise FileNotFoundError("GPU component missing")
+            root = component(self.backend)
             with self._guard:
                 if self.state != "loading":
                     return
@@ -104,14 +126,24 @@ class CudaWorker:
                 )
             timer = self._deadline(90)
             try:
-                if _response(proc.stdout) != {"ready": self.backend, "protocol": 1}:
-                    raise ValueError("CUDA handshake failed")
+                hello = _response(proc.stdout)
+                if self.amd:
+                    if hello.pop("mode", None) != "original-math":
+                        raise ValueError("Unexpected ROCm mode")
+                    device = hello.pop("device", None)
+                    if not isinstance(device, str) or not re.fullmatch(r"RX 9070 XT / gfx1201 / [0-9]{1,3}", device):
+                        raise ValueError("Wrong ROCm device")
+                    self.device = device
+                if hello != {"ready": self.backend, "protocol": 1}:
+                    raise ValueError("GPU handshake failed")
             finally:
                 timer.cancel()
             with self._guard:
                 if self.state == "loading":
                     self.state = "ready"
-                    log.info("CUDA Graph 已就绪，定稿 %s", self.backend)
+                    log.info("定稿已就绪 %s %s", self.backend, self.device or "CUDA Graph")
+        except WorkerError as exc:
+            self._fail(str(exc))
         except Exception as exc:
             self._fail(type(exc).__name__)
         finally:
@@ -131,9 +163,11 @@ class CudaWorker:
             if self.state == "closed" or (reason and self.state == "failed"):
                 return self._process is None
             self.state = "failed" if reason else "closed"
+            if reason:
+                self.failure = reason
             proc, self._process = self._process, None
         if reason:
-            log.warning("CUDA 定稿不可用（%s），回退 CPU", reason)
+            log.warning("%s 定稿不可用（%s），回退 CPU", self.label, reason)
         exited = True
         if proc:
             try:
@@ -142,7 +176,7 @@ class CudaWorker:
                 proc.wait(timeout=2)
             except (OSError, subprocess.TimeoutExpired):
                 exited = False
-                log.warning("CUDA 进程退出延迟")
+                log.warning("GPU 进程退出延迟")
             finally:
                 for pipe in (proc.stdin, proc.stdout):
                     try:
@@ -168,8 +202,11 @@ class CudaWorker:
             proc.stdin.flush()
             reply = _response(proc.stdout)
             if reply.get("seq") != seq or not isinstance(reply.get("text"), str):
-                raise ValueError("Stale CUDA result")
+                raise ValueError("Stale GPU result")
             return reply["text"] if self.ready else None
+        except WorkerError as exc:
+            self._fail(str(exc))
+            return None
         except Exception as exc:
             self._fail(type(exc).__name__)
             return None

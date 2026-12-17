@@ -54,6 +54,18 @@ class SettingsFlow(unittest.TestCase):
         self.assertFalse(reply["ok"])
         self.assertIn(__version__, reply["message"])
 
+    def test_rocm_and_cpu_choices_keep_loaded_cpu_and_preview(self):
+        for name in ("model.int8.onnx", "tokens.txt"):
+            (self.folder / name).touch()
+        for backend in ("rocm06", "rocm17", "cpu"):
+            reply = self.apply(dict(self.c.native_settings._snapshot(), backend=backend))
+            self.assertEqual(reply["backend"], backend)
+            self.assertEqual(config.load()["final_backend"], backend)
+            self.assertTrue(self.c.engine.cfg["qwen_final"])
+        self.c.reload_model.assert_not_called()
+        self.assertEqual(self.c.engine.switch_backend.call_count, 3)
+        self.http.assert_not_called()
+
     def test_add_reload_dictate_switch_and_delete(self):
         c = self.c
         values = c.native_settings._snapshot()

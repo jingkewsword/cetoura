@@ -7,11 +7,13 @@
 
 总是新建输出目录，避免清除上次便携包里的个人数据。
 默认不带模型。-NoModels 显式排除权重，-ModelRoot 仅用于完整离线测试。
+-Trial -RocmTrial 只生成含 AMD 工作脚本和自检的本体。模型、ROCm 运行库单独准备。
+-LinkAssets 仅供本机复用同盘只读模型及运行库，禁止原地改写链接文件。
 -LocalCudaRuntime 只供本机试用复用已有运行环境，生成的目录不可直接分发。
 #>
 
 param([string]$ModelRoot, [string]$Name = "cetoura", [switch]$Trial,
-      [switch]$NoModels, [string]$LocalCudaRuntime,
+      [switch]$NoModels, [switch]$RocmTrial, [switch]$LinkAssets, [string]$LocalCudaRuntime,
       [string]$BuildPython, [string]$CudaPython, [string]$SettingsExe, [string]$OverlayExe,
       [string]$CudaModelRoot = (Join-Path $PSScriptRoot "models"))
 if ($Name -notmatch '^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$') { throw "Invalid name" }
@@ -31,6 +33,9 @@ if ($LocalCudaRuntime) {
     }
 }
 $includeModels = $ModelRoot -and -not $NoModels
+if ($RocmTrial -and (-not $Trial -or $CudaPython -or $LocalCudaRuntime -or $includeModels)) {
+    throw "Use -Trial -RocmTrial for the core only. Supply models and runtime separately."
+}
 if (-not (Test-Path $python)) {
     Write-Host "[!] 找不到 .venv，先执行：" -ForegroundColor Red
     Write-Host "    uv venv .venv --python 3.13"
@@ -46,10 +51,15 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot "dist\$appName")) {
 
 # 每个包都要有 GPUI 界面。默认从当前源码构建，仍支持显式指定同版组件。
 if (-not $SettingsExe) {
-    $manifest = Join-Path $PSScriptRoot "experiments/gpui-overlay/Cargo.toml"
-    cargo build --locked --bins --manifest-path $manifest
-    if ($LASTEXITCODE) { throw "GPUI build failed" }
-    $target = (cargo metadata --locked --no-deps --format-version 1 --manifest-path $manifest | ConvertFrom-Json).target_directory
+    Push-Location -LiteralPath (Join-Path $PSScriptRoot "experiments/gpui-overlay")
+    try {
+        cargo build --locked --bins
+        if ($LASTEXITCODE) { throw "GPUI build failed" }
+        $target = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).target_directory
+        if ($LASTEXITCODE -or -not $target) { throw "Cannot locate GPUI binaries" }
+    } finally {
+        Pop-Location
+    }
     $SettingsExe = Join-Path $target "debug/cetoura-settings.exe"
 }
 $SettingsExe = (Resolve-Path -LiteralPath $SettingsExe -ErrorAction Stop).Path
@@ -84,19 +94,34 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "[3/3] 整理产物..."
 $out = Join-Path $PSScriptRoot "dist\$appName"
+function Copy-TrialModelFile([string]$Source, [string]$Destination) {
+    if ($LinkAssets -and [IO.Path]::GetExtension($Source) -eq '.onnx') {
+        try {
+            New-Item -ItemType HardLink -Path $Destination -Target (Get-Item -LiteralPath $Source).FullName | Out-Null
+            return
+        } catch {
+            if (Test-Path -LiteralPath $Destination) { throw }
+            Write-Warning "无法建立硬链接，改用复制：$Source"
+        }
+    }
+    [IO.File]::Copy($Source, $Destination, $false)
+}
+$stageOptions = @()
+if ($LinkAssets) { $stageOptions += '--link-assets' }
 # 不分发 dict.txt，防止解压升级时覆盖便携词库。首次启动按所选位置创建。
 if ($includeModels) {
+    $ModelRoot = (Get-Item -LiteralPath $ModelRoot).FullName
     $models = Join-Path $out "models"
     New-Item -ItemType Directory -Path $models | Out-Null
     foreach ($file in @("model.int8.onnx", "tokens.txt", "silero_vad.onnx")) {
-        Copy-Item -LiteralPath (Join-Path $ModelRoot $file) -Destination $models
+        Copy-TrialModelFile (Join-Path $ModelRoot $file) (Join-Path $models $file)
     }
     $preview = Join-Path $ModelRoot "x-asr"
     if (Test-Path -LiteralPath $preview) {
         $to = Join-Path $models "x-asr"
         New-Item -ItemType Directory -Path $to | Out-Null
         foreach ($file in @("encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt")) {
-            Copy-Item -LiteralPath (Join-Path $preview $file) -Destination $to
+            Copy-TrialModelFile (Join-Path $preview $file) (Join-Path $to $file)
         }
     }
     $qwen = Join-Path $ModelRoot "qwen3-asr"
@@ -105,13 +130,13 @@ if ($includeModels) {
         New-Item -ItemType Directory -Path (Join-Path $to "tokenizer") -Force | Out-Null
         foreach ($file in @("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
                             "tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json")) {
-            Copy-Item -LiteralPath (Join-Path $qwen $file) -Destination (Join-Path $to $file)
+            Copy-TrialModelFile (Join-Path $qwen $file) (Join-Path $to $file)
         }
     }
 }
 if ($CudaPython) {
     $stageArgs = if ($includeModels) { @("--models", $CudaModelRoot) } else { @("--no-models") }
-    & $CudaPython -I -B -u tools\stage_cuda.py (Join-Path $out "cuda") @stageArgs
+    & $CudaPython -I -B -u tools\stage_cuda.py (Join-Path $out "cuda") @stageArgs @stageOptions
     if ($LASTEXITCODE) { throw "CUDA component build failed" }
 }
 if ($LocalCudaRuntime) {
@@ -126,8 +151,8 @@ if ($Trial) {
         mode = 'hybrid'
         final_backend = if ($CudaPython) { 'cuda17' } else { 'cpu' }
         num_threads = 4
-        qwen_final = [bool]$CudaPython -or (Test-Path -LiteralPath (Join-Path $out 'models\qwen3-asr\decoder.int8.onnx'))
-        stream_preview = Test-Path -LiteralPath (Join-Path $out 'models\x-asr\decoder.onnx')
+        qwen_final = [bool]$RocmTrial -or [bool]$CudaPython -or (Test-Path -LiteralPath (Join-Path $out 'models\qwen3-asr\decoder.int8.onnx'))
+        stream_preview = [bool]$RocmTrial -or (Test-Path -LiteralPath (Join-Path $out 'models\x-asr\decoder.onnx'))
     }
     if ($LocalCudaRuntime) {
         $cfg.final_backend = 'cuda17'
@@ -149,6 +174,29 @@ if ($privateFiles -or (Test-Path -LiteralPath (Join-Path $out 'config.json'))) {
 if ($LocalCudaRuntime) {
     New-Item -ItemType Junction -Path (Join-Path $out 'cuda\runtime') -Target $LocalCudaRuntime | Out-Null
     Write-Warning "本机试用目录引用外部 CUDA 运行环境，请勿压缩分发。"
+}
+
+if ($RocmTrial) {
+    $rocm = New-Item -ItemType Directory -Path (Join-Path $out "rocm")
+    Copy-Item -LiteralPath 'experiments\native_asr.py','experiments\cuda_worker.py' -Destination $rocm.FullName
+    # Generate the one public test sentence locally. Never copy a recording into the package.
+    & "$PSScriptRoot\tools\rocm_probe.ps1" -Destination (Join-Path $out "rocm\probe.wav") -Phrase "今天天气很好，我们一起去公园散步。"
+    Copy-Item -LiteralPath "docs\9070XT-测试说明.txt" -Destination (Join-Path $out "先读我.txt")
+    $check = @"
+@echo off
+setlocal
+chcp 65001 >nul
+pushd "%~dp0" || exit /b 1
+echo Checking CPU and RX 9070 XT. This may take several minutes.
+start "" /wait "$appName.exe" --rocm-check
+set "rc=%errorlevel%"
+if exist "9070XT-result.txt" type "9070XT-result.txt"
+echo Exit code %rc%
+popd
+pause
+exit /b %rc%
+"@
+    $check.Replace("`r`n","`n").Replace("`n","`r`n") | Set-Content -LiteralPath (Join-Path $out "9070XT-自检.cmd") -Encoding ascii
 }
 Get-Item (Join-Path $out "$appName.exe") | Select-Object Name, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }
 Write-Host "完成：dist\$appName\$appName.exe" -ForegroundColor Green

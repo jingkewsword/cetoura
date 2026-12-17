@@ -26,7 +26,7 @@ def build(controller) -> object:
         pystray.MenuItem("开始 / 停止听写", lambda: controller.post("toggle", "tray"), default=True),
         pystray.MenuItem("整理上一段…", lambda: controller.post("review")),
         pystray.MenuItem("设置…", lambda: controller.post("settings")),
-        pystray.MenuItem("游戏模式（暂停 CUDA）", lambda: controller.post("game_toggle"),
+        pystray.MenuItem("游戏模式（暂停 GPU）", lambda: controller.post("game_toggle"),
                          checked=lambda _: controller.game.enabled,
                          enabled=lambda _: controller.game.available),
         pystray.Menu.SEPARATOR,
