@@ -5,6 +5,7 @@ from importlib import metadata
 import hashlib
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +69,11 @@ def stage(target, models):
     copy_packages(runtime / "Lib" / "site-packages")
     for name in ("native_asr.py", "cuda_worker.py"):
         shutil.copyfile(ROOT / "experiments" / name, temp / name)
+    # Only prepare the new runtime. A trial linked to an existing runtime skips staging.
+    subprocess.run([
+        str(runtime / "python.exe"), "-I", "-B", "-X", "utf8",
+        str(ROOT / "tools" / "precompile_cuda.py"), str(runtime),
+    ], check=True)
     if models is None:
         temp.rename(target)
         return

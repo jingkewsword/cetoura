@@ -36,11 +36,28 @@ pwsh -NoProfile -File build.ps1 -Trial -Name cetoura-cuda-trial -ModelRoot .\mod
 
 上面的完整打包命令仅供显式要求自带权重的离线测试。普通包使用 `-NoModels`，不提供 `-CudaPython` 时省去 GPU 运行库。指定 `-CudaPython` 并省略 `-ModelRoot` 时只打包 CUDA 运行环境及脚本。
 
+### 预编译运行库
+
+使用 `-CudaPython` 构建时，脚本会调用新运行库中的 Python 3.12，导入千问后端，将本次加载的库源码预编译为字节码。此步骤无需 GPU 和模型权重，通常会增加约 47 MiB 的未压缩文件。普通 CPU 包不包含这些文件。
+
+请保留源码和相邻的 `__pycache__` 目录。移动或解压后，Python 按源码内容校验缓存。文件缺失或内容不匹配时会从源码加载。听写进程继续使用 `-I -B`，不会在启动时写回缓存。
+
+### 本机复用
+
 同一台 Windows 机器反复试用时，可以复用之前独立准备的运行环境。以下命令为每一版复制当前代码的推理脚本，并将 `cuda/runtime` 联接至指定的只读环境。运行环境目录应直接包含 Python、DLL 和对应的库。该目录不能随包移动或用于公开分发。更换依赖时改用新的独立运行环境。需要微调模型时，把实验输出放在单独的模型目录。
 
 ```powershell
 pwsh -NoProfile -File build.ps1 -Trial -NoModels -LocalCudaRuntime $runtime -Name cetoura-trial
 ```
+
+`-LocalCudaRuntime` 不会改写已有环境。要为已准备好的运行库补齐缓存，先在独立目录准备同版本的副本，使用下列命令处理副本，验证后再把新包指向它。每个运行库版本只需做一次。
+
+```powershell
+$runtime = (Resolve-Path -LiteralPath '.\cuda\runtime').Path
+& "$runtime\python.exe" -I -B -X utf8 tools\precompile_cuda.py $runtime
+```
+
+### 单独构建组件
 
 开发时也可以只构建组件。目标目录必须不存在。先在仓库根目录运行以下命令，放入 `cuda/` 后源码版也能选择 GPU 定稿。脚本不会下载模型或修改注册表。
 
