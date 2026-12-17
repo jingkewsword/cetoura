@@ -103,7 +103,7 @@ class Controller:
         self.demo = demo
         self.timers = sched.scheduler()
         self.stopping = False
-        self.cfg = cfg_mod.load(initialize=True)
+        self.cfg = cfg_mod.load(initialize=not demo)
         self.timings = timing.TimingLog()
         self.timings.enable(self.cfg.get("log_timing"))
         self.needs_setup = not demo and not online_asr.remote(self.cfg) and not online_asr.local_files(self.cfg)
@@ -204,6 +204,10 @@ class Controller:
         if cmd in ("settings_request", "settings_exit", "settings_done", "settings_progress"):
             self.native_settings.handle(cmd, *payload)
             return
+        if cmd in ("press", "toggle") and self.state == "idle":
+            settings = getattr(self, "native_settings", None)
+            if settings and (settings.in_quick is True or isinstance(settings.trial_cancel, threading.Event)):
+                return
         if cmd in ("press", "release"):
             if self.capturing_key:
                 return
@@ -502,7 +506,7 @@ class Controller:
             if not current():
                 return
             sample.mark("processed")
-            if text and self.cfg.get("debug_capture", False):
+            if text and (self.cfg.get("save_audio") or self.cfg.get("save_transcript")):
                 self.archive.save(samples, text, {
                     "asr_kind": profile["kind"],
                     "local_retry": local_retry,
@@ -574,11 +578,7 @@ class Controller:
             self._log_result("已发送文字", text)
 
     def _log_result(self, stage: str, text: str) -> None:
-        """隐私：默认只记字数，不把识别文本写进日志。"""
-        if self.cfg.get("log_transcript", False):
-            log.info("结果（%s）：%s", stage, text)
-        else:
-            log.info("结果（%s）：%d 字（文本未记录，见设置→隐私）", stage, len(text))
+        log.info("结果（%s）：%d 字", stage, len(text))
 
     def confirm_action(self) -> None:
         """✓：录音中=结束并识别；等待确认=插入文本。"""
@@ -660,7 +660,7 @@ class Controller:
             lines.append(f"权限：{winutil.describe()}")
             lines.append(f"热键：{self.cfg.get('hotkey')} ({self.cfg.get('mode')})"
                          f" → {getattr(self, 'hotkey_status', '?')}")
-            lines.append(f"模型：{self.cfg.get('model_dir')}")
+            lines.append(f"模型：{self.engine.cfg.get('model_dir')}")
             lines.append(f"定稿：{self.engine.final_status}")
             lines.append(f"浮窗：{type(self.overlay).__name__} 可见={getattr(self.overlay, 'is_visible', lambda: '?')()}")
             try:
@@ -673,19 +673,6 @@ class Controller:
                         lines.append(f"  [{idx}] {dev['name']}  ch={dev['max_input_channels']}{mark}")
             except Exception as exc:  # noqa: BLE001
                 lines.append(f"输入设备枚举失败：{exc}")
-            try:
-                import sounddevice as sd
-
-                rec = sd.rec(int(2.0 * audio.SAMPLE_RATE), samplerate=audio.SAMPLE_RATE,
-                             channels=1, dtype="float32")
-                sd.wait()
-                samples = rec[:, 0] if hasattr(rec, "ndim") else rec
-                rms = float(np.sqrt(np.mean(np.square(samples))))
-                peak = float(np.max(np.abs(samples)))
-                lines.append(f"2 秒麦克风采样：rms={rms:.5f} peak={peak:.3f}"
-                             f"{'（几乎无声，检查麦克风/权限/默认设备）' if peak < 0.02 else ''}")
-            except Exception as exc:  # noqa: BLE001
-                lines.append(f"麦克风测试失败：{exc}")
             try:
                 mode = cleanup.mode_for(online_asr.active(self.cfg))
                 enabled = self.cfg.get("llm_enabled") or mode in ("api", "preview")
@@ -754,12 +741,18 @@ class Controller:
     def open_settings(self, page="") -> None:
         if not self.native_settings.open(page):
             self.settings_unavailable()
+        elif page == "quick_first" and self.cfg.pop("quick_start_pending", None) is True:
+            # 窗口已接收首次设置请求。关闭和跳过都不需要提交草稿。
+            try:
+                cfg_mod.mark_quick_start_shown()
+            except (OSError, ValueError) as exc:
+                log.warning("无法记录首次提示，下次启动可能再次显示：%s", type(exc).__name__)
 
     def settings_unavailable(self) -> None:
         ctypes.windll.user32.MessageBoxW(
             None, "无法打开设置。请检查程序目录中的 cetoura-settings.exe 是否完整且版本匹配。", "鲸尾设置", 0x10)
 
-    def apply_settings(self, new_cfg: dict, merge=None, asr_keys=None) -> None:
+    def apply_settings(self, new_cfg: dict, merge=None, asr_keys=None, *, reset_scope=None) -> None:
         if self.state != "idle" or self.capturing_key:
             raise ValueError("请先结束听写或按键检测，再应用设置。")
         if not hotkeys.parse_combo(new_cfg["hotkey"]):
@@ -768,37 +761,44 @@ class Controller:
             if merge.paths != (self.lexicon_path, paths.dict_path(new_cfg["dict_location"])):
                 raise ValueError("词库位置已改变，请重新应用设置。")
             merge.apply()
-        target = paths.prepare_dict(new_cfg["dict_location"])
-        lexicon = postprocess.load_lexicon(target)
-        reload_model = any(self.cfg.get(k) != new_cfg.get(k) for k in
-                           ("model_dir", "language", "num_threads", "vad_model", "engine",
+        if reset_scope is not None:
+            target, lexicon = self.lexicon_path, self.lexicon
+        else:
+            target = paths.prepare_dict(new_cfg["dict_location"])
+            lexicon = postprocess.load_lexicon(target)
+        effective = online_asr.local_config(new_cfg)
+        previous = online_asr.local_config(self.cfg)
+        reload_model = any(previous.get(k) != effective.get(k) for k in
+                           ("_model_blocked", "model_dir", "model_file", "tokens_file", "language", "num_threads", "vad_model", "engine",
                             "qwen_final", "qwen_hotwords", "stream_preview", "partial_enabled"))
         switch_backend = self.cfg.get("final_backend") != new_cfg.get("final_backend")
         # Changing only text cleanup must not unload the resident speech model.
         reload_model |= (online_asr.remote(self.cfg) != online_asr.remote(new_cfg) or
-                         online_asr.streaming(self.cfg) != online_asr.streaming(new_cfg) or
-                         online_asr.local_config(self.cfg).get("model_dir") !=
-                         online_asr.local_config(new_cfg).get("model_dir"))
-        if asr_keys:
-            envfile.upsert(asr_keys)
-        cfg_mod.save(new_cfg)
-        try:
-            envfile.remove_asr_keys(self.cfg, new_cfg)
-        except OSError:
-            self.post("notice", "配置已保存，旧密钥未能从 .env 清除")
+                         online_asr.streaming(self.cfg) != online_asr.streaming(new_cfg))
+        if reset_scope is not None:
+            cfg_mod.save_reset(new_cfg, reset_scope)
+        else:
+            with envfile.staged_keys(asr_keys):
+                cfg_mod.save(new_cfg)
+            try:
+                envfile.remove_asr_keys(self.cfg, new_cfg)
+            except (OSError, ValueError):
+                self.post("notice", "配置已保存，旧密钥未能从 .env 清除")
         self.lexicon_path, self.lexicon = target, lexicon
         self.cfg = new_cfg
         self.timings.enable(new_cfg.get("log_timing"))
         self._sample = timing.OFF
-        self.engine.cfg = online_asr.local_config(new_cfg)
+        self.engine.cfg = effective
         self.recorder.cfg = self.cfg
         self.overlay.cfg = self.cfg
         self.archive.cfg = self.cfg
         self.register_hotkeys()
         if self.tray:
             self.tray.update_menu()
-        self.needs_setup = False
-        if reload_model or (not online_asr.remote(self.cfg) and not self.engine.loaded):
+        self.needs_setup = not online_asr.remote(new_cfg) and not online_asr.local_files(new_cfg)
+        if self.needs_setup:
+            self.engine.close()
+        elif reload_model or (not online_asr.remote(self.cfg) and not self.engine.loaded):
             self.reload_model()
         elif switch_backend:
             self.engine.switch_backend()
@@ -922,7 +922,7 @@ class Controller:
         samples = [
             "项目速记，整理本周的工作要点",
             "项目速记，整理本周的工作要点，记录接下来的安排",
-            "项目速记，整理本周的工作要点，记录接下来的安排。把 DSH 的语音输入插件配置成快捷听写工具。",
+            "项目速记，整理本周的工作要点，记录接下来的安排。用快捷键开始下一段听写。",
         ]
         self.overlay.start_listening()
         for idx, text in enumerate(samples):
@@ -936,9 +936,11 @@ class Controller:
         self.tray = tray_mod.build(self)
         tray_mod.start(self.tray)
         self.register_hotkeys()
-        if self.needs_setup:
+        if not self.demo and self.cfg.get("quick_start_pending") is True:
+            self.after(60, self.open_settings, "quick_first")
+        elif self.needs_setup:
             self.after(60, self.open_settings, "engine")
-        else:
+        if not self.needs_setup:
             threading.Thread(target=self._safe_load, daemon=True).start()
         self.after(40, self.poll)
         log.info("启动完成，设置目录 %s，录音归档 %s", paths.settings_dir(), self.archive.base_dir)
@@ -975,21 +977,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.check:
-        cfg = cfg_mod.load()
+        cfg = online_asr.local_config(cfg_mod.load())
         print(f"日志与诊断目录 : {paths.base_dir()}")
         print(f"配置文件 : {paths.config_path()}")
         print(f"个人词库 : {paths.dict_path(cfg['dict_location'])}")
         print(f"录音归档 : {Archive.for_settings(cfg).base_dir}")
         print(f"日志     : {paths.log_path()}")
         print(f"模型目录 : {cfg['model_dir']}")
+        if cfg.get("_model_blocked"):
+            print("未授权读取 DSH 模型，请在设置中授权或选择其他目录。")
+            return 0
         model = Path(cfg["model_dir"]) / cfg.get("model_file", "model.int8.onnx")
         print(f"模型文件 : {model} -> {'OK' if model.exists() else '缺失'}")
+        print(f"基础模型与词表 : {'OK' if online_asr.local_files(cfg) else '缺失'}")
         print(f"VAD      : {cfg.get('vad_model')} -> {'OK' if Path(cfg['vad_model']).exists() else '缺失'}")
         print(f"热键     : {cfg['hotkey']} ({cfg['mode']})")
         return 0
 
     if args.wav:
-        cfg = cfg_mod.load()
+        cfg = online_asr.local_config(cfg_mod.load())
         engine = AsrEngine(cfg)
         engine.load()
         try:

@@ -13,6 +13,9 @@ import threading
 
 import numpy as np
 
+from . import paths
+from .model_storage import cache_environment
+
 log = logging.getLogger("cetoura")
 BACKENDS = {
     "fast": "快速模型 · CPU",
@@ -38,9 +41,10 @@ def component():
 
 def weights(backend, model_dir=None):
     # 旧的自带权重试用包把权重放在 CUDA 组件旁。
-    if model_dir:
-        folder = Path(model_dir) / FOLDERS[backend]
-        if folder.is_dir():
+    override = paths.development_models()
+    if model_dir or override:
+        folder = Path(model_dir or override) / FOLDERS[backend]
+        if folder.parent == override or folder.is_dir():
             return folder
     return component() / FOLDERS[backend]
 
@@ -71,6 +75,7 @@ class CudaWorker:
             raise ValueError("Unknown CUDA model")
         self.backend = backend
         self.model_dir = None
+        self.model_inputs = set()
         self.state = "loading"
         self._process = None
         self._guard = threading.Lock()
@@ -92,15 +97,19 @@ class CudaWorker:
             if not installed(self.backend, self.model_dir):
                 raise FileNotFoundError("CUDA component missing")
             root = component()
+            model = weights(self.backend, self.model_dir).resolve()
+            base = self.model_dir or paths.development_models() or paths.models_dir()
+            inputs = self.model_inputs | {model, Path(base)}
+            cache = cache_environment(paths.settings_dir() / "model-cache", inputs)
             with self._guard:
                 if self.state != "loading":
                     return
                 self._process = proc = subprocess.Popen(
                     [str(root / "runtime/python.exe"), "-I", "-B", "-u", "-X", "utf8",
-                     str(root / "cuda_worker.py"), self.backend, str(weights(self.backend, self.model_dir).resolve())],
+                     str(root / "cuda_worker.py"), self.backend, str(model)],
                     cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    env=dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),
+                    env={**os.environ, **cache},
                 )
             timer = self._deadline(90)
             try:

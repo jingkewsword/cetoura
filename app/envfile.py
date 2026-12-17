@@ -8,7 +8,7 @@
 
 1. 进程环境变量
 2. ``.env`` 文件
-3. DSH 的 ``~/.dsh/.credentials.yaml``（装了 DSH 就能直接复用）
+3. 已授权的 DSH 凭据仅供指定的官方整理服务使用。
 
 格式只支持最常见的一种，够用且不引依赖::
 
@@ -19,11 +19,17 @@
 
 from __future__ import annotations
 
-import os
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
+from .privacy import FileStamp, ensure_safe, file_stamp, replace_file
+
 _ENV_NAME = ".env"
+# 通用键名也可能是用户手填或从旧目录迁入的。新写入的密钥单独命名，
+# 以免覆盖原有值，或在清理时误删无法确认来源的字段。
+_LOCAL_NAMES = {key: f"CETOURA_{key}" for key in ("DEEPSEEK_API_KEY", "OPENCODE_GO_API_KEY")}
+_PROFILE_KEY = re.compile(r"CETOURA_(?:ASR|LLM)_[0-9A-F]{32}")
 
 
 def env_path() -> Path:
@@ -36,7 +42,7 @@ def env_path() -> Path:
 def parse(text: str) -> dict[str, str]:
     """解析 ``.env`` 文本。看不懂的行直接跳过，不报错。"""
     out: dict[str, str] = {}
-    for raw in text.splitlines():
+    for raw in text.removeprefix("\ufeff").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -55,47 +61,102 @@ def parse(text: str) -> dict[str, str]:
 
 
 def read(path: Path | None = None) -> dict[str, str]:
-    """读 ``.env``；文件不存在返回空 dict。"""
+    """仅使用安全且可读取的 UTF-8 文件，失败时不暴露凭据内容。"""
     target = Path(path) if path is not None else env_path()
     try:
-        return parse(target.read_text(encoding="utf-8"))
-    except OSError:
+        ensure_safe(target)
+        data = parse(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return {}
+    for name, local in _LOCAL_NAMES.items():
+        if local in data:
+            data[name] = data.pop(local)
+    return data
+
+
+def _saved(key: str) -> bool:
+    return key in _LOCAL_NAMES.values() or bool(_PROFILE_KEY.fullmatch(key))
+
+
+def _line_key(line: str) -> str:
+    name, sep, _ = line.strip().partition("=")
+    return name.removeprefix("export ").strip() if sep else ""
+
+
+def _edit(target: Path, stamp, updates: dict[str, str], remove) -> tuple[int, FileStamp | None]:
+    """保留无关行、BOM 和原换行符。遇到未知编码时中止，不覆盖原文件。"""
+    ensure_safe(target)
+    if file_stamp(target) != stamp:
+        raise ValueError("密钥文件已变更，请重新操作。")
+    before = target.read_bytes() if stamp else b""
+    encoding = "utf-8-sig" if before.startswith(b"\xef\xbb\xbf") else "utf-8"
+    try:
+        text = before.decode(encoding)
+    except UnicodeError:
+        raise ValueError("密钥文件不是有效的 UTF-8，已保留原文件。") from None
+    out = []
+    removed = set()
+    for line in text.splitlines(keepends=True):
+        key = _line_key(line)
+        if key in updates or remove(key):
+            removed.add(key)
+        else:
+            out.append(line)
+    if updates:
+        if stamp is None:
+            out.append("# cetoura 本地配置（不提交到 git）\n\n")
+        if out and not out[-1].endswith(("\r", "\n")):
+            out.append("\n")
+        out.extend(f"{key}={value}\n" for key, value in updates.items())
+    if removed or updates:
+        stamp = replace_file(target, "".join(out).encode(encoding), stamp)
+    return len(removed), stamp
+
+
+def clear_saved_keys(target: Path, stamp) -> int:
+    if target != env_path():
+        raise ValueError("密钥文件位置已变更，请重新确认。")
+    return _edit(target, stamp, {}, _saved)[0]
 
 
 def upsert(updates: dict[str, str], path: Path | None = None) -> Path:
     """写入或更新若干键，**保留原有注释和其他键**。
 
-    只改传入的键；其余行原样保留。写完后同步进 ``os.environ``，
-    这样同进程内立刻可见，不用重启。
+    本应用的密钥只写入 .env，不改变进程已有的环境变量。
     """
     target = Path(path) if path is not None else env_path()
-    try:
-        lines = target.read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        lines = ["# cetoura 本地配置（不提交到 git）", ""]
-
-    written: set[str] = set()
-    out: list[str] = []
-    for raw in lines:
-        stripped = raw.strip()
-        if stripped and not stripped.startswith("#") and not stripped.startswith("export "):
-            key = stripped.split("=", 1)[0].strip()
-            if key in updates:
-                out.append(f"{key}={updates[key]}")
-                written.add(key)
-                continue
-        out.append(raw)
-
-    for key, value in updates.items():
-        if key not in written:
-            out.append(f"{key}={value}")
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
-    for key, value in updates.items():
-        os.environ[key] = value
+    ensure_safe(target)
+    local = {_LOCAL_NAMES.get(key, key): value for key, value in updates.items()}
+    _edit(target, file_stamp(target), local, lambda _: False)
     return target
+
+
+@contextmanager
+def staged_keys(updates):
+    """设置写入失败时回滚本次密钥更新，不覆盖并行修改。"""
+    if not updates:
+        yield
+        return
+    target = env_path()
+    ensure_safe(target)
+    before = file_stamp(target)
+    original = target.read_bytes() if before else None
+    local = {_LOCAL_NAMES.get(key, key): value for key, value in updates.items()}
+    _, saved = _edit(target, before, local, lambda _: False)
+    try:
+        yield
+    except Exception:
+        try:
+            ensure_safe(target)
+            if not saved or file_stamp(target) != saved:
+                raise ValueError("密钥文件已变更。")
+            if original is None:
+                target.unlink()
+            else:
+                replace_file(target, original, saved)
+        except (OSError, ValueError):
+            raise ValueError("未保存设置，密钥文件未能还原，请检查当前配置目录的 .env。") from None
+        raise
 
 
 REGIONS = {"北京": "cn-beijing", "新加坡": "ap-southeast-1"}
@@ -121,10 +182,6 @@ def remove_asr_keys(before, after):
     obsolete = refs(before) - refs(after)
     if not obsolete:
         return
-    for ref in obsolete:
-        os.environ.pop(ref, None)
     target = env_path()
-    if target.exists():
-        lines = target.read_text(encoding="utf-8").splitlines(keepends=True)
-        target.write_text("".join(line for line in lines if line.partition("=")[0].strip()
-                                  not in obsolete), encoding="utf-8")
+    ensure_safe(target)
+    _edit(target, file_stamp(target), {}, obsolete.__contains__)

@@ -59,12 +59,129 @@ class UserSettingsTests(unittest.TestCase):
             c = self.controller()
             self.assertEqual(c.timings.period is not None, enabled)
             self.assertEqual(c.cfg["log_timing"], enabled)
-            self.assertFalse(c.cfg["debug_capture"] or c.cfg["log_transcript"])
+            self.assertFalse(c.cfg["save_audio"] or c.cfg["save_transcript"])
             self.assertFalse((self.first / "logs/timing.jsonl").exists())
+
+    def test_legacy_flags_do_not_expand_consent_or_log_text(self):
+        # A v1 file containing only deprecated fields still participates in in-place migration.
+        old = self.first / "config.json"
+        old.write_text('{"debug_capture":true}')
+        self.assertTrue(config.load()["save_audio"])
+        self.assertTrue(config.load()["save_transcript"])
+        old.write_text('{"log_transcript":true}')
+        c = self.controller()
+        self.assertFalse(c.cfg["save_audio"] or c.cfg["save_transcript"])
+        c.cfg["log_transcript"] = True
+        with self.assertLogs(level="INFO") as logs:
+            c._log_result("已发送文字", "不得出现在运行日志")
+        self.assertNotIn("不得出现", str(logs.output))
+        for flags, expected in [
+            (dict(debug_capture="false", log_transcript=1), (False, False)),
+            (dict(debug_capture=True, save_audio=False), (False, True)),
+            (dict(save_audio=1, save_transcript="true"), (False, False)),
+        ]:
+            config.save(flags)
+            cfg = config.load()
+            self.assertEqual((cfg["save_audio"], cfg["save_transcript"]), expected)
+
+    def test_independent_content_after_apply_and_restart(self):
+        for audio, text in ((True, False), (False, True), (True, True), (False, False)):
+            c = self.controller()
+            c.register_hotkeys = c.reload_model = Mock()
+            values = c.native_settings._snapshot()
+            c.native_settings._apply(dict(values, save_audio=audio, save_transcript=text))
+            c = self.controller()
+            self.assertEqual((c.cfg["save_audio"], c.cfg["save_transcript"]), (audio, text))
+            self.assertNotIn("debug_capture", c.cfg)
+            self.assertNotIn("log_transcript", c.cfg)
+            before = c.archive.managed_files()
+            c.state = "decoding"
+            c._decode_worker(np.ones(1600, dtype=np.float32), None, c.session)
+            added = c.archive.managed_files().keys() - before.keys()
+            self.assertEqual(sorted(p.suffix for p in added), [".json"] * text + [".wav"] * audio)
+            self.assertTrue(all(p.exists() for p in before))
+
+    def test_failed_apply_restores_credentials_and_keeps_the_active_profile(self):
+        c = self.controller()
+        values = dict(c.native_settings._snapshot(), provider="deepseek", llm_key="synthetic-key")
+        for original in (None, b"OTHER=keep\r\nCETOURA_DEEPSEEK_API_KEY=old\r\n"):
+            if original is not None:
+                envfile.env_path().write_bytes(original)
+            with patch.object(config, "save", side_effect=PermissionError), self.assertRaises(PermissionError):
+                c.native_settings._apply(values)
+            self.assertFalse(c.cfg.get("llm_provider"))
+            if original is None:
+                self.assertFalse(envfile.env_path().exists())
+            else:
+                self.assertEqual(envfile.env_path().read_bytes(), original)
+
+    def test_failed_apply_does_not_rollback_over_external_change(self):
+        with self.assertRaisesRegex(ValueError, "未能还原"):
+            with envfile.staged_keys({"DEEPSEEK_API_KEY": "test"}):
+                envfile.env_path().write_bytes(b"OTHER=external")
+                raise PermissionError
+        self.assertEqual(envfile.env_path().read_bytes(), b"OTHER=external")
+
+    def test_reset_and_clean_commands_are_independent_and_confirmed(self):
+        key_ref = "CETOURA_ASR_" + "A" * 32
+        config.save(dict(hotkey="f9", save_audio=True, save_transcript=True, log_timing=True,
+                         dict_location="user", asr_active="online",
+                         asr_profiles=[dict(id="online", name="测试", kind="qwen", key_ref=key_ref)]))
+        envfile.upsert({key_ref: "synthetic-key"})
+        c = self.controller()
+        c.reload_model = c.register_hotkeys = Mock()
+        c.lexicon_path.write_bytes(b"Keep")
+        c.archive.save(np.ones(100), "保留")
+        c.last_dictation = "上一段"
+        log = paths.log_path()
+        log.write_bytes(b"legacy")
+        files = [c.lexicon_path, envfile.env_path(), log, *c.archive.managed_files()]
+        before = {p: p.read_bytes() for p in files}
+        bridge = c.native_settings
+        proc = bridge.process = Mock()
+        proc.poll.return_value = None
+
+        def send(action):
+            c.handle("settings_request", (proc, dict(protocol=3, action=action, settings={})))
+            result = json.loads(proc.stdin.write.call_args.args[0])
+            self.assertNotIn("synthetic-key", str(result))
+            return result
+
+        for action in ("clear_records", "clear_keys", "reset_settings"):
+            self.assertIn("question", send(action))
+            self.assertFalse(send("dismiss")["ok"])
+            self.assertFalse(send("accept")["ok"])
+        self.assertEqual(c.cfg["hotkey"], "f9")
+        self.assertIn(str(paths.config_path()), send("reset_settings")["message"])
+        config.save(dict(hotkey="f10"))
+        self.assertFalse(send("accept")["ok"])
+        self.assertEqual(config.load()["hotkey"], "f10")
+        self.assertIn("question", send("reset_settings"))
+        c.state = "recording"
+        self.assertFalse(send("accept")["ok"])
+        c.state = "idle"
+        self.assertIn("question", send("reset_settings"))
+        with patch.object(paths, "prepare_dict", side_effect=AssertionError("must not touch dictionary")):
+            result = send("accept")
+        self.assertEqual(result["settings"]["asr_active"], "local")
+        self.assertEqual(config.load()["hotkey"], config.DEFAULTS["hotkey"])
+        self.assertEqual(config.load()["dict_location"], "user")
+        self.assertFalse(c.cfg["save_audio"] or c.cfg["save_transcript"] or c.cfg["log_timing"])
+        self.assertEqual(before, {p: p.read_bytes() for p in files})
+        self.assertIn("question", send("clear_keys"))
+        self.assertTrue(send("accept")["ok"])
+        self.assertNotIn(key_ref, envfile.read())
+        self.assertEqual(c.archive.stats()[0], 1)
+        self.assertIn("question", send("clear_records"))
+        self.assertTrue(send("accept")["ok"])
+        self.assertFalse(c.last_dictation)
+        self.assertEqual(log.read_bytes(), b"")
+        self.assertEqual(c.archive.stats()[0], 0)
+        self.assertEqual(c.lexicon_path.read_bytes(), b"Keep")
 
     def test_shared_archive_survives_new_program_and_capture_toggle(self):
         sys.executable = str(self.first / "cetoura-0.0.3-abcdef1.exe")
-        config.save(dict(config.DEFAULTS, debug_capture=True, debug_keep=17, trim_period=True,
+        config.save(dict(debug_capture=True, debug_keep=17, trim_period=True,
                          dict_location="portable", dict_location_explicit=True, overlay_enabled=False,
                          mode="hold", hotkey="f7", llm_task="light", language="yue"))
         first = self.controller()
@@ -81,7 +198,7 @@ class UserSettingsTests(unittest.TestCase):
         current = self.controller()
         snapshot = current.native_settings._snapshot()
         self.assertEqual(snapshot["archive_path"], str(folder))
-        self.assertTrue(snapshot["archive_shared"] and snapshot["debug_capture"])
+        self.assertTrue(snapshot["archive_shared"] and snapshot["save_audio"])
         self.assertIn("1 条", snapshot["archive_status"])
         for field in ("mode", "debug_keep", "hotkey", "llm_task", "overlay_enabled", "language",
                       "trim_period", "dict_location"):
@@ -89,9 +206,9 @@ class UserSettingsTests(unittest.TestCase):
         self.assertEqual(current.lexicon_path, second / "dict.txt")
         current.register_hotkeys = Mock()
         current.reload_model = Mock()
-        current.native_settings._apply(dict(snapshot, debug_capture=False))
+        current.native_settings._apply(dict(snapshot, save_audio=False, save_transcript=False))
         third = self.controller()
-        self.assertFalse(third.cfg["debug_capture"])
+        self.assertFalse(third.cfg["save_audio"])
         third.state = "decoding"
         third._decode_worker(np.ones(1600, dtype=np.float32), None, third.session)
         self.assertEqual(third.archive.stats()[0], 1)
@@ -105,12 +222,12 @@ class UserSettingsTests(unittest.TestCase):
         self.assertFalse(item["meta"]["local_retry"])
 
     def test_portable_archive_cannot_rotate_or_purge_personal_history(self):
-        config.save(dict(config.DEFAULTS, debug_capture=True, debug_keep=10))
+        config.save(dict(debug_capture=True, debug_keep=10))
         shared = self.controller().archive
         shared.save(np.ones(50), "个人记录")
         portable = self.start("standalone")
         (portable / "portable.flag").touch()
-        config.save(dict(config.DEFAULTS, dict_location="user", debug_capture=True, debug_keep=10))
+        config.save(dict(dict_location="user", debug_capture=True, debug_keep=10))
         c = self.controller()
         self.assertFalse(c.native_settings._snapshot()["archive_shared"])
         self.assertEqual(c.archive.base_dir, portable / "debug-sessions")
@@ -121,7 +238,7 @@ class UserSettingsTests(unittest.TestCase):
         self.assertFalse(c.archive.stats()[0])
 
     def test_shared_retention_counts_prior_versions_and_reads_legacy_json(self):
-        config.save(dict(config.DEFAULTS, debug_capture=True, debug_keep=10))
+        config.save(dict(debug_capture=True, debug_keep=10))
         folder = self.controller().archive.base_dir
         folder.mkdir()
         for i in range(10):
@@ -149,13 +266,13 @@ class UserSettingsTests(unittest.TestCase):
         self.assertEqual(cfg["final_backend"], "cuda06")
         self.assertTrue(cfg["qwen_final"] and cfg["stream_preview"])
         self.assertEqual(cfg["hotkey"], "right alt")
-        self.assertFalse(cfg["debug_capture"] or cfg["llm_enabled"])
+        self.assertFalse(cfg["save_audio"] or cfg["llm_enabled"])
         self.assertNotIn("llm_endpoint", cfg)
-        cfg.update(debug_capture=True, log_transcript=True, debug_keep=37, hotkey="f6")
+        cfg.update(save_audio=True, save_transcript=True, debug_keep=37, hotkey="f6")
         config.save(cfg)
         self.assertEqual(Path(cfg["model_dir"]), self.first / "models")
         envfile.upsert({"TEST_CETOURA": "dummy-secret"})
-        os.environ.pop("TEST_CETOURA")
+        self.assertNotIn("TEST_CETOURA", os.environ)
         self.assertNotIn("dummy-secret", paths.config_path().read_text(encoding="utf-8"))
         self.assertFalse((self.first / ".env").exists())
         self.assertFalse((self.first / "config.json").exists())
@@ -165,7 +282,7 @@ class UserSettingsTests(unittest.TestCase):
         (second / "config.json").write_text('{"hotkey":"f8","debug_capture":false}')
         (second / ".env").write_text("TEST_CETOURA=other")
         loaded = config.load()
-        self.assertTrue(loaded["debug_capture"] and loaded["log_transcript"])
+        self.assertTrue(loaded["save_audio"] and loaded["save_transcript"])
         self.assertEqual(loaded["debug_keep"], 37)
         self.assertEqual(loaded["hotkey"], "f6")
         self.assertEqual(loaded["final_backend"], "cuda06")
@@ -192,7 +309,7 @@ class UserSettingsTests(unittest.TestCase):
         self.assertFalse(paths.dict_path("user").exists())
         self.assertEqual(paths.dict_path("portable").read_bytes(), b"Cetoura")
         envfile.env_path().unlink()
-        self.assertTrue(config.load()["debug_capture"])
+        self.assertTrue(config.load()["save_audio"])
         self.assertFalse(envfile.env_path().exists())
         self.assertEqual((self.first / "config.json").read_bytes(), data)
         self.assertEqual((self.first / ".env").read_bytes(), key)

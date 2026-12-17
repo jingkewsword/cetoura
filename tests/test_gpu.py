@@ -14,6 +14,10 @@ from app.asr import AsrEngine
 
 
 class CudaTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("app.paths.settings_dir", return_value=self.settings))
+
     def test_runtime_and_scripts_stay_with_program_when_weights_are_elsewhere(self):
         with TemporaryDirectory() as temp:
             root = Path(temp) / "program" / "cuda"
@@ -34,6 +38,10 @@ class CudaTests(unittest.TestCase):
                 self.assertEqual(Path(args[0]), root / "runtime/python.exe")
                 self.assertEqual(Path(args[-3]), root / "cuda_worker.py")
                 self.assertEqual(Path(args[-1]), weights.resolve())
+                env = launch.call_args.kwargs["env"]
+                for key in ("HF_HOME", "HF_HUB_CACHE", "TORCH_HOME", "CUDA_CACHE_PATH", "TMP"):
+                    self.assertTrue(Path(env[key]).is_relative_to(self.settings / "model-cache"))
+                self.assertEqual(env["HF_HUB_OFFLINE"], "1")
                 worker.close()
                 self.assertFalse(gpu.installed("cuda06", models))
 

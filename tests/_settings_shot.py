@@ -10,11 +10,10 @@ import tempfile
 import time
 from unittest.mock import Mock, patch
 
-from PIL import ImageGrab
+from PIL import Image
 
 from app import config, paths, settings_bridge
 from app.archive import Archive
-from app.main import dpi_aware
 
 
 def window_for(pid):
@@ -37,10 +36,37 @@ def window_for(pid):
     return handles[0] if handles else None
 
 
+def client_image(hwnd):
+    """Capture this DirectComposition client, including on a mixed-DPI desktop."""
+    user, gdi = ctypes.windll.user32, ctypes.windll.gdi32
+    user.GetDC.restype = gdi.CreateCompatibleDC.restype = wintypes.HDC
+    gdi.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    gdi.SelectObject.restype = wintypes.HANDLE
+    handle = wintypes.HWND(hwnd)
+    rect = wintypes.RECT()
+    user.GetClientRect(handle, ctypes.byref(rect))
+    w, h = rect.right, rect.bottom
+    dc = wintypes.HDC(user.GetDC(handle))
+    temp = wintypes.HDC(gdi.CreateCompatibleDC(dc))
+    bitmap = wintypes.HBITMAP(gdi.CreateCompatibleBitmap(dc, w, h))
+    old = gdi.SelectObject(temp, bitmap)
+    try:
+        buf = ctypes.create_string_buffer(w * h * 4)
+        # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+        if not user.PrintWindow(handle, temp, 3) or gdi.GetBitmapBits(bitmap, len(buf), buf) != len(buf):
+            raise RuntimeError("cannot capture settings window")
+        return Image.frombytes("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
+    finally:
+        gdi.SelectObject(temp, wintypes.HANDLE(old))
+        gdi.DeleteObject(bitmap)
+        gdi.DeleteDC(temp)
+        user.ReleaseDC(handle, dc)
+
+
 def capture(exe, output, folder, pages):
     c = Mock(state="idle", capturing_key=False, last_dictation="我觉得，我觉得先把听写结果保存下来。")
     c.cfg = dict(config.DEFAULTS, model_dir=str(folder), dict_location="user", llm_task="light")
-    c.archive = Archive(paths.user_dir(), c.cfg)
+    c.archive = Archive.for_settings(c.cfg)
     c.engine.final_status = "本地模型就绪"
     c.lexicon_path = paths.prepare_dict("user")
     c.lexicon_path.write_text("鲸尾\nCetoura\nLuna|lu na\n鲸围=>鲸尾\n", encoding="utf-8")
@@ -91,15 +117,8 @@ def capture(exe, output, folder, pages):
                 if i:
                     bridge._send(proc, dict(ok=True, message="", navigate=page))
                 pump(.9)
-                rect = wintypes.RECT()
-                user.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect))
-                user.WindowFromPoint.restype = wintypes.HWND
-                if any(user.WindowFromPoint(wintypes.POINT(x, y)) != hwnd
-                       for x in range(rect.left+25, rect.right-15, 60)
-                       for y in range(rect.top+45, rect.bottom-15, 45)):
-                    print("covered, skipping capture", page)
-                    continue
-                image = ImageGrab.grab((rect.left+8, rect.top+1, rect.right-8, rect.bottom-8), all_screens=True)
+                # Target only this process, even across monitors with different DPIs.
+                image = client_image(hwnd)
                 if image.getbbox() is None:
                     raise RuntimeError("empty frame")
                 image.save(output / f"{page}.png")
@@ -114,9 +133,15 @@ if __name__ == "__main__":
     parser.add_argument("exe", type=Path)
     parser.add_argument("pages", nargs="*", default=["overlay", "manage_words", "review", "about"])
     args = parser.parse_args()
-    dpi_aware()
+    ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
     out = Path(".local/screenshots")
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, APPDATA=tmp, USERPROFILE=tmp), \
-            patch.object(paths, "base_dir", return_value=Path(tmp)):
+    env = {k: v for k, v in os.environ.items() if k.upper() in {
+        "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "SYSTEMDRIVE", "PROGRAMDATA", "PATH",
+        "PROGRAMFILES", "PROGRAMFILES(X86)",
+    }}
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.dict(os.environ, dict(env, APPDATA=tmp, USERPROFILE=tmp, DSH_HOME=str(Path(tmp) / ".dsh")), clear=True), \
+            patch.object(paths, "base_dir", return_value=Path(tmp)), \
+            patch.object(paths, "settings_dir", side_effect=paths.user_dir):
         capture(args.exe.resolve(), out, Path(tmp), args.pages)

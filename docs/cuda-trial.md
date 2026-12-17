@@ -5,7 +5,7 @@
 带 CUDA 组件的试用包首次配置时默认用千问 1.7B 定稿。已有设置优先。显存紧张或希望更快上屏时，可改用 0.6B。未打包 CUDA 组件时仍使用 CPU。
 
 1. 在托盘退出旧版，打开新目录中的程序。只运行一个实例。
-2. 在「设置 → 识别 → 定稿引擎」选择模型，点「应用」。查看页底的当前状态。切换时会结束旧 GPU 进程，显存释放后加载新模型。
+2. 在「设置 → 听写方案 → 定稿引擎」选择模型，点「应用」。查看页底的当前状态。切换时会结束旧 GPU 进程，显存释放后加载新模型。
 3. 启动时先加载本地 CPU 模型，同时预热 CUDA。CUDA 就绪前即可用 CPU 听写。首次启动可能需要数十秒。CPU 和 GPU 千问之间切换时会保留已经加载的 X-ASR 预览。
 4. CUDA 组件缺失、预热失败或推理进程中断时自动回退到 CPU。检查驱动和空闲显存后，在托盘选择「重新加载模型」重试。切回 CPU 可以释放定稿占用的显存。
 
@@ -32,7 +32,7 @@
 pwsh -NoProfile -File build.ps1 -Trial -Name cetoura-cuda-trial -ModelRoot .\models -CudaPython .\.tmp-run\torch-env\Scripts\python.exe
 ```
 
-用 -CudaModelRoot 可以指定另一个包含 qwen-fp16 和 qwen-17-fp16 的目录。如程序的 PyInstaller 装在另一个环境，可用 `-BuildPython` 显式指定该解释器。省略 `-CudaPython` 就不会生成 GPU 运行库。试用组件包含独立的 Python、精简运行依赖和两套校验过的权重，仅供本机测试。只复制新生成的完整程序目录，别把已使用过的目录作为发布包。
+CUDA 权重默认与 `-ModelRoot` 共用输入。用 `-CudaModelRoot` 可以指定另一个包含 qwen-fp16 和 qwen-17-fp16 的目录。如程序的 PyInstaller 装在另一个环境，可用 `-BuildPython` 显式指定该解释器。省略 `-CudaPython` 就不会生成 GPU 运行库。试用组件包含独立的 Python、精简运行依赖和两套校验过的权重，仅供本机测试。只复制新生成的完整程序目录，别把已使用过的目录作为发布包。
 
 上面的完整打包命令仅供显式要求自带权重的离线测试。普通包使用 `-NoModels`，不提供 `-CudaPython` 时省去 GPU 运行库。指定 `-CudaPython` 并省略 `-ModelRoot` 时只打包 CUDA 运行环境及脚本。
 
@@ -62,8 +62,8 @@ $runtime = (Resolve-Path -LiteralPath '.\cuda\runtime').Path
 开发时也可以只构建组件。目标目录必须不存在。先在仓库根目录运行以下命令，放入 `cuda/` 后源码版也能选择 GPU 定稿。脚本不会下载模型或修改注册表。
 
 ```powershell
-.\.tmp-run\torch-env\Scripts\python.exe -I -B tools/stage_cuda.py cuda
+.\.tmp-run\torch-env\Scripts\python.exe -I -B tools/stage_cuda.py cuda --no-models
 .\.venv\Scripts\python.exe -m tests.replay_cuda models cuda sample.wav
 ```
 
-回放使用 12 秒以内的清晰单声道 PCM16 WAV。测试打开独立设置窗口，模拟话筒输入和粘贴，验证预热、两种 GPU 选择、故障回退和回收。只终止测试自己创建的子进程。测试不访问真实麦克风、剪贴板或在线整理。真实编辑器的粘贴、不同驱动和长时间运行仍需单独验证。
+上例只准备运行库与脚本。需要自带权重时将 `--no-models` 换成 `--models <模型根>`。回放使用 12 秒以内的清晰单声道 PCM16 WAV。测试打开独立设置窗口，模拟话筒输入和粘贴，验证预热、两种 GPU 选择、故障回退和回收。只终止测试自己创建的子进程。测试不访问真实麦克风、剪贴板或在线整理。真实编辑器的粘贴、不同驱动和长时间运行仍需单独验证。

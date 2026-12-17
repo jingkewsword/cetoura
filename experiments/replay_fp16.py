@@ -5,12 +5,10 @@ from pathlib import Path
 from time import perf_counter, sleep
 
 import sherpa_onnx as sh
-import torch
 
 from app.asr import AsrEngine, STREAM_FILES
 from app.segments import LiveTranscript
-from .bench_gpu import waveform
-from .native_asr import FP16
+from .bench_gpu import prepare_work, waveform
 
 
 def replay(samples, decoder, preview):
@@ -63,6 +61,9 @@ def main():
     p.add_argument("warmup", type=Path)
     p.add_argument("files", nargs="+", type=Path)
     args = p.parse_args()
+    prepare_work([args.model, args.preview])
+    import torch
+    from .native_asr import FP16
     torch.set_num_threads(4)
     engine = load_preview(args.preview)
     decoder = FP16(args.model)

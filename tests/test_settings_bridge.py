@@ -96,17 +96,17 @@ class SettingsBridgeTests(unittest.TestCase):
         recording = arc.base_dir/"20260101-112233_123.wav"
         recording.touch()
         with patch.object(paths, "user_dir", return_value=self.folder):
-            prompt = self.submit("purge_archive")
+            prompt = self.submit("clear_records")
         self.assertIn("question", prompt)
         self.assertIn(str(arc.base_dir), prompt["message"])
         self.assertIn("其他版本", prompt["message"])
         with patch("app.settings_actions.os.startfile") as start:
             self.assertTrue(self.submit("open_archive", dict(archive_path="ignored"))["ok"])
             start.assert_called_once_with(str(arc.base_dir))
-        self.assertIn("question", self.submit("purge_archive"))
+        self.assertIn("question", self.submit("clear_records"))
         self.assertFalse(self.submit("dismiss")["ok"])
         self.assertTrue(recording.exists())
-        self.assertIn("question", self.submit("purge_archive"))
+        self.assertIn("question", self.submit("clear_records"))
         self.assertTrue(self.submit("accept")["ok"])
         self.assertFalse(recording.exists())
         self.assertTrue(keep.exists())

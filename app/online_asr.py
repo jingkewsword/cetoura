@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import numpy as np
 
-from . import envfile
+from . import dsh, envfile, paths
 from .audio import SAMPLE_RATE
 from .postprocess import has_content
 
@@ -61,16 +61,43 @@ def stream_vocabulary(profile):
 
 
 def local_config(cfg):
-    if remote(cfg):
-        return dict(cfg, final_backend="cpu", qwen_final=False,
-                    stream_preview=cfg.get("stream_preview", False) and not streaming(cfg))
-    folder = active(cfg).get("folder")
-    return dict(cfg, model_dir=folder) if folder else cfg
+    """解析本次实际读取的本地模型，不把方案或开发覆盖写回默认值。"""
+    profile = active(cfg)
+    local = dict(cfg)
+    if profile["kind"] != "local":
+        local.update(final_backend="cpu", qwen_final=False,
+                     stream_preview=cfg.get("stream_preview", False) and not streaming(cfg))
+    override = paths.development_models()
+    folder = profile.get("folder") if profile["kind"] == "local" else None
+    root = Path(override or folder or cfg.get("model_dir") or paths.models_dir())
+    local["model_dir"] = str(root)
+    if cfg.get("model_dir") and root != Path(cfg["model_dir"]):
+        local["_default_model_dir"] = cfg["model_dir"]
+    if not all(dsh.readable(cfg, path) for path in (
+            root, root / cfg.get("model_file", "model.int8.onnx"), root / cfg.get("tokens_file", "tokens.txt"))):
+        local["_model_blocked"] = True
+        return local
+    local.pop("_model_blocked", None)
+    if cfg.get("vad_model") and not dsh.readable(cfg, cfg["vad_model"]):
+        local["vad_model"] = str(root / "silero_vad.onnx")
+    if override or root == paths.downloaded_models():
+        local.update(engine="sensevoice", model_file="model.int8.onnx", tokens_file="tokens.txt",
+                     vad_model=str(root / "silero_vad.onnx"))
+    elif folder:
+        vad = root / "silero_vad.onnx"
+        if vad.is_file() or not local.get("vad_model") or not Path(local["vad_model"]).is_file():
+            local["vad_model"] = str(vad)
+    if dsh.granted(cfg, "dsh_models") and root == paths.dsh_model_candidates()[0]:
+        local.update(engine="sensevoice", model_file="model.int8.onnx", tokens_file="tokens.txt",
+                     vad_model=str(paths.dsh_model_candidates()[1] / "silero_vad.onnx"))
+    if profile["kind"] == "local" and "qwen_hotwords" in profile:
+        local["qwen_hotwords"] = profile["qwen_hotwords"]
+    return local
 
 
 def local_files(cfg):
     c = local_config(cfg)
-    return all((Path(c["model_dir"]) / c[k]).is_file() for k in ("model_file", "tokens_file"))
+    return not c.get("_model_blocked") and all((Path(c["model_dir"]) / c[k]).is_file() for k in ("model_file", "tokens_file"))
 
 
 def endpoint(p):
@@ -95,6 +122,16 @@ def endpoint(p):
         if addr is None or not addr.is_private:
             raise ValueError("公网服务请使用 HTTPS。")
     return base if base.endswith("/audio/transcriptions") else base + "/audio/transcriptions"
+
+
+def same_service(profile, previous):
+    """只有相同的转写服务可以共用已保存的凭据。"""
+    if profile["kind"] in BAILIAN_KINDS:
+        return (previous.get("kind") in BAILIAN_KINDS
+                and profile["region"] == previous.get("region", "北京")
+                and profile["workspace"] == previous.get("workspace", ""))
+    return (profile["kind"] == previous.get("kind") == "openai"
+            and bool(profile["url"]) and profile["url"] == previous.get("url"))
 
 
 def credential(p):
