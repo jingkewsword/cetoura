@@ -49,6 +49,8 @@ pub struct Profile {
     pub has_key: bool,
     pub fallback: bool,
     pub keep_dialect: bool,
+    pub online_hotwords_enabled: bool,
+    pub online_hotwords: String,
     pub cleanup: String,
     pub pauses: bool,
     pub repeats: bool,
@@ -152,6 +154,10 @@ pub struct Settings {
     pub homophones: bool,
     pub debug_capture: bool,
     pub log_transcript: bool,
+    #[serde(default)]
+    pub log_timing: bool,
+    #[serde(default, skip_serializing)]
+    pub timing_path: String,
     pub stream_available: bool,
 }
 
@@ -176,6 +182,7 @@ impl Settings {
         }
         let was_bailian = profile.bailian();
         profile.kind = kind.into();
+        profile.online_hotwords_enabled = false;
         let forget_key = !was_bailian || !profile.bailian();
         if forget_key {
             profile.forget_key();
@@ -268,6 +275,7 @@ impl Settings {
             "profile_workspace" => &mut self.active_mut().workspace,
             "profile_url" => &mut self.active_mut().url,
             "profile_model" => &mut self.active_mut().model,
+            "profile_hotwords" => &mut self.active_mut().online_hotwords,
             "profile_key" => &mut self.active_mut().key,
             "llm_model" => &mut self.llm_model,
             "llm_local_url" => &mut self.llm_local_url,
@@ -408,6 +416,40 @@ mod tests {
             cleanup: "off".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn timing_opt_in_is_independent_and_local_path_is_read_only() {
+        let mut wire = serde_json::to_value(sample()).unwrap();
+        wire.as_object_mut().unwrap().remove("log_timing");
+        wire["timing_path"] = "test/path".into();
+        let mut draft: Settings = serde_json::from_value(wire).unwrap();
+        assert!(!draft.log_timing);
+        draft.log_timing = true;
+        let saved = serde_json::to_value(draft).unwrap();
+        assert_eq!(saved["log_timing"], true);
+        assert_eq!(saved["debug_capture"], false);
+        assert_eq!(saved["log_transcript"], false);
+        assert!(saved.get("timing_path").is_none());
+    }
+
+    #[test]
+    fn online_terms_stay_with_their_profile_and_require_opt_in() {
+        let mut s = sample();
+        s.select("test");
+        s.change_engine("qwen_stream");
+        assert!(!s.active().online_hotwords_enabled);
+        *s.text("profile_hotwords") = "云棉,澜霁".into();
+        s.active_mut().online_hotwords_enabled = true;
+        s.select("local");
+        assert!(s.active().online_hotwords.is_empty() && s.qwen_hotwords.is_empty());
+        s.select("test");
+        let mut saved: Settings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+        assert!(saved.active().online_hotwords_enabled);
+        assert_eq!(saved.active().online_hotwords, "云棉,澜霁");
+        saved.change_engine("funasr");
+        saved.change_engine("qwen_stream");
+        assert!(!saved.active().online_hotwords_enabled);
     }
 
     #[test]

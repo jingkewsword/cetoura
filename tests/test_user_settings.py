@@ -46,6 +46,22 @@ class UserSettingsTests(unittest.TestCase):
         c.native_settings.devices = [("系统默认", None)]
         return c
 
+    def test_timing_settings_survive_restart_without_recordings_or_transcripts(self):
+        for legacy in ({}, {"log_timing": "true"}):
+            config.save(legacy)
+            c = self.controller()
+            self.assertFalse(c.native_settings._snapshot()["log_timing"])
+        for enabled in (True, False):
+            c.register_hotkeys = c.reload_model = Mock()
+            values = c.native_settings._snapshot()
+            c.native_settings._apply(dict(values, log_timing=enabled))
+            self.assertEqual(c.timings.period is not None, enabled)
+            c = self.controller()
+            self.assertEqual(c.timings.period is not None, enabled)
+            self.assertEqual(c.cfg["log_timing"], enabled)
+            self.assertFalse(c.cfg["debug_capture"] or c.cfg["log_transcript"])
+            self.assertFalse((self.first / "logs/timing.jsonl").exists())
+
     def test_shared_archive_survives_new_program_and_capture_toggle(self):
         sys.executable = str(self.first / "cetoura-0.0.3-abcdef1.exe")
         config.save(dict(config.DEFAULTS, debug_capture=True, debug_keep=17, trim_period=True,

@@ -54,6 +54,8 @@ def _profile_snapshot(p, cfg):
                 workspace=p.get("workspace", ""), url=_public_url(p.get("url", "http://127.0.0.1:8000/v1")),
                 model=p.get("model", ""), key="", has_key=has_key,
                 fallback=p.get("fallback", True), keep_dialect=p.get("keep_dialect", False),
+                online_hotwords_enabled=p.get("online_hotwords_enabled") is True,
+                online_hotwords=p.get("online_hotwords", ""),
                 **cleanup.options(p, cfg))
 
 
@@ -119,6 +121,11 @@ def _profile(row, old, *, validate):
         p.update(region=_text(row, "region", "北京"), workspace=_text(row, "workspace"),
                  keep_dialect=kind != "funasr" and _flag(row, "keep_dialect", False))
         address = ("region", "workspace")
+        if kind == "qwen_stream":
+            p.update(online_hotwords_enabled=_flag(row, "online_hotwords_enabled", False),
+                     online_hotwords=_text(row, "online_hotwords"))
+            if validate:
+                api.stream_vocabulary(p)
         if validate or key or p["workspace"]:
             api.endpoint(p)
     elif kind == "openai":

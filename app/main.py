@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio, cleanup, online_asr, envfile
+from . import audio, cleanup, online_asr, envfile, timing
 from . import config as cfg_mod
 from . import hotkeys
 from . import paths
@@ -97,11 +97,15 @@ def read_wav(path: Path) -> np.ndarray:
 
 # --------------------------------------------------------------------------
 class Controller:
+    _sample = timing.OFF
+
     def __init__(self, demo: bool = False):
         self.demo = demo
         self.timers = sched.scheduler()
         self.stopping = False
         self.cfg = cfg_mod.load(initialize=True)
+        self.timings = timing.TimingLog()
+        self.timings.enable(self.cfg.get("log_timing"))
         self.needs_setup = not demo and not online_asr.remote(self.cfg) and not online_asr.local_files(self.cfg)
         self.engine = AsrEngine(online_asr.local_config(self.cfg))
         self.recorder = audio.Recorder(self.cfg)
@@ -240,10 +244,12 @@ class Controller:
                 return
             self._finishing = None
             if cmd == "decode_error":
+                self._sample.finish("decode_error")
                 self._clear_capture()
                 self.overlay.flash(value)
             else:
                 original, text = value
+                self._sample.mark("received")
                 self.on_final(text)
                 if text:
                     self.last_dictation = original
@@ -287,11 +293,13 @@ class Controller:
                 if self.state == "recording":
                     self._press_time = when
             elif self.state == "recording" and mode in ("toggle", "hybrid"):
+                self._sample.mark("request", when)
                 self.stop_recording()
         elif self._press_time is not None:
             duration = when - self._press_time
             self._press_time = None
             if mode == "hold" or (mode == "hybrid" and duration >= hotkeys.HOLD_SECONDS):
+                self._sample.mark("request", when)
                 self.stop_recording()
 
     # -- 录音流程 ------------------------------------------------------
@@ -303,12 +311,18 @@ class Controller:
             self.recorder.cfg = self.cfg
             self.session += 1
             session = self.session
+            self._live = None
+            if self.cfg.get("log_timing") is True:
+                self._sample = self.timings.begin(online_asr.active(self.cfg))
+
             def partial(text):
                 self.post("partial", (session, text))
 
             show_partial = self.cfg.get("partial_enabled")
             if online_asr.streaming(self.cfg):
-                self._live = online_asr.start_stream(online_asr.active(self.cfg), partial if show_partial else None)
+                self._live = online_asr.start_stream(
+                    online_asr.active(self.cfg), partial if show_partial else None,
+                    timing=None if self._sample is timing.OFF else self._sample)
                 poll_local = False
             else:
                 preview = self.engine.new_preview() if show_partial else None
@@ -318,12 +332,14 @@ class Controller:
                 poll_local = show_partial and preview is None
             self.recorder.start(self._live.feed)
         except (ModelMissing, online_asr.RecognitionError) as exc:
+            self._sample.finish("start_error")
             if self._live:
                 self._live.cancel()
                 self._live = None
             self.post("error", str(exc))
             return
         except Exception as exc:  # noqa: BLE001
+            self._sample.finish("start_error")
             if self._live:
                 self._live.cancel()
                 self._live = None
@@ -344,11 +360,14 @@ class Controller:
         if self.state != "recording":
             return
         self._press_time = None
+        self._sample.mark("stop")
         samples = self.recorder.stop()
+        self._sample.mark("stopped")
         live, self._live = self._live, None
         self.state = "decoding"
         tray_mod.set_state(self.tray, False)
         if samples.size < audio.SAMPLE_RATE * 0.25 and not self._last_partial:
+            self._sample.finish("short")
             live.cancel()
             log.info("录音太短（%.2fs），忽略", samples.size / audio.SAMPLE_RATE)
             self.overlay.flash("（录音太短）")
@@ -360,6 +379,7 @@ class Controller:
                  samples.size / audio.SAMPLE_RATE, rms, peak, bool(self._last_partial))
         # 静音判定：默认门限很低；只要「实时结果出现过」或「有明显峰值」就不拦
         if not self._last_partial and rms < float(self.cfg.get("min_rms", 0.0015)) and peak < 0.02:
+            self._sample.finish("silent")
             live.cancel()
             log.info("低于静音门限（rms=%.5f），忽略", rms)
             self.overlay.flash("（没听到声音）")
@@ -367,10 +387,12 @@ class Controller:
             return
         self.overlay.show_busy()
         self._finishing = live
-        threading.Thread(target=self._decode_worker, args=(samples, live, self.session), daemon=True).start()
+        threading.Thread(target=self._decode_worker, args=(samples, live, self.session, self._sample),
+                         daemon=True).start()
         log.info("结束录音，%.1fs", samples.size / audio.SAMPLE_RATE)
 
     def _clear_capture(self):
+        self._sample = timing.OFF
         self.session += 1
         self.paste_target = None
         self.pending_text = ""
@@ -382,6 +404,7 @@ class Controller:
         if self.state not in ("recording", "decoding", "awaiting_confirm"):
             return
         recording = self.state == "recording"
+        self._sample.finish("cancelled")
         self._clear_capture()
         if recording:
             self.recorder.stop()
@@ -393,12 +416,22 @@ class Controller:
         self.overlay.flash("已取消")
         log.info("用户取消")
 
-    def _decode_worker(self, samples: np.ndarray, live, session: int) -> None:
+    def _decode_worker(self, samples: np.ndarray, live, session: int, sample=timing.OFF) -> None:
         def current():
             return session == self.session and self.state == "decoding"
 
         if not current():
             return
+        sample.mark("decode")
+
+        def retry():
+            sample.mark("attempted")
+            sample.mark("retry")
+            try:
+                return self.engine.decode(samples)
+            finally:
+                sample.mark("retried")
+
         try:
             profile = online_asr.active(self.cfg)
             local_retry = False
@@ -419,7 +452,7 @@ class Controller:
                         return
                     self.post("decode_notice", (session, f"{exc}，改用本地识别"))
                     local_retry = True
-                    raw = self.engine.decode(samples)
+                    raw = retry()
             elif live is not None:
                 try:
                     raw = live.finish()
@@ -427,9 +460,11 @@ class Controller:
                     if not current():
                         return
                     log.exception("后台定稿出错，使用完整录音重新分段")
-                    raw = self.engine.decode(samples)
+                    raw = retry()
             else:
                 raw = self.engine.decode(samples)
+            sample.mark("attempted")
+            sample.mark("recognized")
             if not current():
                 return
             mode = cleanup.mode_for(profile)
@@ -466,6 +501,7 @@ class Controller:
                 text = cleanup.trim_ending(text)
             if not current():
                 return
+            sample.mark("processed")
             if text and self.cfg.get("debug_capture", False):
                 self.archive.save(samples, text, {
                     "asr_kind": profile["kind"],
@@ -482,9 +518,11 @@ class Controller:
                     "clean_repeats": bool(profile.get("clean_repeats")),
                 })
             if current():
+                sample.mark("queued")
                 self.post("final", (session, (original, text)))
         except Exception as exc:
             if current():
+                sample.mark("attempted")
                 log.warning("识别失败：%s", type(exc).__name__)
                 detail = str(exc) if isinstance(exc, (online_asr.RecognitionError, ModelMissing)) else "请检查模型或服务配置"
                 self.post("decode_error", (session, f"识别失败：{detail}"))
@@ -497,25 +535,34 @@ class Controller:
 
     def on_final(self, text: str) -> None:
         if not text:
+            self._sample.finish("empty")
             self._clear_capture()
             self.overlay.flash("（没识别出内容）")
             return
         if self.cfg.get("paste", True):
             self.deliver(text)
         else:
+            self._sample.mark("waiting")
             self.pending_text = text
             self.state = "awaiting_confirm"
             self.overlay.show_confirm(text)
             self._log_result("待确认", text)
 
     def deliver(self, text: str) -> None:
-        reason = self.paste(text, self.paste_target)
+        self._sample.mark("write")
+        try:
+            reason = self.paste(text, self.paste_target)
+        except Exception:
+            self._sample.finish("write_error")
+            raise
         if reason == "clipboard":
+            self._sample.mark("waiting")
             self.pending_text = text
             self.state = "awaiting_confirm"
             self.overlay.show_confirm(text)
             log.warning("剪贴板不可用，保留识别结果待重试")
             return
+        self._sample.finish("copied" if reason else "sent")
         self._clear_capture()
         if reason:
             self.overlay.flash(reason)
@@ -741,6 +788,8 @@ class Controller:
             self.post("notice", "配置已保存，旧密钥未能从 .env 清除")
         self.lexicon_path, self.lexicon = target, lexicon
         self.cfg = new_cfg
+        self.timings.enable(new_cfg.get("log_timing"))
+        self._sample = timing.OFF
         self.engine.cfg = online_asr.local_config(new_cfg)
         self.recorder.cfg = self.cfg
         self.overlay.cfg = self.cfg
@@ -832,6 +881,7 @@ class Controller:
 
     # -- 退出 ----------------------------------------------------------
     def quit(self) -> None:
+        self._sample.finish("quit")
         if self.native_settings:
             self.native_settings.close()
         self.session += 1
@@ -858,6 +908,7 @@ class Controller:
         except Exception:
             pass
         log.info("退出")
+        self.timings.shutdown()
         self.stopping = True
         for event in self.timers.queue:
             self.timers.cancel(event)

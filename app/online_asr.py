@@ -40,6 +40,26 @@ def streaming(cfg):
     return active(cfg)["kind"] in STREAM_KINDS
 
 
+def stream_vocabulary(profile):
+    """千问流式即时热词。仅采纳当前方案明确启用的词，不读取任何词库。"""
+    if profile["kind"] != "qwen_stream" or profile.get("online_hotwords_enabled") is not True:
+        return {}
+    value = profile.get("online_hotwords")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("开启在线热词后，请填写本方案的词条。")
+    words = {}
+    for item in re.split("[,，、]", value):
+        word = item.strip()
+        if not word or not item.isprintable() or not any(c.isalnum() for c in word):
+            raise ValueError("请用逗号分隔在线热词，不能有空词、控制字符或纯符号。")
+        if (len(word.split()) > 7 if word.isascii() else len(word) > 15):
+            raise ValueError("在线热词含非 ASCII 字符时限 15 字符，纯 ASCII 词组最多 7 段。")
+        words[word] = 4
+    if len(words) > 2000:
+        raise ValueError("每套方案最多 2000 个不同的在线热词。")
+    return words
+
+
 def local_config(cfg):
     if remote(cfg):
         return dict(cfg, final_backend="cpu", qwen_final=False,
@@ -153,7 +173,7 @@ def _read_text(response, qwen):
     return text.strip()
 
 
-def start_stream(p, on_preview=None, *, key=None, probe=False, cancel_event=None):
+def start_stream(p, on_preview=None, *, key=None, probe=False, cancel_event=None, timing=None):
     from .realtime_asr import RealtimeSession
     try:
         endpoint(p)
@@ -163,7 +183,7 @@ def start_stream(p, on_preview=None, *, key=None, probe=False, cancel_event=None
         raise RecognitionError("请检查听写方案的地域、业务空间和密钥") from None
     if not isinstance(key, str) or not re.fullmatch(r"[!-~]+", key):
         raise RecognitionError("请在听写方案里重新填写 API Key")
-    return RealtimeSession(p, key, on_preview, probe=probe, cancel_event=cancel_event)
+    return RealtimeSession(p, key, on_preview, probe=probe, cancel_event=cancel_event, timing=timing)
 
 
 def transcribe(p, samples, key=None, *, probe=False, cancel_event=None):

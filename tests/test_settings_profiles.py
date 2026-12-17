@@ -56,6 +56,42 @@ class ProfileTests(unittest.TestCase):
         envfile.remove_asr_keys(cfg, saved)
         self.assertEqual(envfile.read(), {cfg["llm_qwen_ref"]: "dummy-text"})
 
+    def test_online_terms_round_trip_only_in_selected_profile(self):
+        self.cfg.update(qwen_hotwords="本地词", model_dir=str(self.root))
+        self.row.update(kind="qwen_stream", online_hotwords_enabled=True,
+                        online_hotwords="云棉、澜霁,云棉，Demo Service")
+        self.data.update(cleanup="raw")
+        self.data["asr_profiles"].append(dict(self.row, name="另一个", id="new-two",
+                                              online_hotwords="其它方案", online_hotwords_enabled=False))
+        cfg, keys = prepare(self.cfg, self.data)
+        envfile.upsert(keys)
+        with patch("app.paths.base_dir", return_value=self.root), patch(
+                "app.paths.dsh_model_candidates", return_value=[self.root] * 2):
+            config.save(cfg)
+            cfg = config.load()
+        self.assertEqual(api.active(cfg)["edit_mode"], "raw")
+        self.assertEqual(api.stream_vocabulary(api.active(cfg)), {"云棉": 4, "澜霁": 4, "Demo Service": 4})
+        data = snapshot(cfg)
+        data["asr_active"] = data["asr_profiles"][2]["id"]
+        other, _ = prepare(cfg, data)
+        self.assertEqual(api.stream_vocabulary(api.active(other)), {})
+        self.assertEqual(api.active(other)["online_hotwords"], "其它方案")
+        self.assertEqual(other["qwen_hotwords"], "本地词")
+
+    def test_online_term_limits_and_safe_errors(self):
+        self.row.update(kind="qwen_stream", online_hotwords_enabled=True)
+        for value in (None, "", "隐词,,词", "隐词\n词", "隐词" * 8, "a b c d e f g h",
+                      ",".join(str(i) for i in range(2001))):
+            self.row["online_hotwords"] = value
+            with self.assertRaises(ValueError) as error:
+                prepare(self.cfg, self.data)
+            self.assertNotIn("隐词", str(error.exception))
+        self.row.update(online_hotwords="a b c d e f g," + "词" * 15)
+        self.assertEqual(len(api.stream_vocabulary(prepare_probe(self.cfg, self.data)[0])), 2)
+        self.row["online_hotwords_enabled"] = 1
+        with self.assertRaises(ValueError):
+            prepare(self.cfg, self.data)
+
     def test_probe_checks_only_selected_endpoint(self):
         self.data.update(provider="invalid", llm_timeout=0, cleanup="other")
         self.data["asr_profiles"][0]["name"] = ""

@@ -55,6 +55,7 @@ DEFAULTS: dict = {
     "debug_capture": False,
     "debug_keep": 100,
     "log_transcript": False,
+    "log_timing": False,
     # LLM 后处理（默认关闭；key 复用 DSH）
     "llm_enabled": False,
     "llm_task": "none",
@@ -138,6 +139,7 @@ def load(*, initialize: bool = False) -> dict:
     elif paths.packaged():
         initial, source_env = _first_run(path)
         cfg.update(initial)
+    cfg["log_timing"] = cfg.get("log_timing") is True
     # 旧版会把默认值 portable 也写进配置。只有用户主动切换后才固定便携位置。
     if cfg.get("dict_location") != "user" and not (
             cfg.get("dict_location") == "portable" and cfg.get("dict_location_explicit") is True):
