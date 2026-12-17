@@ -17,16 +17,29 @@ def run():
     sys.path.insert(0, str(ROOT))
     import numpy as np
     import torch
-    from native_asr import FP16
+    from native_asr import FP16, _backend
 
-    name = {"cuda06": "qwen-fp16", "cuda17": "qwen-17-fp16"}[sys.argv[1]]
+    args = sys.argv[1:]
+    standby = args[0] == "--standby"
+    if standby:
+        args = args[1:]
+    backend = args[0]
+    name = {"cuda06": "qwen-fp16", "cuda17": "qwen-17-fp16"}[backend]
     torch.set_num_threads(4)
-    model = FP16(Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / name)
+    pipe = sys.stdin.buffer
+    if standby:
+        _backend()
+        if torch.cuda.is_initialized():
+            raise RuntimeError("Unexpected CUDA initialization in standby")
+        send(standby=backend, protocol=1)
+        # EOF (including a parent crash) must never start model loading.
+        if pipe.read(1) != b"R":
+            return
+    model = FP16(Path(args[1]) if len(args) > 1 else ROOT / name)
     model.decode(np.zeros(16000, dtype=np.float32))
     if model.last_mode != "graph":
         raise RuntimeError("Graph warmup failed")
-    send(ready=sys.argv[1], protocol=1)
-    pipe = sys.stdin.buffer
+    send(ready=backend, protocol=1)
     while header := pipe.read(8):
         seq, count = struct.unpack("<II", header)
         if not 0 < count <= 13 * 16000:
