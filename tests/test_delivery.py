@@ -1,5 +1,6 @@
 """Regression checks for routing, cancellation and foreground delivery."""
 
+from contextlib import nullcontext
 import ctypes
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from app import config, dictation_stats, hotkeys, online_asr, paths, winutil
+from app import config, dictation_stats, hotkeys, online_asr, pasteboard, paths, winutil
 from app.main import Controller
 from app import settings_profiles
 
@@ -593,6 +594,60 @@ class ModeTests(unittest.TestCase):
             self.assertEqual(c.last_output, "鲸" * 80)
             c.after.assert_any_call(30000, c._expire_clipboard, self.install.return_value)
             self.assertIn("30 秒内粘贴", c.overlay.flash.call_args.args[0])
+        self.keys.assert_not_called()
+
+    @patch("app.main.time.monotonic", return_value=100)
+    def test_manual_paste_can_be_replaced_before_expiry(self, clock):
+        c = self.c
+        c.cfg["delivery_mode"] = "paste"
+        first = pasteboard.TemporaryText(10, 11, b"original")
+        second = pasteboard.TemporaryText(20, 21, b"original")
+        with patch.object(pasteboard, "_locked", return_value=nullcontext()), \
+                patch.object(pasteboard, "_write") as write, \
+                patch.object(pasteboard, "user") as user:
+            def install(text):
+                token = first if text == "第一段" else second
+                if token is second:
+                    write.assert_called_once_with(b"original")
+                user.GetClipboardOwner.return_value = token.hwnd
+                user.GetClipboardSequenceNumber.return_value = token.sequence
+                return token
+
+            self.install.side_effect = install
+            self.assertIn("30 秒内粘贴", c.paste("第一段", TARGET))
+            clock.return_value = 102
+            self.assertIn("30 秒内粘贴", c.paste("第二段", TARGET))
+            c.after.assert_any_call(30000, c._expire_clipboard, first)
+            c.after.assert_any_call(30000, c._expire_clipboard, second)
+            clock.return_value = 130
+            c._expire_clipboard(first)
+            self.assertIs(c._temporary, second)
+            write.assert_called_once_with(b"original")
+        self.keys.assert_not_called()
+
+    @patch("app.main.time.sleep")
+    @patch("app.main.time.monotonic", return_value=100)
+    def test_quit_after_manual_paste_does_not_wait_or_overwrite(self, clock, sleep):
+        c = self.c
+        c.cfg["delivery_mode"] = "paste"
+        c.native_settings = c._live = None
+        c.timings, c.timers = Mock(), Mock(queue=[])
+        token = self.install.return_value = pasteboard.TemporaryText(10, 11, b"original")
+        with patch.object(pasteboard, "_locked", return_value=nullcontext()), \
+                patch.object(pasteboard, "_write") as write, \
+                patch.object(pasteboard, "user") as user:
+            user.GetClipboardOwner.return_value = token.hwnd
+            user.GetClipboardSequenceNumber.return_value = token.sequence
+            self.assertIn("30 秒内粘贴", c.paste("旧听写", TARGET))
+            clock.return_value = 102
+            # 同一窗口所有者的新序号也不是这次临时复制。
+            user.GetClipboardSequenceNumber.return_value += 1
+            c.quit()
+            sleep.assert_not_called()
+            write.assert_not_called()
+            user.DestroyWindow.assert_called_once()
+        self.assertTrue(c.stopping)
+        self.assertIsNone(c._temporary)
         self.keys.assert_not_called()
 
     def test_auto_paste_threshold_and_delayed_restore(self):

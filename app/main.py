@@ -100,7 +100,7 @@ def read_wav(path: Path) -> np.ndarray:
 class Controller:
     _sample = timing.OFF
     _stats = None
-    _paste_until = 0.0
+    _auto_paste_until = 0.0
     LAST_OUTPUT_SECONDS = 180
 
     def _settle(self, outcome, chars=0):
@@ -826,7 +826,8 @@ class Controller:
         except (OSError, UnicodeError):
             return winutil.InputIssue.CLIPBOARD_BUSY
         self._temporary = token
-        delay = 0
+        manual = False
+        auto_delay = 0
         try:
             # 快照可能等待其他应用。再次核实目标、权限及控件状态。
             if winutil.input_target() != target:
@@ -843,7 +844,9 @@ class Controller:
             if edit == winutil.InputIssue.MANUAL:
                 if fresh is not None:
                     return fresh if isinstance(fresh, str) else winutil.InputIssue.CHANGED
-                delay = 30000
+                # 只安排兜底恢复，下一段上屏或退出仍可提前安全恢复。
+                self.after(30000, self._expire_clipboard, token)
+                manual = True
                 return "已临时复制，请在 30 秒内粘贴"
             if edit == winutil.InputIssue.SHORTCUT:
                 if fresh is not None:
@@ -851,12 +854,12 @@ class Controller:
                 if hotkeys.user32.GetAsyncKeyState(0x56) & hotkeys.DOWN:
                     return winutil.InputIssue.MODIFIERS
                 # SendInput 只确认事件入队，浏览器可能稍后才读取剪贴板。
-                delay = 300
+                auto_delay = 300
                 try:
                     hotkeys.send_paste()
                 except hotkeys.IncompleteInput as exc:
                     if not exc.sent:
-                        delay = 0
+                        auto_delay = 0
                         return winutil.InputIssue.REJECTED
                     return winutil.InputIssue.PARTIAL
                 except OSError:
@@ -872,16 +875,16 @@ class Controller:
                 token.wait_for = fresh.hwnd
             return result
         finally:
-            if delay:
-                self._paste_until = time.monotonic() + delay / 1000
-                self.after(delay, self._expire_clipboard, token)
-            else:
+            if auto_delay:
+                self._auto_paste_until = time.monotonic() + auto_delay / 1000
+                self.after(auto_delay, self._expire_clipboard, token)
+            elif not manual:
                 self._expire_clipboard(token)
 
     def _restore_clipboard(self):
         token = getattr(self, "_temporary", None)
         if token is not None:
-            if time.monotonic() < self._paste_until:
+            if time.monotonic() < self._auto_paste_until:
                 return False
             if token.wait_for and token.current() and not winutil.paste_finished(token.wait_for):
                 return False
@@ -1111,7 +1114,7 @@ class Controller:
     # -- 退出 ----------------------------------------------------------
     def quit(self) -> None:
         self._sample.finish("quit")
-        remaining = self._paste_until - time.monotonic()
+        remaining = self._auto_paste_until - time.monotonic()
         if remaining > 0:
             time.sleep(remaining)
         if not self._restore_clipboard():
