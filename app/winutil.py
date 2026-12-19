@@ -29,7 +29,11 @@ SW_SHOWNORMAL = 1
 
 
 class InputIssue(StrEnum):
+    CHOOSE = "选择长文输入方式"
+    CANCELLED = "已取消上屏"
+    MANUAL = "手动粘贴"
     SHORTCUT = "快捷键粘贴"
+    SENT_UNCONFIRMED = "已发送粘贴，尚未确认，请核对原框"
     CHANGED = "焦点已变，未输入"
     MISSING = "找不到输入框"
     MODIFIERS = "组合键未松开"
@@ -175,6 +179,15 @@ def paste_finished(hwnd: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def choose_long_input() -> bool:
+    # 默认选“否”，不把定稿正文放进系统对话框。
+    return user32.MessageBoxW(
+        None, "当前输入框无法直接整段插入。临时复制后，请在 30 秒内自行粘贴。\n"
+        "临时内容排除 Windows 历史和云同步，第三方剪贴板管理器仍可能读取。\n"
+        "是否临时使用剪贴板？选“否”只在内存中保留定稿。",
+        "鲸尾 · 长文上屏", 0x4 | 0x100 | 0x30 | 0x40000) == 6
 
 
 class MONITORINFO(ctypes.Structure):

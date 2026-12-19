@@ -613,9 +613,11 @@ class Controller:
             log.warning("剪贴板不可用，保留识别结果待重试")
             return
         # InputIssue 也是字符串，不能把部分输入或未确认当成已复制。
+        # 未确认沿用统计的 failed 桶（界面为“失败／未确认”），保留次数和在线用量。
         if isinstance(reason, winutil.InputIssue):
-            self._sample.finish("write_error")
-            self._settle("failed")
+            cancelled = reason == winutil.InputIssue.CANCELLED
+            self._sample.finish("cancelled" if cancelled else "write_error")
+            self._settle("cancelled" if cancelled else "failed")
         else:
             self._sample.finish("copied" if reason else "sent")
             self._settle("success", len(text))
@@ -761,11 +763,18 @@ class Controller:
             return winutil.InputIssue.INVALID
         mode = self.cfg.get("delivery_mode", "smart")
         reason = self._type_text(text, target, mode)
-        if isinstance(reason, winutil.EditReplacement) or reason == winutil.InputIssue.SHORTCUT:
+        if reason == winutil.InputIssue.CHOOSE:
+            if not winutil.choose_long_input():
+                return winutil.InputIssue.CANCELLED
+            # 对话框关闭后重新核对焦点；旧智能模式仍由用户手动粘贴。
+            mode = "paste"
+            reason = self._type_text(text, target, mode)
+        if (isinstance(reason, winutil.EditReplacement)
+                or reason in (winutil.InputIssue.MANUAL, winutil.InputIssue.SHORTCUT)):
             return self._paste_once(text, target, reason)
         if not reason:
             return None
-        if mode != "smart" or self._long_text(text):
+        if mode not in ("smart", "smart_paste") or self._long_text(text):
             return reason
         if reason in (winutil.InputIssue.PASSWORD, winutil.InputIssue.UNAVAILABLE,
                       winutil.InputIssue.PARTIAL, winutil.InputIssue.UNCERTAIN):
@@ -801,6 +810,11 @@ class Controller:
                 return winutil.InputIssue.CHANGED
             if not token.current():
                 return winutil.InputIssue.CLIPBOARD_BUSY
+            if edit == winutil.InputIssue.MANUAL:
+                if fresh is not None:
+                    return fresh if isinstance(fresh, str) else winutil.InputIssue.CHANGED
+                delay = 30000
+                return "已临时复制，请在 30 秒内粘贴"
             if edit == winutil.InputIssue.SHORTCUT:
                 if fresh is not None:
                     return fresh if isinstance(fresh, str) else winutil.InputIssue.CHANGED
@@ -817,7 +831,8 @@ class Controller:
                     return winutil.InputIssue.PARTIAL
                 except OSError:
                     return winutil.InputIssue.UNCERTAIN
-                return None
+                # 入队只证明发送动作；网站可能拦截、截断或延迟消费。
+                return winutil.InputIssue.SENT_UNCONFIRMED
             if (not isinstance(fresh, winutil.EditReplacement)
                     or edit.selection != fresh.selection or edit.initial_length != fresh.initial_length
                     or edit.buffer.value != fresh.buffer.value):
@@ -890,7 +905,7 @@ class Controller:
             return winutil.InputIssue.CHANGED
         if winutil.needs_admin_for_foreground():
             return winutil.InputIssue.DENIED
-        use_paste = mode == "paste" or (mode == "smart" and Controller._long_text(text))
+        use_paste = mode == "paste" or (mode in ("smart", "smart_paste") and Controller._long_text(text))
         edit = winutil.prepare_input(target, text, allow_paste=use_paste)
         if isinstance(edit, str):
             return edit
@@ -899,12 +914,14 @@ class Controller:
         if winutil.input_target() != target:
             return winutil.InputIssue.CHANGED
         if isinstance(edit, winutil.EditReplacement):
-            if mode == "smart":
+            if mode in ("smart", "smart_paste"):
                 return edit.replace()
             if mode == "paste":
                 return edit
         if use_paste:
-            return winutil.InputIssue.SHORTCUT
+            if mode == "smart":
+                return winutil.InputIssue.CHOOSE
+            return winutil.InputIssue.SHORTCUT if mode == "smart_paste" else winutil.InputIssue.MANUAL
         try:
             hotkeys.send_text(text)
         except ValueError:

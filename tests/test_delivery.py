@@ -472,11 +472,12 @@ class NativeEditTests(unittest.TestCase):
     @patch("app.pasteboard.TemporaryText.install")
     @patch("app.hotkeys.user32.SendInput", return_value=4)
     def test_chromium_shortcut_but_no_console_paste(self, send, install):
+        self.c.cfg["delivery_mode"] = "smart_paste"
         for name in ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "Chrome_RenderWidgetHostHWND"):
             self.user.GetClassNameW.side_effect = lambda hwnd, buf, size: setattr(buf, "value", name) or len(name)
             result = self.c.paste("鲸" * 80, TARGET)
             if name.startswith("Chrome"):
-                self.assertIsNone(result)
+                self.assertEqual(result, winutil.InputIssue.SENT_UNCONFIRMED)
                 send.assert_called_once()
             else:
                 self.assertEqual(result, winutil.InputIssue.BLOCKED)
@@ -504,20 +505,44 @@ class ModeTests(unittest.TestCase):
         self.install = self.enterContext(patch("app.pasteboard.TemporaryText.install"))
         self.install.return_value.wait_for = None
         self.keys = self.enterContext(patch("app.hotkeys.user32.SendInput", return_value=4))
+        self.choose = self.enterContext(patch("app.winutil.choose_long_input", return_value=False))
+
+    def test_legacy_modes_keep_manual_paste_and_smart_consent(self):
+        self.c._stats = stats = Mock()
+        self.c.deliver("鲸" * 80)
+        self.choose.assert_called_once()
+        stats.finish.assert_called_once_with("cancelled", 0)
+        self.install.assert_not_called()
+        self.keys.assert_not_called()
+        self.choose.return_value = True
+        for mode in ("smart", "paste"):
+            c = controller()
+            c.cfg["delivery_mode"] = mode
+            c.deliver("鲸" * 80)
+            self.assertEqual(c.last_output, "鲸" * 80)
+            c.after.assert_called_once_with(30000, c._expire_clipboard, self.install.return_value)
+            self.assertIn("30 秒内粘贴", c.overlay.flash.call_args.args[0])
+        self.keys.assert_not_called()
 
     def test_auto_paste_threshold_and_delayed_restore(self):
         self.c.paste("鲸" * 79, TARGET)
         self.send.assert_called_once_with("鲸" * 79)
         self.install.assert_not_called()
         self.keys.assert_not_called()
-        for mode, text in (("smart", "鲸" * 80), ("smart", "换\n行"), ("paste", "短")):
+        for mode, text in (("smart_paste", "鲸" * 80), ("smart_paste", "换\n行")):
             c = controller()
             c.cfg["delivery_mode"] = mode
+            c._stats, c._sample = Mock(), Mock()
+            stats = c._stats
             self.keys.reset_mock()
             token = self.install.return_value
             token.reset_mock()
             with patch("app.main.time.monotonic", return_value=1) as clock:
                 c.deliver(text)
+                c.confirm_action()
+                stats.finish.assert_called_once_with("failed", 0)
+                self.assertEqual(c.last_output, text)
+                self.assertIn("尚未确认", c.overlay.flash.call_args.args[0])
                 self.install.assert_called_with(text)
                 self.keys.assert_called_once()
                 count, events, _ = self.keys.call_args.args
@@ -535,6 +560,7 @@ class ModeTests(unittest.TestCase):
         self.copy.assert_not_called()
 
     def test_recheck_before_shortcut(self):
+        self.c.cfg["delivery_mode"] = "smart_paste"
         text = "鲸" * 80
         self.c.paste(text, None)
         self.install.assert_not_called()
@@ -557,6 +583,7 @@ class ModeTests(unittest.TestCase):
     def test_partial_shortcut_releases_only_and_preserves_output(self):
         for sent, releases in ((0, []), (1, [17]), (2, [86, 17]), (3, [17])):
             c = controller()
+            c.cfg["delivery_mode"] = "smart_paste"
             self.keys.reset_mock()
             self.keys.side_effect = [sent] + [1] * len(releases)
             c.deliver("鲸" * 80)

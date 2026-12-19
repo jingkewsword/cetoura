@@ -24,7 +24,7 @@ FLAGS = ("paste", "trim_period", "llm_enabled", "normalize_numbers", "normalize_
          "save_audio", "save_transcript", "log_timing", "dictation_stats")
 LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
 PROBE_TIMEOUT = 10
-DELIVERY_MODES = ("smart", "keyboard", "paste")
+DELIVERY_MODES = ("smart", "keyboard", "paste", "smart_paste")
 
 
 def snapshot(cfg, status, devices=None, archive_status=""):
