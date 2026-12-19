@@ -83,3 +83,36 @@ python -B -m tools.replay_cleanup "$HOME\private\cetoura-check.jsonl"
 按整条文本精确匹配，不估算日常正确率。第 27 行同一段内部的错问号未修，第 48 行仍误合并“用什么？版本过期了没？”。第 38 行两边都不完全正确：基线吞了换行，候选保留了换行却漏删引文外的“呃”。这类结果单列为 `changed_wrong`，不能算修好。
 
 本机先标注一批真实问题，再补同类的正确对照；留出未参与调规则的一组。优先查看 `regressed`（原本正确变错）和 `changed_wrong`，再看 `fixed` 与 `both_wrong`。检查真问句、否定、改口、引文和技术名词是否被改意；保留错误行号和脱敏最小复现，不提交个人原文。通过真实对照后再考虑接入客户端。
+
+
+## 从指定 WAV 准备本机回测样本
+
+`capture_cleanup_case` 只读取命令指定的一份已有 WAV，用现有本地 CPU 模型重跑 `LiveTranscript`，将整理前的有序 `parts` 写入一个新的私有 JSONL。它不打开麦克风、不扫描归档、不读取应用配置和词库、不下载模型，也不调用在线服务。输出只含分段文本及引擎、语言说明，不复制音频或保存文件路径。应用的录音保留设置和生产整理规则保持原样。
+
+```powershell
+python -B -m tools.capture_cleanup_case "$HOME\private\case.wav" --model-dir "D:\models\sensevoice" --output "$HOME\private\case-to-label.jsonl"
+```
+
+输入须为 16 kHz、单声道、16 位 PCM WAV；工具拒绝其他格式，避免隐式重采样改变对照条件。默认 SenseVoice 的 `model.int8.onnx` 和 `tokens.txt`；Paraformer 可加 `--engine paraformer`，文件名可显式传 `--model-file`、`--tokens-file`。当前桥接仅做 CPU 定稿，不测 CUDA、在线分段或实时预览。
+
+输出的 `reference` 初始为 `null`。先听原句并人工填写预期文本，再运行：
+
+```powershell
+python -B -m tools.replay_cleanup "$HOME\private\case-to-label.jsonl"
+```
+
+未填人工参考时回放会提示对应行，已有输出文件不会覆盖。文本含个人内容时留在仓库外；查看差异仍须显式加 `--show-text`。不要用候选整理结果自动填参考答案。
+
+这次重解码得到的是**本次模型运行的原始分段**。旧录音归档若只留了拼接文本，就无法还原当时模型版本、回退引擎与原始分段；不能把重新识别当作历史运行的逐字复现。诊断历史错误时应优先使用已保存的真实原始分段；重解码样本另作新样本评估。
+
+`tools/question_check_pairs.jsonl` 是 8 条人工构造的连续问句/续句检查，其中保留此前已知的“用什么？版本过期了没？”缺口，并加入新对照。它不是独立实机验证集。运行以下命令可查看当前候选对同类问题的表现；本轮不根据这些题目直接改生产标点规则：
+
+```powershell
+python -B -m tools.replay_cleanup tools/question_check_pairs.jsonl --show-text
+python -B -m unittest discover -s tests -p "test_capture_cleanup_case.py" -v
+```
+
+桥接验证使用程序生成的 PCM 和假的解码返回值，只检查真实切段队列的先后与完整性、人工参考门槛、输出防覆盖和格式拒绝。真实识别与本机使用效果仍待用户选定样本后验证。
+
+
+本轮云端 Python 3.12 定向验证：桥接 3 项、既有回放 4 项通过；新 8 条对照中基线符合 4 条、候选符合 5 条，新增修复 1 条，双方仍误合并 3 条（第 1、3、4 行）。三条分别是“版本过期了没”“模型下载完了没”“方案不支持离线吗”的独立问题。候选对连续问句的保护仍不完整，继续保留研究分支与人工参考门槛。未加载真实模型，也未读取任何个人 WAV。

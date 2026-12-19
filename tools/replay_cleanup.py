@@ -67,10 +67,12 @@ def cases(path):
                 parts, ref = obj["parts"], obj["reference"]
                 if (not isinstance(parts, list) or not parts
                         or not all(isinstance(p, str) and p.strip() for p in parts)
-                        or not isinstance(ref, str)):
+                        or (ref is not None and not isinstance(ref, str))):
                     raise ValueError
             except (TypeError, KeyError, ValueError):
                 raise ValueError(f"Invalid parts/reference at line {number}") from None
+            if ref is None:
+                raise ValueError(f"Human reference required at line {number}")
             yield number, tuple(parts), ref
 
 
