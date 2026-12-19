@@ -100,6 +100,8 @@ def read_wav(path: Path) -> np.ndarray:
 class Controller:
     _sample = timing.OFF
     _stats = None
+    _auto_paste_until = 0.0
+    LAST_OUTPUT_SECONDS = 180
 
     def _settle(self, outcome, chars=0):
         stats, self._stats = self._stats, None
@@ -124,6 +126,8 @@ class Controller:
         self.archive = Archive.for_settings(self.cfg)
         self.last_dictation = ""
         self.last_output = ""
+        self._last_output_until = None
+        self._pending_delivery_retry = False
         self._temporary = None
         self.capturing_key = False
         self._press_time = None
@@ -274,8 +278,9 @@ class Controller:
         elif cmd == "copy_last" and self.state == "idle":
             if self.cfg.get("delivery_mode") == "keyboard":
                 self.overlay.flash("模拟键盘模式不使用剪贴板")
-            elif not self.last_output:
-                self.overlay.flash("还没有定稿")
+            elif not self.can_copy_last():
+                self._expire_last_output(self._last_output_until)
+                self.overlay.flash("没有可复制的定稿（仅保留 3 分钟）")
             elif self._copy_text(self.last_output):
                 self.overlay.flash("已复制上一段定稿")
             else:
@@ -410,6 +415,7 @@ class Controller:
             log.info("录音太短（%.2fs），忽略", samples.size / audio.SAMPLE_RATE)
             self.overlay.flash("（录音太短）")
             self.state = "idle"
+            tray_mod.refresh_menu(self.tray)
             return
         rms = self.recorder.rms(samples)
         peak = float(np.max(np.abs(samples))) if samples.size else 0.0
@@ -423,6 +429,7 @@ class Controller:
             log.info("低于静音门限（rms=%.5f），忽略", rms)
             self.overlay.flash("（没听到声音）")
             self.state = "idle"
+            tray_mod.refresh_menu(self.tray)
             return
         self.overlay.show_busy()
         self._finishing = live
@@ -435,6 +442,7 @@ class Controller:
         self.session += 1
         self.paste_target = None
         self.pending_text = ""
+        self._pending_delivery_retry = False
         self._press_time = None
         self.state = "idle"
         tray_mod.set_state(self.tray, False)
@@ -595,8 +603,25 @@ class Controller:
             self.overlay.show_confirm(text)
             self._log_result("待确认", text)
 
+    def _has_last_output(self) -> bool:
+        deadline = self._last_output_until
+        return bool(self.last_output and deadline is not None and time.monotonic() < deadline)
+
+    def can_copy_last(self) -> bool:
+        return (self.state == "idle" and self.cfg.get("delivery_mode") != "keyboard"
+                and self._has_last_output())
+
+    def _expire_last_output(self, deadline) -> None:
+        if deadline is not None and self._last_output_until == deadline and time.monotonic() >= deadline:
+            self.last_output = ""
+            self._last_output_until = None
+            tray_mod.refresh_menu(self.tray)
+
     def deliver(self, text: str) -> None:
-        self.last_output = text
+        if text and not self._pending_delivery_retry:
+            self.last_output = text
+            self._last_output_until = time.monotonic() + self.LAST_OUTPUT_SECONDS
+            self.after(self.LAST_OUTPUT_SECONDS * 1000, self._expire_last_output, self._last_output_until)
         self._sample.mark("write")
         try:
             reason = self.paste(text, self.paste_target)
@@ -607,11 +632,13 @@ class Controller:
         if reason == "clipboard":
             self._sample.mark("waiting")
             self.pending_text = text
+            self._pending_delivery_retry = True
             self.state = "awaiting_confirm"
             self.overlay.show_confirm(text)
             log.warning("剪贴板不可用，保留识别结果待重试")
             return
-        # InputIssue 也是字符串，不能把部分输入、未确认或取消当成已复制。
+        # InputIssue 也是字符串，不能把部分输入或未确认当成已复制。
+        # 未确认沿用统计的 failed 桶（界面为“失败／未确认”），保留次数和在线用量。
         if isinstance(reason, winutil.InputIssue):
             cancelled = reason == winutil.InputIssue.CANCELLED
             self._sample.finish("cancelled" if cancelled else "write_error")
@@ -623,7 +650,12 @@ class Controller:
         if reason == winutil.InputIssue.INVALID:
             self.overlay.flash(str(reason))
         elif isinstance(reason, winutil.InputIssue):
-            hint = "定稿已保留" if self.cfg.get("delivery_mode") == "keyboard" else "托盘可复制定稿"
+            if not self._has_last_output():
+                hint = "定稿已过期"
+            elif self.cfg.get("delivery_mode") == "keyboard":
+                hint = "定稿有 3 分钟的恢复期限"
+            else:
+                hint = "托盘可复制定稿（仅保留 3 分钟）"
             self.overlay.flash(f"{reason}，{hint}")
             self.overlay.hide_after(4.5)
             self._log_result(str(reason), text)
@@ -764,14 +796,15 @@ class Controller:
         if reason == winutil.InputIssue.CHOOSE:
             if not winutil.choose_long_input():
                 return winutil.InputIssue.CANCELLED
-            # 系统对话框消失后必须重新核对焦点、权限和控件。
+            # 对话框关闭后重新核对焦点；旧智能模式仍由用户手动粘贴。
             mode = "paste"
             reason = self._type_text(text, target, mode)
-        if isinstance(reason, winutil.EditReplacement) or reason == winutil.InputIssue.MANUAL:
+        if (isinstance(reason, winutil.EditReplacement)
+                or reason in (winutil.InputIssue.MANUAL, winutil.InputIssue.SHORTCUT)):
             return self._paste_once(text, target, reason)
         if not reason:
             return None
-        if mode != "smart" or self._long_text(text):
+        if mode not in ("smart", "smart_paste") or self._long_text(text):
             return reason
         if reason in (winutil.InputIssue.PASSWORD, winutil.InputIssue.UNAVAILABLE,
                       winutil.InputIssue.PARTIAL, winutil.InputIssue.UNCERTAIN):
@@ -786,39 +819,73 @@ class Controller:
         try:
             content = edit.buffer.value if isinstance(edit, winutil.EditReplacement) else text
             token = pasteboard.TemporaryText.install(content)
+        except pasteboard.RestorePending as exc:
+            self._temporary = exc.token
+            self._expire_clipboard(exc.token)
+            return winutil.InputIssue.CLIPBOARD_BUSY
         except (OSError, UnicodeError):
             return winutil.InputIssue.CLIPBOARD_BUSY
         self._temporary = token
         manual = False
+        auto_delay = 0
         try:
-            if self._modifiers_down() or winutil.input_target() != target:
+            # 快照可能等待其他应用。再次核实目标、权限及控件状态。
+            if winutil.input_target() != target:
+                return winutil.InputIssue.CHANGED
+            if winutil.needs_admin_for_foreground():
+                return winutil.InputIssue.DENIED
+            fresh = winutil.prepare_input(target, text, allow_paste=True)
+            if self._modifiers_down():
+                return winutil.InputIssue.MODIFIERS
+            if winutil.input_target() != target:
                 return winutil.InputIssue.CHANGED
             if not token.current():
                 return winutil.InputIssue.CLIPBOARD_BUSY
             if edit == winutil.InputIssue.MANUAL:
-                # 同一 HWND 可能容纳不同网页输入框。绝不代发全局 Ctrl+V。
+                if fresh is not None:
+                    return fresh if isinstance(fresh, str) else winutil.InputIssue.CHANGED
+                # 只安排兜底恢复，下一段上屏或退出仍可提前安全恢复。
                 self.after(30000, self._expire_clipboard, token)
                 manual = True
                 return "已临时复制，请在 30 秒内粘贴"
-            # 读取剪贴板可能等待其他应用，写入前重新验证编辑框和选区。
-            fresh = winutil.prepare_input(target, text)
+            if edit == winutil.InputIssue.SHORTCUT:
+                if fresh is not None:
+                    return fresh if isinstance(fresh, str) else winutil.InputIssue.CHANGED
+                if hotkeys.user32.GetAsyncKeyState(0x56) & hotkeys.DOWN:
+                    return winutil.InputIssue.MODIFIERS
+                # SendInput 只确认事件入队，浏览器可能稍后才读取剪贴板。
+                auto_delay = 300
+                try:
+                    hotkeys.send_paste()
+                except hotkeys.IncompleteInput as exc:
+                    if not exc.sent:
+                        auto_delay = 0
+                        return winutil.InputIssue.REJECTED
+                    return winutil.InputIssue.PARTIAL
+                except OSError:
+                    return winutil.InputIssue.UNCERTAIN
+                # 入队只证明发送动作；网站可能拦截、截断或延迟消费。
+                return winutil.InputIssue.SENT_UNCONFIRMED
             if (not isinstance(fresh, winutil.EditReplacement)
                     or edit.selection != fresh.selection or edit.initial_length != fresh.initial_length
-                    or edit.buffer.value != fresh.buffer.value
-                    or self._modifiers_down() or winutil.input_target() != target
-                    or not token.current()):
+                    or edit.buffer.value != fresh.buffer.value):
                 return winutil.InputIssue.CHANGED
             result = fresh.replace(paste=True)
             if result == winutil.InputIssue.PASTE_TIMEOUT:
                 token.wait_for = fresh.hwnd
             return result
         finally:
-            if not manual:
+            if auto_delay:
+                self._auto_paste_until = time.monotonic() + auto_delay / 1000
+                self.after(auto_delay, self._expire_clipboard, token)
+            elif not manual:
                 self._expire_clipboard(token)
 
     def _restore_clipboard(self):
         token = getattr(self, "_temporary", None)
         if token is not None:
+            if time.monotonic() < self._auto_paste_until:
+                return False
             if token.wait_for and token.current() and not winutil.paste_finished(token.wait_for):
                 return False
             if not token.restore():
@@ -871,22 +938,23 @@ class Controller:
             return winutil.InputIssue.CHANGED
         if winutil.needs_admin_for_foreground():
             return winutil.InputIssue.DENIED
-        edit = winutil.prepare_input(target, text)
-        if isinstance(edit, str) and edit != winutil.InputIssue.SPECIAL:
+        use_paste = mode == "paste" or (mode in ("smart", "smart_paste") and Controller._long_text(text))
+        edit = winutil.prepare_input(target, text, allow_paste=use_paste)
+        if isinstance(edit, str):
             return edit
         if Controller._modifiers_down():
             return winutil.InputIssue.MODIFIERS
         if winutil.input_target() != target:
             return winutil.InputIssue.CHANGED
-        if mode == "paste":
-            return edit if isinstance(edit, winutil.EditReplacement) else winutil.InputIssue.MANUAL
-        if mode == "smart":
-            if isinstance(edit, winutil.EditReplacement):
+        if isinstance(edit, winutil.EditReplacement):
+            if mode in ("smart", "smart_paste"):
                 return edit.replace()
-            if Controller._long_text(text):
+            if mode == "paste":
+                return edit
+        if use_paste:
+            if mode == "smart":
                 return winutil.InputIssue.CHOOSE
-        if edit == winutil.InputIssue.SPECIAL:
-            return edit
+            return winutil.InputIssue.SHORTCUT if mode == "smart_paste" else winutil.InputIssue.MANUAL
         try:
             hotkeys.send_text(text)
         except ValueError:
@@ -1046,6 +1114,9 @@ class Controller:
     # -- 退出 ----------------------------------------------------------
     def quit(self) -> None:
         self._sample.finish("quit")
+        remaining = self._auto_paste_until - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
         if not self._restore_clipboard():
             self._temporary.close()
         if self.native_settings:

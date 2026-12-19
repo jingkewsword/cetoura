@@ -29,16 +29,18 @@ SW_SHOWNORMAL = 1
 
 
 class InputIssue(StrEnum):
-    CHOOSE = "选择长文上屏方式"
-    MANUAL = "请手动粘贴"
-    CANCELLED = "未输入"
+    CHOOSE = "选择长文输入方式"
+    CANCELLED = "已取消上屏"
+    MANUAL = "手动粘贴"
+    SHORTCUT = "快捷键粘贴"
+    SENT_UNCONFIRMED = "已发送粘贴，尚未确认，请核对原框"
     CHANGED = "焦点已变，未输入"
     MISSING = "找不到输入框"
     MODIFIERS = "组合键未松开"
     DENIED = "权限不足"
     REJECTED = "系统未接收输入"
     INVALID = "含空字符，无法上屏或复制"
-    CLIPBOARD_BUSY = "剪贴板忙或含非文本，未粘贴"
+    CLIPBOARD_BUSY = "无法安全使用剪贴板，未粘贴"
     BLOCKED = "无法编辑"
     READ_ONLY = "只读输入框"
     SPECIAL = "包含特殊字符"
@@ -112,14 +114,16 @@ class EditReplacement:
         return InputIssue.UNCERTAIN
 
 
-def prepare_input(target, text: str) -> EditReplacement | str | None:
-    """只查询控件元数据。返回待替换选区、停止原因或 None（沿用键盘输入）。"""
+def prepare_input(target, text: str, *, allow_paste=False) -> EditReplacement | str | None:
+    """只查询控件元数据。返回待替换选区、停止原因或 None（常规输入）。"""
     _, hwnd, tid, pid = target
     name = ctypes.create_unicode_buffer(256)
     handle = wintypes.HWND(hwnd)
     if not user32.GetClassNameW(handle, name, len(name)) or not user32.IsWindowEnabled(handle):
         return InputIssue.UNAVAILABLE
     kind = name.value.lower()
+    if allow_paste and kind in {"consolewindowclass", "cascadia_hosting_window_class"}:
+        return InputIssue.BLOCKED
     if kind in {"button", "static", "systreeview32", "syslistview32", "listbox",
                 "shell_traywnd", "progman", "workerw", "#32770"}:
         return InputIssue.BLOCKED
@@ -181,7 +185,7 @@ def choose_long_input() -> bool:
     # 默认选“否”，不把定稿正文放进系统对话框。
     return user32.MessageBoxW(
         None, "当前输入框无法直接整段插入。临时复制后，请在 30 秒内自行粘贴。\n"
-        "文字可能留在剪贴板历史或同步到其他设备，恢复原内容也无法撤回。\n"
+        "临时内容排除 Windows 历史和云同步，第三方剪贴板管理器仍可能读取。\n"
         "是否临时使用剪贴板？选“否”只在内存中保留定稿。",
         "鲸尾 · 长文上屏", 0x4 | 0x100 | 0x30 | 0x40000) == 6
 

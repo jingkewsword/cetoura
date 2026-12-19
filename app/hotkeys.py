@@ -163,6 +163,26 @@ def send_text(text: str) -> None:
         raise IncompleteInput(sent, len(events))
 
 
+def send_paste() -> None:
+    """一次提交 Ctrl+V。部分接收时只释放已按下的键，不能重发粘贴。"""
+    events = (INPUT * 4)()
+    for event, vk, up in zip(events, (0x11, 0x56, 0x56, 0x11), (False, False, True, True)):
+        event.type = INPUT_KEYBOARD
+        event.u.ki.wVk = vk
+        event.u.ki.dwFlags = KEYEVENTF_KEYUP if up else 0
+    size = ctypes.sizeof(INPUT)
+    sent = user32.SendInput(4, events, size)
+    if sent != 4:
+        # 单独松键，即使 V 松键失败也要尝试释放 Ctrl。
+        try:
+            if sent == 2:
+                user32.SendInput(1, ctypes.byref(events[2]), size)
+        finally:
+            if sent:
+                user32.SendInput(1, ctypes.byref(events[3]), size)
+        raise IncompleteInput(sent, 4)
+
+
 class HotkeyPoller:
     """轮询式全局热键，支持按住/抬起。"""
 

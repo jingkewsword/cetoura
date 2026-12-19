@@ -25,7 +25,7 @@ def build(controller) -> object:
     menu = pystray.Menu(
         pystray.MenuItem("开始 / 停止听写", lambda: controller.post("toggle", "tray"), default=True),
         pystray.MenuItem("复制上一段定稿", lambda: controller.post("copy_last"),
-                         enabled=lambda _: controller.cfg.get("delivery_mode") != "keyboard"),
+                         enabled=lambda _: controller.can_copy_last()),
         pystray.MenuItem("整理上一段…", lambda: controller.post("review")),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("管理个人词库", lambda: controller.post("open_dict")),
@@ -53,6 +53,15 @@ def start(tray: object) -> None:
     threading.Thread(target=tray.run, daemon=True).start()
 
 
+def refresh_menu(tray) -> None:
+    if tray is not None:
+        try:
+            tray.update_menu()
+        except (OSError, RuntimeError):
+            # Explorer 或托盘退出不应影响听写；执行复制时仍会重新验证。
+            pass
+
+
 def set_state(tray, recording: bool, text: str | None = None) -> None:
     try:
         tray.icon = icon_mod.make_image(64, recording=recording)
@@ -61,3 +70,4 @@ def set_state(tray, recording: bool, text: str | None = None) -> None:
             tray.title = f"cetoura · {text[:40]}"
     except Exception:
         pass
+    refresh_menu(tray)
