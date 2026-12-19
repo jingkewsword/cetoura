@@ -25,6 +25,7 @@ def controller():
     c.paste_target = TARGET
     c.post, c.archive = Mock(), Mock()
     c.last_dictation = "先前的文字"
+    c.last_output, c._last_output_until, c._pending_delivery_retry = "", None, False
     return c
 
 
@@ -80,7 +81,7 @@ class DeliveryTests(unittest.TestCase):
         c = controller()
         c.state, c.last_output = "idle", ""
         c.handle("copy_last", None)
-        self.assertIn("还没有", c.overlay.flash.call_args.args[0])
+        self.assertIn("没有可复制", c.overlay.flash.call_args.args[0])
         c.state, c.last_output = "recording", "旧稿"
         c.handle("copy_last", None)
         copy.assert_not_called()
@@ -190,11 +191,81 @@ class DeliveryTests(unittest.TestCase):
         c = controller()
         c.cfg["paste"] = False
         c.last_output = "已提交"
-        c.handle("final", (3, ("新原文", "未确认")))
-        self.assertEqual(c.state, "awaiting_confirm")
-        c.cancel_recording()
-        c.handle("copy_last", None)
+        with patch("app.main.time.monotonic", return_value=100):
+            c._last_output_until = 101
+            c.handle("final", (3, ("新原文", "未确认")))
+            self.assertEqual(c.state, "awaiting_confirm")
+            c.cancel_recording()
+            c.handle("copy_last", None)
         copy.assert_called_once_with("已提交")
+
+    @patch("app.main.tray_mod.set_state")
+    @patch("app.main.time.monotonic", return_value=100)
+    def test_recovery_expires_without_copy_extending_or_clearing_clipboard(self, clock, _):
+        c = controller()
+        c.paste = Mock(return_value=winutil.InputIssue.SENT_UNCONFIRMED)
+        c._copy_text = Mock(return_value=True)
+        result = "原样定稿 🐋\n第二行"
+        c.deliver(result)
+        delay, expire, deadline = c.after.call_args.args
+        self.assertEqual((delay, deadline), (180000, 280))
+        self.assertTrue(c.can_copy_last())
+        self.assertEqual(c.last_dictation, "先前的文字")
+        c._copy_text.assert_not_called()
+        clock.return_value = 279
+        c.handle("copy_last", None)
+        c._copy_text.assert_called_once_with(result)
+        c.after.assert_called_once()
+        clock.return_value = 280
+        self.assertFalse(c.can_copy_last())
+        # The tray event may arrive first; it must guard the same deadline.
+        c.handle("copy_last", None)
+        self.assertEqual(c.last_output, "")
+        expire(deadline)
+        c._copy_text.assert_called_once_with(result)
+        c.paste.assert_called_once_with(result, TARGET)
+
+    @patch("app.main.time.monotonic", return_value=100)
+    def test_new_result_replaces_old_without_stale_timer_clearing_it(self, clock):
+        c = controller()
+        menu = []
+        c.tray = Mock()
+        c.tray.update_menu.side_effect = lambda: menu.append(c.can_copy_last())
+        c.paste = Mock(return_value=winutil.InputIssue.UNCERTAIN)
+        c._copy_text = Mock(return_value=True)
+        c.deliver("第一段")
+        _, old_expire, old_deadline = c.after.call_args.args
+        clock.return_value = 160
+        c.deliver("第二段")
+        _, expire, deadline = c.after.call_args.args
+        clock.return_value = 280
+        old_expire(old_deadline)
+        self.assertEqual(c.last_output, "第二段")
+        c.cfg["delivery_mode"] = "keyboard"
+        self.assertFalse(c.can_copy_last())
+        c.handle("copy_last", None)
+        c._copy_text.assert_not_called()
+        c.cfg["delivery_mode"] = "smart"
+        self.assertTrue(c.can_copy_last())
+        clock.return_value = 340
+        expire(deadline)
+        self.assertEqual(c.last_output, "")
+        self.assertFalse(c.can_copy_last())
+        self.assertEqual(menu, [True, True, False])
+
+    @patch("app.main.tray_mod.set_state")
+    @patch("app.main.time.monotonic", return_value=100)
+    def test_explicit_clipboard_retry_does_not_renew_recovery(self, clock, _):
+        c = controller()
+        c.paste = Mock(side_effect=["clipboard", None])
+        c.deliver("同一段")
+        self.assertEqual(c.state, "awaiting_confirm")
+        clock.return_value = 280
+        c._expire_last_output(280)
+        c.confirm_action()
+        self.assertEqual(c.state, "idle")
+        self.assertEqual(c.last_output, "")
+        c.after.assert_called_once()
 
     @patch("app.main.tray_mod.set_state")
     def test_stale_requests(self, _):
@@ -520,7 +591,7 @@ class ModeTests(unittest.TestCase):
             c.cfg["delivery_mode"] = mode
             c.deliver("鲸" * 80)
             self.assertEqual(c.last_output, "鲸" * 80)
-            c.after.assert_called_once_with(30000, c._expire_clipboard, self.install.return_value)
+            c.after.assert_any_call(30000, c._expire_clipboard, self.install.return_value)
             self.assertIn("30 秒内粘贴", c.overlay.flash.call_args.args[0])
         self.keys.assert_not_called()
 
@@ -549,7 +620,7 @@ class ModeTests(unittest.TestCase):
                 self.assertEqual(count, 4)
                 self.assertEqual([(e.u.ki.wVk, e.u.ki.dwFlags) for e in events],
                                  [(17, 0), (86, 0), (86, 2), (17, 2)])
-                c.after.assert_called_once_with(300, c._expire_clipboard, token)
+                c.after.assert_any_call(300, c._expire_clipboard, token)
                 self.assertFalse(c._restore_clipboard())
                 clock.return_value = 2
                 c._expire_clipboard(Mock())

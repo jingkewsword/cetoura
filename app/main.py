@@ -101,6 +101,7 @@ class Controller:
     _sample = timing.OFF
     _stats = None
     _paste_until = 0.0
+    LAST_OUTPUT_SECONDS = 180
 
     def _settle(self, outcome, chars=0):
         stats, self._stats = self._stats, None
@@ -125,6 +126,8 @@ class Controller:
         self.archive = Archive.for_settings(self.cfg)
         self.last_dictation = ""
         self.last_output = ""
+        self._last_output_until = None
+        self._pending_delivery_retry = False
         self._temporary = None
         self.capturing_key = False
         self._press_time = None
@@ -275,8 +278,9 @@ class Controller:
         elif cmd == "copy_last" and self.state == "idle":
             if self.cfg.get("delivery_mode") == "keyboard":
                 self.overlay.flash("模拟键盘模式不使用剪贴板")
-            elif not self.last_output:
-                self.overlay.flash("还没有定稿")
+            elif not self.can_copy_last():
+                self._expire_last_output(self._last_output_until)
+                self.overlay.flash("没有可复制的定稿（仅保留 3 分钟）")
             elif self._copy_text(self.last_output):
                 self.overlay.flash("已复制上一段定稿")
             else:
@@ -411,6 +415,7 @@ class Controller:
             log.info("录音太短（%.2fs），忽略", samples.size / audio.SAMPLE_RATE)
             self.overlay.flash("（录音太短）")
             self.state = "idle"
+            tray_mod.refresh_menu(self.tray)
             return
         rms = self.recorder.rms(samples)
         peak = float(np.max(np.abs(samples))) if samples.size else 0.0
@@ -424,6 +429,7 @@ class Controller:
             log.info("低于静音门限（rms=%.5f），忽略", rms)
             self.overlay.flash("（没听到声音）")
             self.state = "idle"
+            tray_mod.refresh_menu(self.tray)
             return
         self.overlay.show_busy()
         self._finishing = live
@@ -436,6 +442,7 @@ class Controller:
         self.session += 1
         self.paste_target = None
         self.pending_text = ""
+        self._pending_delivery_retry = False
         self._press_time = None
         self.state = "idle"
         tray_mod.set_state(self.tray, False)
@@ -596,8 +603,25 @@ class Controller:
             self.overlay.show_confirm(text)
             self._log_result("待确认", text)
 
+    def _has_last_output(self) -> bool:
+        deadline = self._last_output_until
+        return bool(self.last_output and deadline is not None and time.monotonic() < deadline)
+
+    def can_copy_last(self) -> bool:
+        return (self.state == "idle" and self.cfg.get("delivery_mode") != "keyboard"
+                and self._has_last_output())
+
+    def _expire_last_output(self, deadline) -> None:
+        if deadline is not None and self._last_output_until == deadline and time.monotonic() >= deadline:
+            self.last_output = ""
+            self._last_output_until = None
+            tray_mod.refresh_menu(self.tray)
+
     def deliver(self, text: str) -> None:
-        self.last_output = text
+        if text and not self._pending_delivery_retry:
+            self.last_output = text
+            self._last_output_until = time.monotonic() + self.LAST_OUTPUT_SECONDS
+            self.after(self.LAST_OUTPUT_SECONDS * 1000, self._expire_last_output, self._last_output_until)
         self._sample.mark("write")
         try:
             reason = self.paste(text, self.paste_target)
@@ -608,6 +632,7 @@ class Controller:
         if reason == "clipboard":
             self._sample.mark("waiting")
             self.pending_text = text
+            self._pending_delivery_retry = True
             self.state = "awaiting_confirm"
             self.overlay.show_confirm(text)
             log.warning("剪贴板不可用，保留识别结果待重试")
@@ -625,7 +650,12 @@ class Controller:
         if reason == winutil.InputIssue.INVALID:
             self.overlay.flash(str(reason))
         elif isinstance(reason, winutil.InputIssue):
-            hint = "定稿已保留" if self.cfg.get("delivery_mode") == "keyboard" else "托盘可复制定稿"
+            if not self._has_last_output():
+                hint = "定稿已过期"
+            elif self.cfg.get("delivery_mode") == "keyboard":
+                hint = "定稿有 3 分钟的恢复期限"
+            else:
+                hint = "托盘可复制定稿（仅保留 3 分钟）"
             self.overlay.flash(f"{reason}，{hint}")
             self.overlay.hide_after(4.5)
             self._log_result(str(reason), text)
