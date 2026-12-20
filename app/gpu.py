@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -80,6 +81,7 @@ class CudaWorker:
         self._process = None
         self._guard = threading.Lock()
         self._seq = 0
+        self._uuid = None
         self.started = threading.Event()
 
     @property
@@ -88,6 +90,14 @@ class CudaWorker:
         if self.state == "ready" and proc and proc.poll() is not None:
             self._fail("exited")
         return self.state == "ready"
+
+    @property
+    def live_uuid(self):
+        # Observers must never run ready's failure/cleanup path.
+        proc = self._process
+        if self.state == "ready" and proc and proc.poll() is None:
+            return self._uuid
+        return None
 
     def start(self):
         threading.Thread(target=self._load, name="cuda-warmup", daemon=True).start()
@@ -109,16 +119,21 @@ class CudaWorker:
                      str(root / "cuda_worker.py"), self.backend, str(model)],
                     cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    env={**os.environ, **cache},
+                    env={**os.environ, **cache, "CETOURA_REPORT_DEVICE": "1"},
                 )
             timer = self._deadline(90)
             try:
-                if _response(proc.stdout) != {"ready": self.backend, "protocol": 1}:
+                reply = _response(proc.stdout)
+                uuid = reply.pop("device", None)
+                if reply != {"ready": self.backend, "protocol": 1}:
                     raise ValueError("CUDA handshake failed")
             finally:
                 timer.cancel()
             with self._guard:
                 if self.state == "loading":
+                    if isinstance(uuid, str) and re.fullmatch(
+                            r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", uuid.lower()):
+                        self._uuid = b"GPU-" + uuid.lower().encode("ascii")
                     self.state = "ready"
                     log.info("CUDA Graph 已就绪，定稿 %s", self.backend)
         except Exception as exc:

@@ -631,6 +631,7 @@ class ModeTests(unittest.TestCase):
         c = self.c
         c.cfg["delivery_mode"] = "paste"
         c.native_settings = c._live = None
+        c.game = Mock()
         c.timings, c.timers = Mock(), Mock(queue=[])
         token = self.install.return_value = pasteboard.TemporaryText(10, 11, b"original")
         with patch.object(pasteboard, "_locked", return_value=nullcontext()), \

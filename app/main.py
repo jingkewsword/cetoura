@@ -231,7 +231,12 @@ class Controller:
                 payload = when
             self._handle_key(cmd, payload)
             return
-        if cmd == "game_toggle":
+        if cmd == "vram_toggle" and not self.stopping:
+            self.game.watch.toggle()
+        elif cmd == "vram_status":
+            if payload is self.game.watch.session:
+                self.tray.update_menu()
+        elif cmd == "game_toggle":
             self.game.toggle()
         elif cmd == "game_changed":
             self.game.changed(*payload)
@@ -1034,6 +1039,8 @@ class Controller:
             self.reload_model()
         elif switch_backend:
             self.engine.switch_backend()
+        if self.tray and (reload_model or switch_backend):
+            self.game.watch.refresh()
         log.info("设置已保存")
 
     def reload_dict(self) -> None:
@@ -1061,6 +1068,7 @@ class Controller:
 
     def reload_model(self) -> None:
         self.engine.close()
+        self.game.watch.refresh()
         if not online_asr.streaming(self.cfg):
             self.overlay.flash("重新加载模型…")
         threading.Thread(target=self._safe_load, daemon=True).start()
@@ -1113,6 +1121,7 @@ class Controller:
 
     # -- 退出 ----------------------------------------------------------
     def quit(self) -> None:
+        self.game.watch.stop()
         self._sample.finish("quit")
         remaining = self._auto_paste_until - time.monotonic()
         if remaining > 0:
@@ -1202,6 +1211,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wav", type=Path, help="离线识别一个 16k 单声道 wav")
     parser.add_argument("--list-devices", action="store_true", help="列出麦克风")
     parser.add_argument("--check", action="store_true", help="打印路径与配置检查")
+    parser.add_argument("--check-vram", action="store_true", help="隔离自检本地 CUDA 显存观察与停止")
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
 
@@ -1254,6 +1264,14 @@ def main(argv: list[str] | None = None) -> int:
         print("原始：", raw)
         print("后处理：", postprocess.normalize(raw, cfg, rules))
         return 0
+
+    if args.check_vram:
+        from . import vram_check
+        if paths.settings_dir() != paths.program_dir():
+            log.error("显存自检仅用于独立便携试用目录")
+            return 1
+        dpi_aware()
+        return vram_check.run(Controller(demo=True))
 
     if not single_instance():
         print("cetoura 已在运行（托盘里看看）。")
