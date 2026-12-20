@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from app import config, envfile, llm, online_asr as api
+from app import cleanup, config, envfile, llm, online_asr as api
 from app.settings_profiles import prepare, prepare_probe, prepare_service, snapshot
 
 
@@ -55,6 +55,201 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(pending)
         envfile.remove_asr_keys(cfg, saved)
         self.assertEqual(envfile.read(), {cfg["llm_qwen_ref"]: "dummy-text"})
+
+    def test_online_terms_round_trip_only_in_selected_profile(self):
+        self.cfg.update(qwen_hotwords="本地词", model_dir=str(self.root))
+        self.data["asr_profiles"][0]["qwen_hotwords"] = "本地词"
+        self.row.update(kind="qwen_stream", online_hotwords_enabled=True,
+                        online_hotwords="云棉、澜霁,云棉，Demo Service")
+        self.data.update(cleanup="raw", qwen_hotwords="当前本地词")
+        self.data["asr_profiles"].append(dict(self.row, name="另一个", id="new-two",
+                                              online_hotwords="其它方案", online_hotwords_enabled=False,
+                                              qwen_hotwords="本地词"))
+        cfg, keys = prepare(self.cfg, self.data)
+        envfile.upsert(keys)
+        with patch("app.paths.base_dir", return_value=self.root), patch(
+                "app.paths.dsh_model_candidates", return_value=[self.root] * 2):
+            config.save(cfg)
+            cfg = config.load()
+        self.assertEqual(api.active(cfg)["edit_mode"], "raw")
+        self.assertEqual(cfg["qwen_hotwords"], "当前本地词")
+        self.assertEqual(api.stream_vocabulary(api.active(cfg)), {"云棉": 4, "澜霁": 4, "Demo Service": 4})
+        data = snapshot(cfg)
+        data["asr_active"] = data["asr_profiles"][2]["id"]
+        other, _ = prepare(cfg, data)
+        self.assertEqual(api.stream_vocabulary(api.active(other)), {})
+        self.assertEqual(api.active(other)["online_hotwords"], "其它方案")
+        self.assertEqual(other["qwen_hotwords"], "本地词")
+
+    def test_switch_reopen_and_cancel_independent_services_and_rules(self):
+        local = self.data["asr_profiles"][0]
+        local.update(provider="local", llm_local_model="offline", cleanup="local",
+                     pauses=True, repeats=False, qwen_hotwords="山泉， 林间", trim_period=True)
+        self.data.update(provider="qwen", llm_workspace="ws-text", llm_key="test-text",
+                         llm_qwen_model="remote-model", cleanup="preview", qwen_hotwords="另一组")
+        self.data["smart"] = dict(self.data["smart"], custom="专用要求")
+        with patch.object(llm.PostEditor, "_request", side_effect=AssertionError("offline")):
+            cfg, pending = prepare(self.cfg, self.data)
+            envfile.upsert(pending)
+            saved = deepcopy(cfg)
+            draft = snapshot(cfg)
+            draft.update(asr_active="local")
+            result, keys = prepare(cfg, draft)
+            self.assertFalse(keys)
+            self.assertEqual(saved, cfg)
+            self.assertEqual(result["qwen_hotwords"], "山泉,林间")
+            self.assertTrue(result["trim_period"])
+            self.assertEqual(api.active(result)["edit_mode"], "local")
+            self.assertEqual(api.active(result)["smart"]["custom"], "")
+            self.assertEqual(result["llm_qwen_ref"], cfg["llm_qwen_ref"])
+            self.assertEqual(result["llm_provider"], "local")
+            result.update(model_dir=str(self.root))
+            with patch("app.paths.base_dir", return_value=self.root), patch(
+                    "app.paths.dsh_model_candidates", return_value=[self.root] * 2):
+                config.save(result)
+                result = config.load()
+            editor = llm.PostEditor(dict(result, llm_enabled=True, llm_task="format"))
+            self.assertEqual((editor.provider, editor.model, editor.key_ref), ("local", "offline", ""))
+            back, keys = prepare(result, dict(snapshot(result), asr_active=cfg["asr_active"]))
+            self.assertFalse(keys)
+            self.assertEqual(back["llm_provider"], "qwen")
+            self.assertEqual(api.active(back)["smart"]["custom"], "专用要求")
+            self.assertEqual(back["qwen_hotwords"], "另一组")
+            editor = llm.PostEditor(dict(back, llm_enabled=True, llm_task="format"))
+            self.assertEqual((editor.model, editor._resolve_key()), ("remote-model", "test-text"))
+            self.assertEqual(envfile.read(), pending)
+
+    def test_service_drafts_are_saved_once_and_never_used_for_other_probes(self):
+        self.data.update(provider="deepseek", llm_key="deepseek-text",
+                         service_keys={"qwen": "qwen-text", "opencode-go": "opencode-text"},
+                         llm_workspace="ws-test", cleanup="api")
+        _, selected = prepare_service(self.cfg, self.data)
+        self.assertEqual(selected, {"DEEPSEEK_API_KEY": "deepseek-text"})
+        cfg, pending = prepare(self.cfg, self.data)
+        self.assertEqual(pending[cfg["llm_qwen_ref"]], "qwen-text")
+        self.assertEqual(pending["OPENCODE_GO_API_KEY"], "opencode-text")
+        self.assertEqual(pending["DEEPSEEK_API_KEY"], "deepseek-text")
+        self.assertFalse(envfile.env_path().exists())
+        for key in pending.values():
+            self.assertNotIn(key, json.dumps(cfg))
+        for invalid in ({"unexpected": "secret"}, {"deepseek": "second"}, {"qwen": "bad key"}):
+            with self.assertRaises(ValueError):
+                prepare(self.cfg, dict(self.data, service_keys=invalid))
+        with self.assertRaises(ValueError):
+            prepare(self.cfg, dict(self.data, llm_key=""))
+
+    def test_copy_reuses_saved_asr_reference_only_at_the_original_service(self):
+        cfg, pending = prepare(self.cfg, self.data)
+        envfile.upsert(pending)
+        data = snapshot(cfg)
+        source = data["asr_profiles"][1]
+        copy = dict(source, name="副本", copy_from=source["id"], id="new-copy")
+        data["asr_profiles"].append(copy)
+        data["asr_active"] = copy["id"]
+        updated, keys = prepare(cfg, data)
+        self.assertFalse(keys)
+        self.assertEqual(api.active(updated)["key_ref"], api.active(cfg)["key_ref"])
+        self.assertNotIn("copy_from", json.dumps(updated))
+        reopened = snapshot(updated)
+        reopened["asr_profiles"].pop(1)
+        remaining, _ = prepare(updated, reopened)
+        envfile.remove_asr_keys(updated, remaining)
+        self.assertEqual(api.credential(api.active(remaining)), "dummy-asr")
+        copy.update(workspace="ws-changed")
+        with self.assertRaises(ValueError):
+            prepare_probe(cfg, data)
+        with self.assertRaises(ValueError):
+            prepare(cfg, data)
+        copy.update(kind="openai", url="http://127.0.0.1:8000/v1", model="example")
+        self.assertNotIn("key_ref", prepare_probe(cfg, data)[0])
+
+    def test_legacy_service_defaults_and_custom_route_survive_switch(self):
+        cfg = dict(self.cfg, llm_provider="deepseek-api", llm_model="custom",
+                   llm_endpoint="https://example.com/v1", llm_key_ref="CUSTOM_REF",
+                   qwen_hotwords="原词", asr_active="local",
+                   asr_profiles=[dict(api.LOCAL), dict(api.LOCAL, id="second", name="另一个")])
+        data = snapshot(cfg)
+        for profile in data["asr_profiles"]:
+            self.assertEqual(profile["provider"], "deepseek")
+            self.assertEqual(profile["llm_model"], "custom")
+            self.assertEqual(profile["qwen_hotwords"], "原词")
+        data.update(provider="local", llm_local_model="offline")
+        saved, _ = prepare(cfg, data)
+        self.assertNotIn("llm_endpoint", saved)
+        self.assertNotIn("CUSTOM_REF", json.dumps(snapshot(saved)))
+        again = cleanup.activate_profile(dict(saved, asr_active="second"))
+        self.assertEqual(again["llm_provider"], "deepseek")
+        self.assertEqual(again["llm_endpoint"], cfg["llm_endpoint"])
+        self.assertEqual(again["llm_key_ref"], cfg["llm_key_ref"])
+        with self.assertRaises(ValueError):
+            prepare(saved, dict(snapshot(saved), service_keys={"deepseek": "incorrect"}))
+
+    def test_inactive_local_hotwords_are_checked_without_network_access(self):
+        self.data["asr_profiles"][0]["qwen_hotwords"] = "词" * 86
+        with self.assertRaisesRegex(ValueError, "256"):
+            prepare(self.cfg, self.data)
+
+    def test_unknown_provider_is_repairable_without_falling_back_to_network(self):
+        for provider in ("uninstalled", "  ", 123):
+            with self.subTest(provider=provider), patch.object(llm, "detect_provider", side_effect=AssertionError):
+                cfg = dict(self.cfg, llm_provider=provider)
+                data = snapshot(cfg)
+                self.assertEqual(data["provider"], "unavailable")
+                with self.assertRaises(ValueError):
+                    prepare(cfg, data)
+                with self.assertRaises(ValueError):
+                    llm.PostEditor(dict(cfg, llm_enabled=True, llm_task="format"))
+                data.update(provider="local", llm_local_model="offline")
+                result, _ = prepare(cfg, data)
+                self.assertEqual(result["llm_provider"], "local")
+
+    def test_saved_service_remains_visible_after_all_profiles_select_local(self):
+        data = dict(snapshot(self.cfg), provider="local", service_keys={"deepseek": "new-key"})
+        cfg, keys = prepare(self.cfg, data)
+        envfile.upsert(keys)
+        reopened = snapshot(cfg)
+        self.assertFalse(reopened["llm_has_key"])
+        self.assertEqual(reopened["configured_services"], ["deepseek"])
+        self.assertNotIn("new-key", json.dumps(reopened))
+
+    def test_auto_custom_endpoint_never_inherits_a_builtin_service_key(self):
+        cfg = dict(self.cfg, llm_endpoint="https://example.com/v1", llm_provider="")
+        saved, pending = prepare_service(cfg, dict(snapshot(cfg), provider="deepseek", llm_key="official"))
+        envfile.upsert(pending)
+        restored, _ = prepare_service(saved, dict(snapshot(saved), provider="auto"))
+        self.assertEqual(restored["llm_endpoint"], cfg["llm_endpoint"])
+        restored.update(llm_enabled=True, llm_task="format")
+        for provider in ("", "deepseek", "opencode-go"):
+            for ref in ("", "DEEPSEEK_API_KEY", " opencode_go_api_key ", "CETOURA_DEEPSEEK_API_KEY",
+                        "CETOURA_LLM_" + "A" * 32, "CETOURA_ASR_" + "B" * 32):
+                with self.subTest(provider=provider, ref=ref):
+                    data = dict(restored, llm_provider=provider, llm_key_ref=ref)
+                    editor = llm.PostEditor(data)
+                    self.assertFalse(editor.key_ref)
+                    self.assertFalse(editor.available())
+                    with patch.object(editor, "_request", side_effect=AssertionError) as request:
+                        self.assertIsNone(editor._complete("合成的测试文本"))
+                        request.assert_not_called()
+        os.environ["INDEPENDENT"] = "isolated-key"
+        editor = llm.PostEditor(dict(restored, llm_key_ref="INDEPENDENT"))
+        self.assertEqual(editor._resolve_key(), "isolated-key")
+        self.assertEqual(editor.endpoint, cfg["llm_endpoint"])
+        official = llm.PostEditor(dict(saved, llm_enabled=True, llm_task="format"))
+        self.assertEqual(official._resolve_key(), "official")
+
+    def test_online_term_limits_and_safe_errors(self):
+        self.row.update(kind="qwen_stream", online_hotwords_enabled=True)
+        for value in (None, "", "隐词,,词", "隐词\n词", "隐词" * 8, "a b c d e f g h",
+                      ",".join(str(i) for i in range(2001))):
+            self.row["online_hotwords"] = value
+            with self.assertRaises(ValueError) as error:
+                prepare(self.cfg, self.data)
+            self.assertNotIn("隐词", str(error.exception))
+        self.row.update(online_hotwords="a b c d e f g," + "词" * 15)
+        self.assertEqual(len(api.stream_vocabulary(prepare_probe(self.cfg, self.data)[0])), 2)
+        self.row["online_hotwords_enabled"] = 1
+        with self.assertRaises(ValueError):
+            prepare(self.cfg, self.data)
 
     def test_probe_checks_only_selected_endpoint(self):
         self.data.update(provider="invalid", llm_timeout=0, cleanup="other")

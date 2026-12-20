@@ -25,6 +25,7 @@ impl Editor {
     pub(super) fn clear_service_key(&mut self) {
         self.draft.llm_key.clear();
         self.draft.llm_has_key = false;
+        self.draft.configured_services.retain(|name| name != "qwen");
         self.inputs.remove("llm_key");
     }
 
@@ -78,7 +79,7 @@ impl Editor {
         } else {
             input
         };
-        div().w_full().min_w_0().child(input)
+        self.focus_row().w_full().min_w_0().child(input)
     }
 
     pub(super) fn labeled_field(
@@ -172,6 +173,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let container = self.focus_row();
         let value = if smart {
             &self.draft.smart.custom
         } else {
@@ -206,25 +208,79 @@ impl Editor {
             .detach();
             input
         });
-        div()
+        container
             .w_full()
             .child(Textarea::new(prompt).disabled(self.pending.is_some()))
     }
 
     pub(super) fn service(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let provider = self.draft.provider.clone();
-        let mut form = panel().py(px(16.)).gap(px(13.)).child(self.choices(
-            "provider",
-            |s| &mut s.provider,
-            &[
-                ("local", "本机"),
-                ("qwen", "千问"),
-                ("deepseek", "DeepSeek"),
-                ("opencode-go", "OpenCode Go"),
-                ("auto", "自动"),
-            ],
+        let d = &self.draft;
+        let (label, model) = match d.provider.as_str() {
+            "local" => ("本机", &d.llm_local_model),
+            "qwen" => ("千问", &d.llm_qwen_model),
+            "deepseek" => ("DeepSeek", &d.llm_model),
+            "opencode-go" => ("OpenCode Go", &d.llm_model),
+            "auto" => ("自动选择", &d.llm_model),
+            _ => ("原服务不可用", &d.llm_model),
+        };
+        let model = match (model.trim(), d.provider.as_str()) {
+            ("", "local") => "未填写模型",
+            ("", _) => "默认模型",
+            (name, _) => name,
+        };
+        let credential = match d.provider.as_str() {
+            "local" => "仅连接本机",
+            "auto" => "仅供托盘手动任务",
+            "unavailable" => "请重新选择",
+            _ if !d.llm_key.is_empty() => "密钥待应用",
+            _ if d.llm_has_key => "已配置密钥",
+            _ => "请检查密钥",
+        };
+        let summary = format!("{label} · {model} · {credential} · {} 秒", d.llm_timeout);
+        let open = window.use_keyed_state(
+            SharedString::from(format!("service-open-{}", d.asr_active)),
             cx,
-        ));
+            |_, _| false,
+        );
+        let expanded = *open.read(cx);
+        let toggle = self
+            .button("toggle-service", cx, move |_, cx| {
+                open.update(cx, |state, _| *state = !*state);
+            })
+            .text_color(rgb(ACCENT))
+            .h(px(34.))
+            .px(px(10.))
+            .hover(|s| s.bg(rgb(TINT)))
+            .child(if expanded {
+                "收起配置"
+            } else {
+                "配置服务"
+            });
+        let section = section(format!("文字整理 · {}", d.profile));
+        let header = panel().child(row("服务与 API", summary, toggle));
+        if !expanded {
+            return section.child(header);
+        }
+        let provider = self.draft.provider.clone();
+        let mut form = header
+            .pb(px(16.))
+            .gap(px(13.))
+            .child(divider())
+            .child(hint(
+                "各方案单独选择服务和模型。同一服务共用地址和密钥，超时对全部方案生效。",
+            ))
+            .child(self.choices(
+                "provider",
+                |s| &mut s.provider,
+                &[
+                    ("local", "本机"),
+                    ("qwen", "千问"),
+                    ("deepseek", "DeepSeek"),
+                    ("opencode-go", "OpenCode Go"),
+                    ("auto", "自动"),
+                ],
+                cx,
+            ));
         match provider.as_str() {
             "qwen" => {
                 form = form
@@ -275,7 +331,7 @@ impl Editor {
             form = form
                 .child(self.labeled_field("llm_key", "API Key", placeholder, window, cx))
                 .child(hint(
-                    "密钥保存在本机 .env 文件中。更换服务、地域或业务空间后需重新确认密钥。",
+                    "密钥在应用后保存到本机 .env，同名环境变量优先。切换方案或服务会保留待应用的密钥，更改千问地域或业务空间后需重新填写。",
                 ));
         } else if provider == "auto" {
             form = form.child(hint(
@@ -310,26 +366,20 @@ impl Editor {
             .child(hint(
                 "检查配置只在本机进行。测试连接会在你确认后发送固定短句，可能计费。",
             ));
-        let prompt = panel()
+        section.child(form)
+    }
+
+    pub(super) fn manual_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        panel()
             .py(px(16.))
             .gap(px(10.))
-            .child("提取要点的附加要求（可选）")
+            .child("提取要点的附加要求（所有方案共用，可选）")
             .child(self.instructions(false, window, cx))
-            .child(divider())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(self.link("cleanup", "选择手动整理档位", cx))
-                    .child(self.command("preview_prompt", "刷新档位说明", cx)),
+            .child(self.command("preview_prompt", "查看档位说明", cx))
+            .when(
+                self.preview_action == "preview_prompt" && !self.preview.is_empty(),
+                |s| s.child(hint(self.preview.clone())),
             )
-            .when(!self.preview.is_empty(), |s| {
-                s.child(hint(self.preview.clone()))
-            });
-        div()
-            .child(section("上屏前清理与手动整理共用的服务").child(form))
-            .child(section("托盘手动整理 · 独立于智能整理预设").child(prompt))
     }
 }
 

@@ -14,6 +14,8 @@ dict.txt 每行支持三种写法：
 
 from __future__ import annotations
 
+import re
+from functools import lru_cache
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,7 +39,11 @@ class Entry:
 @dataclass
 class Lexicon:
     entries: list[Entry] = field(default_factory=list)
-    _pinyin_cache: dict[str, str] = field(default_factory=dict)
+    _term_pinyin: dict[str, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        # 仅在本词库实例内复用常见短片段，重载词库时一起丢弃。
+        self._short_pinyin = lru_cache(maxsize=512)(_pinyin)
 
     # -- 解析 ----------------------------------------------------------
     @classmethod
@@ -67,58 +73,30 @@ class Lexicon:
                           key=lambda e: len(e.wrong), reverse=True)
         for e in mappings:
             out = out.replace(e.wrong, e.term)
-        # 2) 自定义读音匹配（英文 ID / 昵称）：读音拼音 → 等长汉字串
+        # 2) 自定义读音先于普通同音。窗口位置只在本次 apply 内复用。
+        sentence = _Sentence(out, self._short_pinyin)
         for e in self.entries:
             if e.reading and not e.is_mapping:
-                out = self._match_reading(out, e)
-        # 3) 中日文词条的同音匹配
-        for e in self.entries:
-            if not e.is_mapping and not e.reading and homophones and len(e.term) >= 2 and _is_chinese(e.term):
-                out = self._match_homophone(out, e)
-        # 4) 英文词条：大小写不敏感的整体替换
+                target = tuple(e.reading.replace(",", " ").split())
+                if target:
+                    sentence.replace(target, e.term, custom=True)
+        if homophones:
+            for e in self.entries:
+                if not e.is_mapping and not e.reading and len(e.term) >= 2 and _is_chinese(e.term):
+                    if e.term not in self._term_pinyin:
+                        self._term_pinyin[e.term] = _pinyin(e.term)
+                    sentence.replace(self._term_pinyin[e.term], e.term, custom=False)
+
+        # 3) 英文替换只统一大小写。先筛掉不存在的字面串，再由原正则判断边界。
+        out = sentence.text
+        folded = None
         for e in self.entries:
             if not e.is_mapping and not e.reading and e.term.isascii() and len(e.term) >= 2:
-                out = _replace_ascii(out, e.term)
+                if folded is None:
+                    folded = _fold_ascii(out)
+                if e.term.lower() in folded:
+                    out = _replace_ascii(out, e.term)
         return out
-
-    # -- 内部 ----------------------------------------------------------
-    def _pinyin(self, s: str) -> tuple[str, ...]:
-        cached = self._pinyin_cache.get(s)
-        if cached is not None:
-            return tuple(cached.split("|"))
-        py = tuple(lazy_pinyin(s, style=Style.NORMAL, errors="default"))
-        self._pinyin_cache[s] = "|".join(py)
-        return py
-
-    def _match_reading(self, text: str, entry: Entry) -> str:
-        target = tuple(part for part in entry.reading.replace(",", " ").split() if part)
-        if not target:
-            return text
-        n = len(target)
-        chars = list(text)
-        i = 0
-        while i + n <= len(chars):
-            piece = "".join(chars[i:i + n])
-            if _is_chinese(piece) and self._pinyin(piece) == target:
-                chars[i:i + n] = list(entry.term)
-                i += len(entry.term)
-                continue
-            i += 1
-        return "".join(chars)
-
-    def _match_homophone(self, text: str, entry: Entry) -> str:
-        target = self._pinyin(entry.term)
-        n = len(target)
-        chars = list(text)
-        i = 0
-        while i + n <= len(chars):
-            piece = "".join(chars[i:i + n])
-            if _is_chinese(piece) and piece != entry.term and self._pinyin(piece) == target:
-                chars[i:i + n] = list(entry.term)
-                i += len(entry.term)
-                continue
-            i += 1
-        return "".join(chars)
 
 
 def _parse_line(line: str) -> Entry:
@@ -151,15 +129,79 @@ def merge_entries(data: bytes) -> dict[tuple[str, str], dict[str, str]]:
     return groups
 
 
-def _is_chinese(s: str) -> bool:
-    import re
+# IGNORECASE 匹配 ASCII 时还接受这四个字符。过滤键必须覆盖它们，
+# 同时避免 İ.lower() 生成两个码点，导致后面的字母无法匹配。
+_SPECIAL = str.maketrans({"İ": "i", "ı": "i", "ſ": "s", "K": "k"})
 
-    return bool(re.fullmatch(CJK_RE + "+", s))
+
+def _fold_ascii(text: str) -> str:
+    return text.translate(_SPECIAL).lower() if not text.isascii() else text.lower()
+
+
+def _pinyin(s: str) -> tuple[str, ...]:
+    return tuple(lazy_pinyin(s, style=Style.NORMAL, errors="default"))
+
+
+class _Sentence:
+    def __init__(self, text: str, short_pinyin):
+        self._short_pinyin = short_pinyin
+        self.text = text
+        self._pieces: dict[str, tuple[str, ...]] = {}
+        self._positions: dict[int, dict[tuple[str, ...], list[int]]] = {}
+
+    def _index(self, n: int) -> dict[tuple[str, ...], list[int]]:
+        # 按整个窗口取音，保留“银行”“行走”等词的上下文。
+        positions = {}
+        for i in range(len(self.text) - n + 1):
+            piece = self.text[i:i + n]
+            reading = self._pieces.get(piece)
+            if reading is None:
+                if not _is_chinese(piece):
+                    continue
+                if n <= 4 and len(self.text) <= 96:
+                    reading = self._short_pinyin(piece)
+                else:
+                    reading = _pinyin(piece)
+                if len(self._pieces) < 4096 and n <= 16:
+                    self._pieces[piece] = reading
+            positions.setdefault(reading, []).append(i)
+        return positions
+
+    def replace(self, target: tuple[str, ...], term: str, *, custom: bool) -> None:
+        n = len(target)
+        if not n or n > len(self.text):
+            return
+        if n not in self._positions:
+            self._positions[n] = self._index(n)
+        hits = self._positions[n].get(target)
+        if not hits:
+            return
+
+        # 左起不重叠。普通同音遇到原词只前进一字，自定义读音仍消费整个窗口。
+        chunks = []
+        start = 0
+        for i in hits:
+            if i < start or (not custom and self.text[i:i + n] == term):
+                continue
+            chunks.extend((self.text[start:i], term))
+            start = i + n
+        if chunks:
+            chunks.append(self.text[start:])
+            changed = "".join(chunks)
+            if changed != self.text:
+                self.text = changed
+                # 后续规则可能命中新生成的词。旧位置失效，片段自身的读音仍可用。
+                self._positions.clear()
+
+
+_CHINESE = re.compile(CJK_RE + "+")
+
+
+def _is_chinese(s: str) -> bool:
+    return bool(_CHINESE.fullmatch(s))
 
 
 def _replace_ascii(text: str, term: str) -> str:
     """大小写不敏感替换英文词条（按词边界，避免误伤更长单词）。"""
-    import re
-
     pattern = re.compile(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", re.IGNORECASE)
     return pattern.sub(lambda _: term, text)

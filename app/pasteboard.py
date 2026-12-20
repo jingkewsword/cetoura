@@ -1,0 +1,194 @@
+"""为整段粘贴暂存纯文本。所有权和序号必须在锁内核对。"""
+from __future__ import annotations
+
+import ctypes as ct
+from contextlib import contextmanager
+from ctypes import wintypes as wt
+from dataclasses import dataclass, field
+
+user = ct.WinDLL("user32", use_last_error=True)
+kernel = ct.WinDLL("kernel32", use_last_error=True)
+UNICODE = 13
+TEXT_FORMATS = {1, 7, UNICODE, 16}  # TEXT, OEMTEXT, UNICODETEXT, LOCALE
+user.RegisterClipboardFormatW.argtypes = (wt.LPCWSTR,)
+user.RegisterClipboardFormatW.restype = wt.UINT
+user.CreateWindowExW.restype = wt.HWND
+user.GetClipboardOwner.restype = wt.HWND
+user.GetClipboardSequenceNumber.restype = wt.DWORD
+user.GetClipboardData.restype = wt.HANDLE
+user.SetClipboardData.restype = wt.HANDLE
+kernel.GlobalAlloc.argtypes = (wt.UINT, ct.c_size_t)
+kernel.GlobalAlloc.restype = wt.HANDLE
+kernel.GlobalLock.restype = ct.c_void_p
+kernel.GlobalSize.restype = ct.c_size_t
+
+
+@contextmanager
+def _locked(hwnd):
+    if not user.OpenClipboard(wt.HWND(hwnd)):
+        raise OSError("剪贴板忙")
+    try:
+        yield
+    finally:
+        user.CloseClipboard()
+
+
+def _exclusion() -> int:
+    fmt = user.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing")
+    if not fmt:
+        raise OSError("无法排除剪贴板历史和同步")
+    return fmt
+
+
+def _snapshot() -> bytes | None:
+    exclusion = _exclusion()
+    ct.set_last_error(0)
+    count = user.CountClipboardFormats()
+    if not count:
+        if ct.get_last_error() or user.GetClipboardOwner():
+            raise OSError("无法确认剪贴板为空")
+        return None
+    fmt = 0
+    for _ in range(count):
+        fmt = user.EnumClipboardFormats(fmt)
+        # 恢复的纯文本也带排除标记，需允许下一次临时粘贴。
+        if fmt not in TEXT_FORMATS and fmt != exclusion:
+            raise OSError("剪贴板有非文本内容")
+    if not user.IsClipboardFormatAvailable(UNICODE):
+        raise OSError("无法保留原格式")
+    handle = wt.HANDLE(user.GetClipboardData(UNICODE))
+    size = kernel.GlobalSize(handle)
+    if not 2 <= size <= 8 * 1024 * 1024:
+        raise OSError("原文本过大或不可读")
+    ptr = kernel.GlobalLock(handle)
+    if not ptr:
+        raise OSError("原文本不可读")
+    try:
+        raw = ct.string_at(ptr, size)
+        # GlobalSize 可能包含填充。只保留第一个完整 UTF-16 终止符之前的文本。
+        end = raw.find(b"\0\0")
+        while end >= 0 and end % 2:
+            end = raw.find(b"\0\0", end + 1)
+        if end < 0:
+            raise OSError("原文本没有终止符")
+        return raw[:end + 2]
+    finally:
+        kernel.GlobalUnlock(handle)
+
+
+def _allocate(data: bytes):
+    handle = wt.HANDLE(kernel.GlobalAlloc(2, len(data)))
+    if not handle:
+        raise OSError("分配失败")
+    try:
+        ptr = kernel.GlobalLock(handle)
+        if not ptr:
+            raise OSError("锁定失败")
+        try:
+            ct.memmove(ptr, data, len(data))
+        finally:
+            kernel.GlobalUnlock(handle)
+        return handle
+    except Exception:
+        kernel.GlobalFree(handle)
+        raise
+
+
+def _write(data: bytes | None):
+    # 同一次 OpenClipboard 内先写排除标记，再发布正文。恢复和回滚也不进历史。
+    pending = {}
+    try:
+        if data is not None:
+            exclusion = _exclusion()
+            pending[exclusion] = _allocate(b"\x01\0\0\0")
+            pending[UNICODE] = _allocate(data)
+        if not user.EmptyClipboard():
+            raise OSError("清空失败")
+        for fmt, handle in pending.items():
+            if not user.SetClipboardData(fmt, handle):
+                raise OSError("写入失败")
+            pending[fmt] = None  # 已交给系统
+    finally:
+        for handle in pending.values():
+            if handle:
+                kernel.GlobalFree(handle)
+
+
+class RestorePending(OSError):
+    """临时写入和锁内回滚均失败，交给原有恢复计时器。"""
+
+    def __init__(self, token):
+        super().__init__("剪贴板恢复待重试")
+        self.token = token
+
+
+@dataclass
+class TemporaryText:
+    hwnd: int
+    sequence: int
+    original: bytes | None = field(repr=False)
+    wait_for: int | None = None
+
+    @classmethod
+    def install(cls, text: str):
+        if not text or "\0" in text:
+            raise OSError("定稿包含空字符")
+        data = (text + "\0").encode("utf-16-le")
+        hwnd = user.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, None, None, None, None)
+        if not hwnd:
+            raise OSError("无法创建剪贴板窗口")
+        try:
+            with _locked(hwnd):
+                original = _snapshot()
+                if not user.GetClipboardSequenceNumber():
+                    raise OSError("无法确认剪贴板序号")
+                try:
+                    _write(data)
+                    sequence = user.GetClipboardSequenceNumber()
+                    if not sequence:
+                        raise OSError("无法确认剪贴板序号")
+                except OSError:
+                    if user.GetClipboardOwner() == hwnd:
+                        try:
+                            _write(original)
+                        except OSError:
+                            sequence = user.GetClipboardSequenceNumber()
+                            raise RestorePending(cls(hwnd, sequence, original)) from None
+                    raise
+                return cls(hwnd, sequence, original)
+        except RestorePending:
+            raise  # 窗口和快照交给恢复计时器
+        except Exception:
+            user.DestroyWindow(wt.HWND(hwnd))
+            raise
+
+    def current(self):
+        return (self.hwnd and user.GetClipboardOwner() == self.hwnd
+                and user.GetClipboardSequenceNumber() == self.sequence)
+
+    def restore(self) -> bool:
+        """剪贴板已被替换时直接释放快照，打开失败时允许稍后重试。"""
+        if not self.hwnd:
+            return True
+        try:
+            with _locked(self.hwnd):
+                if not self.sequence and user.GetClipboardOwner() == self.hwnd:
+                    return False  # 无法核实序号时不覆盖
+                if self.current():
+                    try:
+                        _write(self.original)
+                    except OSError:
+                        # 清空或写标记后失败，锁内记录自己的新序号，以便稍后重试。
+                        if user.GetClipboardOwner() == self.hwnd:
+                            self.sequence = user.GetClipboardSequenceNumber()
+                        raise
+        except OSError:
+            return False
+        self.close()
+        return True
+
+    def close(self):
+        if self.hwnd:
+            user.DestroyWindow(wt.HWND(self.hwnd))
+            self.hwnd = 0
+            self.original = None

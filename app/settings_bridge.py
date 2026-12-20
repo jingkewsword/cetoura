@@ -14,31 +14,49 @@ import time
 
 from . import __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .dict_merge import DictionaryMerge
+from . import config, dictation_stats, download, dsh, envfile, privacy, timing, try_voice
 from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
 log = logging.getLogger("cetoura")
 FLAGS = ("paste", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
          "overlay_enabled", "partial_enabled", "stream_preview", "cuda_standby", "homophones",
-         "debug_capture", "log_transcript")
+         "save_audio", "save_transcript", "log_timing", "dictation_stats")
 LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
 PROBE_TIMEOUT = 10
+DELIVERY_MODES = ("smart", "keyboard", "paste", "smart_paste")
 
 
 def snapshot(cfg, status, devices=None, archive_status=""):
     devices = devices or [("系统默认", None)]
     index = next((i for i, (_, device) in enumerate(devices) if device == cfg.get("device")), 0)
+    delivery = cfg.get("delivery_mode")
     portable = paths.dict_path("portable")
-    return dict(version=__version__, hotkey=cfg["hotkey"], mode=cfg["mode"], backend=gpu.selection(cfg),
+    profiles = settings_profiles.snapshot(cfg)
+    base = dict(cfg, asr_active="local", asr_profiles=[], model_dir=cfg.get("model_dir") or str(paths.models_dir()))
+    for row in profiles["asr_profiles"]:
+        folder = row.get("folder")
+        row["folder_available"] = bool(row["kind"] == "local" and folder
+                                       and online_asr.local_files(dict(base, model_dir=folder)))
+    effective = online_asr.local_config(cfg)
+    return dict(download_path=str(paths.downloaded_models()),
+                dsh_models=dsh.granted(cfg, "dsh_models"),
+                dsh_credentials=dsh.granted(cfg, "dsh_credentials"),
+                dsh_model_path=str(dsh.models()), dsh_key_path=str(dsh.credentials()),
+                local_available=online_asr.local_files(base), version=__version__, hotkey=cfg["hotkey"],
+                mode=cfg["mode"], backend=gpu.selection(cfg),
+                delivery_mode=delivery if delivery in DELIVERY_MODES else "smart",
                 profile=online_asr.active(cfg)["name"], remote=online_asr.remote(cfg), status=str(status),
                 llm_task=preset_key(cfg.get("llm_task")), dict_location=cfg["dict_location"],
                 admin_status=winutil.describe(), device=index, devices=[name for name, _ in devices],
                 dict_portable_path=str(portable), dict_user_path=str(paths.dict_path("user")),
                 portable_available=portable.parent == paths.base_dir(), archive_status=archive_status,
+                timing_path=str(timing.path()), log_path=str(timing.path().with_name("app.log")),
+                config_path=str(paths.config_path()), env_path=str(envfile.env_path()),
                 model_dir=cfg.get("model_dir") or str(paths.models_dir()), language=cfg["language"],
-                stream_available=asr.streaming_ready(online_asr.local_config(cfg).get("model_dir")),
+                stream_available=not effective.get("_model_blocked") and asr.streaming_ready(effective["model_dir"]),
                 qwen_hotwords=cfg.get("qwen_hotwords") or "",
-                initial_page="", **settings_profiles.snapshot(cfg),
+                initial_page="", **profiles,
                 **{k: bool(cfg.get(k)) for k in FLAGS if k not in cleanup.FORMAT_KEYS},
                 **{k: cfg[k] for k in LIMITS})
 
@@ -48,6 +66,7 @@ def prepare(cfg, values, devices):
     if isinstance(values, dict) and "cuda_standby" not in values:
         values = dict(values, cuda_standby=cfg.get("cuda_standby", False))
     if (not isinstance(values, dict) or values.get("mode") not in ("hold", "toggle", "hybrid")
+            or values.get("delivery_mode", cfg.get("delivery_mode", "smart")) not in DELIVERY_MODES
             or values.get("backend") not in tuple(gpu.BACKENDS)
             or values.get("language") not in ("auto", "zh", "en", "yue", "ja", "ko")
             or values.get("dict_location") not in ("portable", "user")
@@ -65,20 +84,23 @@ def prepare(cfg, values, devices):
     if values["dict_location"] == "portable" and paths.dict_path("portable").parent != paths.base_dir():
         raise ValueError("程序目录不可写，请选择当前用户词库。")
     folder = Path(values["model_dir"].strip() or paths.models_dir())
-    terms = values["qwen_hotwords"].replace("，", ",").replace("、", ",").split(",")
-    words = ",".join(t.strip() for t in terms if t.strip())
-    if len(words.encode("utf-8")) > 256:
-        raise ValueError("热词过多，请精选少量词条（合计不超过 256 字节）。")
     new = dict(cfg, mode=values["mode"], hotkey=values["hotkey"].strip(), llm_task=values["llm_task"],
                dict_location=values["dict_location"], language=values["language"], model_dir=str(folder),
-               device=devices[values["device"]][1], qwen_hotwords=words,
+               device=devices[values["device"]][1],
+               delivery_mode=values.get("delivery_mode", cfg.get("delivery_mode", "smart")),
                final_backend=values["backend"], qwen_final=values["backend"] != "fast",
                **{k: values[k] for k in (*FLAGS, *LIMITS)})
     if new["dict_location"] != cfg["dict_location"]:
         new["dict_location_explicit"] = True
-    if folder != Path(cfg["model_dir"] or paths.models_dir()) or (folder / "silero_vad.onnx").is_file():
+    if folder != Path(cfg["model_dir"] or paths.models_dir()):
         new["vad_model"] = str(folder / "silero_vad.onnx")
     new, pending = settings_profiles.prepare(new, values)
+    managed = paths.downloaded_models()
+    active_folder = Path(online_asr.active(new).get("folder") or "")
+    if (folder == managed and folder != Path(cfg["model_dir"] or "")) or active_folder == managed:
+        download.verify(managed)
+    if not online_asr.remote(new) and online_asr.local_config(new).get("_model_blocked"):
+        raise ValueError("未授权使用 DSH 模型，请在高级选项中授权或选择其他目录。")
     if not online_asr.remote(new) and not online_asr.local_files(new):
         raise ValueError("本地模型目录缺少模型或词表。请补齐模型，或选择在线方案。")
     return new, pending
@@ -128,6 +150,9 @@ class NativeSettings:
         self.devices = []
         self.busy = False
         self.probe = None
+        self.download_cancel = None
+        self.trial_cancel = None
+        self.in_quick = False
         self.question = self.words = self.review = None
 
     def _status(self):
@@ -137,8 +162,14 @@ class NativeSettings:
             status = mode + " · " + online_asr.active(c.cfg)["name"]
             if not online_asr.local_files(c.cfg):
                 status += " · 无本地预览或回退"
+        elif online_asr.local_config(c.cfg).get("_model_blocked"):
+            status = "尚未授权使用 DSH 模型，请在高级选项授权或另选目录。"
+        elif getattr(c, "needs_setup", False) is True:
+            status = "缺少本地模型，请选择目录或配置在线听写。"
         else:
             status = c.engine.final_status
+        if override := paths.development_models():
+            status += f" · 开发读取 {override}"
         return dict(status=status, archive_status=settings_actions.archive_status(c.archive))
 
     def _snapshot(self):
@@ -161,6 +192,8 @@ class NativeSettings:
                     return False
             _activate(self.process.pid)
             return True
+        if self.process:
+            self.close()
         exe = executable()
         root = exe.parent
         if not exe.is_file():
@@ -175,6 +208,7 @@ class NativeSettings:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, encoding="utf-8",
             )
+            self.in_quick = initial_page == "quick_first"
             self.devices = settings_actions.microphones()
             device = self.controller.cfg.get("device")
             if device is not None and not any(i == device for _, i in self.devices):
@@ -224,8 +258,100 @@ class NativeSettings:
         self.words = self.review = None
         return dict(ok=True, message="已应用", settings=self._snapshot())
 
+    def _manage_data(self, action, answer):
+        c = self.controller
+        if c.state != "idle" or c.capturing_key:
+            raise ValueError("请先结束听写或按键检测。")
+        self._stop_probe()
+        if action in ("dsh_models", "dsh_credentials"):
+            models = action == "dsh_models"
+            target = dsh.models() if models else dsh.credentials()
+            revoke = dsh.granted(c.cfg, action)
+            if answer is None:
+                detail = ("允许只读使用该目录中的模型和 Silero VAD。选择目录后应用才会更改默认模型。"
+                          if models else
+                          "只供明确选择的 DeepSeek 和 OpenCode Go 官方整理接口使用。"
+                          "本机没有对应密钥时，允许读取此文件的对应凭据并发送到官方接口，可能计费。"
+                          "不复制到鲸尾配置，不供自定义地址、自动选路或听写使用。")
+                if revoke:
+                    detail = "立即停止复用。依赖此授权的功能可能不可用。不会删除原件或撤回已发出的请求。"
+                raise Question(f"{detail}\n{target}\n确认后立即生效，关闭设置不会撤销。",
+                               "撤销授权" if revoke else "允许读取", (target, revoke))
+            if answer != (target, revoke):
+                raise ValueError("授权位置已变化，请重新确认。")
+            changed = c.cfg.copy()
+            if revoke:
+                changed.pop(action)
+            else:
+                changed[action] = str(target)
+            c.apply_settings(changed)
+            self.review = None
+            message = "已撤销，原件保留。" if revoke else "已授权。"
+            if models and not revoke:
+                message += "可点「填入默认目录」后应用。"
+            return dict(ok=True, message=message, settings=self._snapshot())
+        if action == "clear_records":
+            message = privacy.clear_records(c.archive, answer)
+            c.last_dictation = c.pending_text = c._last_partial = ""
+            self.review = None
+            return dict(ok=True, message=message, patch=self._status())
+        if action == "clear_keys":
+            message = privacy.clear_keys(answer)
+        else:
+            target = paths.config_path()
+            privacy.ensure_safe(target)
+            if answer is None:
+                raise Question(
+                    f"将覆盖设置文件，无法撤销。\n{target}\n"
+                    "共用此文件的版本也会受影响。自建方案、整理规则、热词、服务配置和未应用的更改将丢失。"
+                    "恢复默认热键和本地听写，停止保存语料与耗时。\n"
+                    "保留录音、文字、日志、个人词库、密钥文件和本地模型。保留词库及默认模型目录。"
+                    "重新添加在线方案时可能需要重新填写密钥。",
+                    "还原默认设置", (target, privacy.file_stamp(target)))
+            c.apply_settings(config.reset_defaults(c.cfg), reset_scope=answer)
+            message = "已还原默认设置。" + ("请先选择本地模型或配置在线听写。" if c.needs_setup else "")
+        self.words = self.review = None
+        return dict(ok=True, message=message, settings=self._snapshot())
+
     def _tool(self, action, values, background, progress, answer):
         c = self.controller
+        if action == "stats_report":
+            summary, calls = dictation_stats.report(values)
+            return "", {"stats_summary": summary, "stats_calls": calls}
+        if action == "stats_clear":
+            if c.state != "idle":
+                raise ValueError("请先结束当前听写。")
+            dictation_stats.clear(answer)
+            return "已清空听写统计。", {"stats_summary": [], "stats_calls": []}
+        if action == "quick_check":
+            def check():
+                *_, status = try_voice.plan(c.cfg, values)
+                return "", {"trial_status": status}
+            return background(check)
+        if action == "try_voice":
+            if c.state != "idle" or c.capturing_key:
+                raise ValueError("请先结束听写或按键检测。")
+            if not answer:
+                prepared = try_voice.plan(c.cfg, values)
+                index = values.get("device")
+                if type(index) is not int or not 0 <= index < len(self.devices):
+                    raise ValueError("请重新选择麦克风。")
+                name, device = self.devices[index]
+                notice = ("仅用本机基础模型识别。" if prepared[2] is not None else
+                          "录完后向以下服务发送试音和已启用的在线热词，可能计费。已上传部分无法撤回。\n"
+                          + online_asr.endpoint(prepared[0]))
+                raise Question(f"确认后用「{name}」录音 5 秒。不上屏、不归档、不调用文字整理。\n{notice}",
+                               "开始试说", (prepared, device))
+            prepared, device = answer
+            cancel = self.trial_cancel = threading.Event()
+            return background(lambda: try_voice.run(prepared, device, cancel, progress))
+        if action == "dsh_folder":
+            if not dsh.granted(c.cfg, "dsh_models"):
+                raise ValueError("请先授权读取 DSH 模型。")
+            folder = paths.dsh_model_candidates()[0]
+            if not all((folder / name).is_file() for name in ("model.int8.onnx", "tokens.txt")):
+                raise ValueError("DSH 快速模型或词表不完整，未更改目录。")
+            return "已填入默认模型目录，应用后生效。方案单独指定的目录仍优先。", {"model_dir": str(folder)}
         if action == "manage_words":
             if values.get("dict_location") != c.cfg["dict_location"]:
                 raise ValueError("请先应用词库位置变更，再管理词条。")
@@ -248,7 +374,12 @@ class NativeSettings:
             return background(self.review.generate)
         if action in ("license", "third_party"):
             return resource(action)
-        return settings_actions.run_action(c, action, values, background, progress, answer)
+        if action == "select_download" and isinstance(answer, dict):
+            return "已填入草稿，点击应用后生效。", answer
+        if action == "download_models" and answer:
+            self.download_cancel = threading.Event()
+        return settings_actions.run_action(c, action, values, background, progress, answer,
+                                           self.download_cancel)
 
     @staticmethod
     def _result(command):
@@ -341,8 +472,31 @@ class NativeSettings:
             except OSError:
                 pass
             return
+        if event == "settings_done" and action == "try_voice":
+            cancel, self.trial_cancel = self.trial_cancel, None
+            if cancel and cancel.is_set():
+                reply = dict(ok=True, message="试说已取消。", patch={})
+            elif not reply["ok"] and "操作未完成" in reply["message"]:
+                reply["message"] = "试说失败，请检查麦克风权限、模型文件或服务连接。"
+        if event == "settings_done" and action == "download_models":
+            cancelled, self.download_cancel = self.download_cancel, None
+            if cancelled and cancelled.is_set():
+                reply = dict(ok=False, message="已取消，未更改模型选择。")
+            elif reply["ok"]:
+                self.question = ("select_download", {}, reply.pop("patch"))
+                reply.update(ok=False, question="填入草稿")
         if event != "settings_done":
+            if isinstance(data, dict) and data.get("protocol") == 3:
+                if data.get("action") in ("quick_open", "quick_close"):
+                    self.in_quick = data["action"] == "quick_open"
+                    return
+                if data.get("action") == "cancel_trial" and self.trial_cancel:
+                    self.trial_cancel.set()
+                    return
             if self.busy:
+                if (self.download_cancel and isinstance(data, dict) and data.get("protocol") == 3
+                        and data.get("action") == "cancel_download"):
+                    self.download_cancel.set()
                 return
             try:
                 if not isinstance(data, dict) or data.get("protocol") != 3:
@@ -381,6 +535,8 @@ class NativeSettings:
                         answer = False
                 if action in ("apply", "save"):
                     reply = self._apply(values, answer)
+                elif action in ("clear_records", "clear_keys", "reset_settings", "dsh_models", "dsh_credentials"):
+                    reply = self._manage_data(action, answer)
                 elif action == "refresh_status":
                     reply = dict(ok=True, message="已刷新", patch=self._status())
                 else:
@@ -416,6 +572,13 @@ class NativeSettings:
             log.warning("设置窗口已关闭")
 
     def close(self):
+        self.in_quick = False
+        if self.trial_cancel:
+            self.trial_cancel.set()
+            self.trial_cancel = None
+        if self.download_cancel:
+            self.download_cancel.set()
+            self.download_cancel = None
         self.question = self.words = self.review = None
         self._stop_probe()
         proc, self.process = self.process, None

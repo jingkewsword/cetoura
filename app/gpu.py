@@ -6,12 +6,16 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
 import threading
 
 import numpy as np
+
+from . import paths
+from .model_storage import cache_environment
 
 log = logging.getLogger("cetoura")
 BACKENDS = {
@@ -38,9 +42,10 @@ def component():
 
 def weights(backend, model_dir=None):
     # 旧的自带权重试用包把权重放在 CUDA 组件旁。
-    if model_dir:
-        folder = Path(model_dir) / FOLDERS[backend]
-        if folder.is_dir():
+    override = paths.development_models()
+    if model_dir or override:
+        folder = Path(model_dir or override) / FOLDERS[backend]
+        if folder.parent == override or folder.is_dir():
             return folder
     return component() / FOLDERS[backend]
 
@@ -71,10 +76,12 @@ class CudaWorker:
             raise ValueError("Unknown CUDA model")
         self.backend = backend
         self.model_dir = None
+        self.model_inputs = set()
         self.state = "loading"
         self._process = None
         self._guard = threading.Lock()
         self._seq = 0
+        self._uuid = None
         self.started = threading.Event()
         self._activate = threading.Event()
 
@@ -88,6 +95,14 @@ class CudaWorker:
     @property
     def ready(self):
         return self.live_state == "ready"
+
+    @property
+    def live_uuid(self):
+        # Observers must never run ready's failure/cleanup path.
+        proc = self._process
+        if self.state == "ready" and proc and proc.poll() is None:
+            return self._uuid
+        return None
 
     def start(self, *, standby=False):
         threading.Thread(target=self._load, args=(standby,), name="cuda-warmup", daemon=True).start()
@@ -105,8 +120,11 @@ class CudaWorker:
     def _expect(self, proc, phase):
         timer = self._deadline(90)
         try:
-            if _response(proc.stdout) != {phase: self.backend, "protocol": 1}:
+            reply = _response(proc.stdout)
+            uuid = reply.pop("device", None) if phase == "ready" else None
+            if reply != {phase: self.backend, "protocol": 1}:
                 raise ValueError("CUDA handshake failed")
+            return uuid
         finally:
             timer.cancel()
 
@@ -115,6 +133,10 @@ class CudaWorker:
             if not installed(self.backend, self.model_dir):
                 raise FileNotFoundError("CUDA component missing")
             root = component()
+            model = weights(self.backend, self.model_dir).resolve()
+            base = self.model_dir or paths.development_models() or paths.models_dir()
+            inputs = self.model_inputs | {model, Path(base)}
+            cache = cache_environment(paths.settings_dir() / "model-cache", inputs)
             with self._guard:
                 if self.state != "loading":
                     return
@@ -122,12 +144,12 @@ class CudaWorker:
                        str(root / "cuda_worker.py")]
                 if standby:
                     cmd.append("--standby")
-                cmd.extend([self.backend, str(weights(self.backend, self.model_dir).resolve())])
+                cmd.extend([self.backend, str(model)])
                 self._process = proc = subprocess.Popen(
                     cmd,
                     cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    env=dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1"),
+                    env={**os.environ, **cache, "CETOURA_REPORT_DEVICE": "1"},
                 )
             if standby:
                 self._expect(proc, "standby")
@@ -143,9 +165,12 @@ class CudaWorker:
                     self.state = "loading"
                 proc.stdin.write(b"R")
                 proc.stdin.flush()
-            self._expect(proc, "ready")
+            uuid = self._expect(proc, "ready")
             with self._guard:
                 if self.state == "loading":
+                    if isinstance(uuid, str) and re.fullmatch(
+                            r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", uuid.lower()):
+                        self._uuid = b"GPU-" + uuid.lower().encode("ascii")
                     self.state = "ready"
                     log.info("CUDA Graph 已就绪，定稿 %s", self.backend)
         except Exception as exc:
@@ -164,30 +189,32 @@ class CudaWorker:
 
     def close(self, reason=None):
         with self._guard:
-            if self.state == "closed" or (reason and self.state == "failed"):
+            if reason and self.state in ("closed", "failed"):
                 return self._process is None
             self.state = "failed" if reason else "closed"
-            proc, self._process = self._process, None
             self._activate.set()
-        if reason:
-            log.warning("CUDA 定稿不可用（%s），回退 CPU", reason)
-        exited = True
-        if proc:
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait(timeout=2)
-            except (OSError, subprocess.TimeoutExpired):
-                exited = False
-                log.warning("CUDA 进程退出延迟")
-            finally:
+            if reason:
+                log.warning("CUDA 定稿不可用（%s），回退 CPU", reason)
+            proc = self._process
+            if proc is not None:
+                try:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    # A pending read may still own the pipe lock. Retry on the
+                    # next explicit transition, before allowing another child.
+                    log.warning("CUDA 进程退出延迟")
+                    self.started.set()
+                    return False
+                self._process = None
                 for pipe in (proc.stdin, proc.stdout):
                     try:
                         pipe.close()
                     except OSError:
                         pass
-        self.started.set()
-        return exited
+            self.started.set()
+            return True
 
     def decode(self, samples):
         with self._guard:

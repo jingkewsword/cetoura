@@ -144,7 +144,7 @@ class RealtimeTests(unittest.TestCase):
         self.assertEqual(preview.get(timeout=1), "再见。在")
         server.on_finish = lambda: server.sentence(2, "再见。", True)
         self.assertEqual(session.finish(), "再见。再见。")
-        self.assertTrue(server.closed.is_set())
+        self.assertTrue(server.closed.wait(1))
         self.assertEqual(b"".join(server.audio), (FRAME * 32767).astype("<i2").tobytes() * 4)
         self.assertEqual(list(map(len, server.audio)), [3200, 896])
         start, stop = server.commands
@@ -158,6 +158,89 @@ class RealtimeTests(unittest.TestCase):
         kwargs = self.connect.call_args.kwargs
         self.assertEqual(kwargs["additional_headers"], {"Authorization": "Bearer dummy"})
         self.assertTrue(kwargs["logger"].disabled)
+
+    def test_concurrent_finish_returns_before_slow_broken_close(self):
+        closing, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        class Slow(Server):
+            def __exit__(self, *_):
+                closing.set()
+                release.wait(3)
+                self.closed.set()
+                raise OSError("private")
+
+        peer = self.connect.return_value = Slow()
+        peer.on_finish = lambda: peer.sentence(1, "完整句尾", True)
+        old = api.RealtimeSession(QWEN, "dummy")
+        old.feed(FRAME)
+        results = queue.Queue()
+        for _ in range(2):
+            threading.Thread(target=lambda: results.put(old.finish())).start()
+        self.assertTrue(closing.wait(1))
+        self.assertEqual([results.get(timeout=1) for _ in range(2)], ["完整句尾"] * 2)
+        self.assertFalse(peer.closed.is_set())
+        self.assertEqual(len(peer.commands), 2)
+        old.cancel()
+        self.connect.return_value = self.server
+        self.server.on_finish = lambda: self.server.sentence(1, "新会话", True)
+        self.assertEqual(api.RealtimeSession(QWEN, "dummy").finish(), "新会话")
+        release.set()
+        self.assertTrue(peer.closed.wait(1))
+        self.assertEqual(old.finish(), "完整句尾")
+
+    def test_cancellation_or_timeout_wins_over_late_final(self):
+        for cancel in (True, False):
+            peer = self.connect.return_value = Server()
+            ready, release = threading.Event(), threading.Event()
+
+            def delay():
+                peer.sentence(1, "迟到", True)
+                ready.set()
+                release.wait(2)
+
+            peer.on_finish = delay
+            session = api.RealtimeSession(QWEN, "dummy")
+            if cancel:
+                threading.Thread(target=lambda: ready.wait(1) and session.cancel()).start()
+            expected = "取消" if cancel else "超时"
+            with patch.object(api, "FINISH_TIMEOUT", 0.2), self.assertRaisesRegex(
+                    online_asr.RecognitionError, expected):
+                session.finish()
+            release.set()
+            self.assertTrue(peer.closed.wait(1))
+            with self.assertRaisesRegex(online_asr.RecognitionError, expected):
+                session.finish()
+
+    def test_gap_and_foreign_task_are_rejected(self):
+        for foreign in (True, False):
+            peer = self.connect.return_value = Server()
+
+            def invalid():
+                peer.sentence(1, "第一句", True)
+                if foreign:
+                    peer.incoming.put(json.dumps(dict(header=dict(task_id="old", event="task-finished"))))
+                else:
+                    peer.sentence(3, "末句", True)
+
+            peer.on_finish = invalid
+            with self.assertRaises(online_asr.RecognitionError):
+                api.RealtimeSession(QWEN, "dummy").finish()
+
+    def test_online_terms_only_in_opted_in_first_packet(self):
+        for kind, enabled, probe in [("qwen_stream", True, False), ("qwen_stream", False, False),
+                                     ("funasr", True, False), ("qwen_stream", True, True)]:
+            peer = self.connect.return_value = Server()
+            peer.on_finish = lambda: peer.sentence(1, "原文", True)
+            p = dict(QWEN, kind=kind, online_hotwords="云棉、澜霁", online_hotwords_enabled=enabled)
+            self.assertEqual(api.RealtimeSession(p, "dummy", probe=probe).finish(), "原文")
+            first, last = peer.commands
+            params = first["payload"]["parameters"]
+            if kind == "qwen_stream" and enabled and not probe:
+                self.assertEqual(params["vocabulary"], {"云棉": 4, "澜霁": 4})
+            else:
+                self.assertNotIn("vocabulary", params)
+            self.assertEqual(last["payload"], {"input": {}})
 
     def test_fun_probe_only_uploads_synthetic_silence(self):
         session = api.RealtimeSession(FUN, "dummy", probe=True)

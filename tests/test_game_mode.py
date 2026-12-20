@@ -219,15 +219,39 @@ class ManualGameModeTests(unittest.TestCase):
         self.factory.assert_not_called()
         self.assertIsNone(self.engine._standby)
         self.assertIn("未能确认", self.c.tray.notify.call_args.args[0])
+        self.toggle()
+        self.engine.cfg["final_backend"] = "cuda06"
+        self.engine.switch_backend()
+        self.assertIsNone(self.engine.gpu)
+        self.factory.assert_not_called()
+        self.first.close.return_value = True
+        self.engine.switch_backend()
+        self.factory.assert_called_once_with("cuda06")
+        self.engine.shutdown_gpu()
 
     @unittest.skipUnless(sys.platform == "win32", "Windows tray")
     def test_real_menu_item_sends_toggle_and_tracks_checkmark(self):
         with patch("pystray.Icon") as icon:
             tray.build(self.c)
-            item = next(i for i in icon.call_args.args[3].items if "游戏模式" in i.text)
+            from pystray import Menu
+            items = icon.call_args.args[3].items
+            item, settings, about, gap, quit_item = items[-5:]
+            self.assertIs(gap, Menu.SEPARATOR)
+            self.assertEqual([settings.text, about.text, quit_item.text], ["设置…", "关于鲸尾", "退出"])
+            self.assertIn("游戏模式", item.text)
+            self.engine.cfg = dict(final_backend="cpu")
+            self.assertFalse(item.enabled)
+            self.assertIn("仅本地 CUDA", item.text)
+            self.engine.cfg = self.c.cfg
             self.assertTrue(item.enabled)
             self.assertFalse(item.checked)
             item(self.c.tray)
             self.c.poll()
             self.wait(lambda: not self.c.game._switching)
             self.assertTrue(item.checked)
+            self.assertIn("已暂停", item.text)
+            with patch.object(self.c, "open_settings") as open_settings:
+                settings(self.c.tray)
+                about(self.c.tray)
+                self.c.poll()
+                self.assertEqual([c.args for c in open_settings.call_args_list], [(), ("about",)])

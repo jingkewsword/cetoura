@@ -3,6 +3,7 @@
 from io import BytesIO
 import os
 import struct
+import subprocess
 import sys
 import threading
 import unittest
@@ -17,8 +18,13 @@ from app.asr import AsrEngine
 
 
 class CudaTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("app.paths.settings_dir", return_value=self.settings))
+
     def test_child_never_loads_weights_without_explicit_resume(self):
         from experiments import cuda_worker
+        self.enterContext(patch.object(cuda_worker, "ROOT", self.settings / "cuda"))
 
         for signal, initialized in ((b"", False), (b"X", False), (b"R", True), (b"R", False)):
             with self.subTest(signal=signal, initialized=initialized):
@@ -88,6 +94,18 @@ class CudaTests(unittest.TestCase):
                     launch.assert_called_once()
                     worker.close()
 
+    def test_exit_timeout_retains_process_until_confirmed(self):
+        worker = gpu.CudaWorker("cuda17")
+        proc = worker._process = Mock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = [subprocess.TimeoutExpired("worker", 2), 1]
+        self.assertFalse(worker.close())
+        self.assertIs(worker._process, proc)
+        proc.stdout.close.assert_not_called()
+        self.assertTrue(worker.close())
+        self.assertIsNone(worker._process)
+        proc.stdout.close.assert_called_once()
+
     def test_standby_rejects_wrong_handshake(self):
         proc = Mock(stdin=BytesIO(), stdout=BytesIO(b'{"ready":"cuda17","protocol":1}\n'))
         proc.poll.return_value = None
@@ -107,17 +125,27 @@ class CudaTests(unittest.TestCase):
                          root / "native_asr.py", weights / "config.json"):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
-            proc = Mock(stdout=BytesIO(b'{"ready":"cuda17","protocol":1}\n'), stdin=BytesIO())
+            reply = b'{"ready":"cuda17","protocol":1,"device":"12345678-abcd-1234-5678-000000000001"}\n'
+            proc = Mock(stdout=BytesIO(reply), stdin=BytesIO())
             proc.poll.return_value = None
             with patch.object(gpu, "component", return_value=root), patch("subprocess.Popen", return_value=proc) as launch:
                 worker = gpu.CudaWorker("cuda17")
                 worker.model_dir = str(models)
                 worker._load()
                 self.assertTrue(worker.ready)
+                self.assertEqual(worker.live_uuid, b"GPU-12345678-abcd-1234-5678-000000000001")
+                proc.poll.return_value = 1
+                self.assertIsNone(worker.live_uuid)
+                self.assertEqual(worker.state, "ready")  # Observation never closes the worker.
+                proc.poll.return_value = None
                 args = launch.call_args.args[0]
                 self.assertEqual(Path(args[0]), root / "runtime/python.exe")
                 self.assertEqual(Path(args[-3]), root / "cuda_worker.py")
                 self.assertEqual(Path(args[-1]), weights.resolve())
+                env = launch.call_args.kwargs["env"]
+                for key in ("HF_HOME", "HF_HUB_CACHE", "TORCH_HOME", "CUDA_CACHE_PATH", "TMP"):
+                    self.assertTrue(Path(env[key]).is_relative_to(self.settings / "model-cache"))
+                self.assertEqual(env["HF_HUB_OFFLINE"], "1")
                 worker.close()
                 self.assertFalse(gpu.installed("cuda06", models))
 
@@ -147,6 +175,7 @@ class CudaTests(unittest.TestCase):
         with patch.object(gpu, "installed", return_value=True), patch("subprocess.Popen", return_value=proc):
             w._load()
             self.assertTrue(w.ready)
+            self.assertIsNone(w.live_uuid)
             samples = np.array([0, .25], dtype=np.float32)
             self.assertEqual(w.decode(samples), "Rust")
             self.assertEqual(proc.stdin.getvalue(), struct.pack("<IIff", 1, 2, 0, .25))

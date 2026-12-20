@@ -10,17 +10,27 @@ pub(super) const STREAMING_NOTICE: &str =
     "开始录音就会联网，边录边上传音频，可能产生费用。取消录音无法撤回已上传的音频。";
 
 impl Editor {
-    fn select_profile(&mut self, id: &str) {
+    pub(super) fn select_profile(&mut self, id: &str) {
+        self.stop_probe();
         self.draft.select(id);
         self.smart_prompt = None;
         self.preview.clear();
-        self.advanced = false;
-        self.inputs.retain(|key, _| !key.starts_with("profile_"));
+        self.inputs.retain(|key, _| {
+            !key.starts_with("profile_")
+                && !matches!(
+                    *key,
+                    "qwen_hotwords"
+                        | "llm_model"
+                        | "llm_local_model"
+                        | "llm_qwen_model"
+                        | "llm_key"
+                )
+        });
         self.notice = None;
         self.deleting = false;
     }
 
-    fn add_profile(&mut self) {
+    pub(super) fn add_profile(&mut self, copy: bool) {
         let id = format!(
             "new-{}",
             std::time::SystemTime::now()
@@ -28,18 +38,37 @@ impl Editor {
                 .unwrap_or_default()
                 .as_nanos()
         );
+        let base = if copy {
+            format!("{} 副本", self.draft.active().name)
+        } else {
+            "新方案".into()
+        };
         let mut number = 1;
         let name = loop {
-            let name = format!("新方案 {number}");
+            let name = format!("{base} {number}");
             if !self.draft.asr_profiles.iter().any(|p| p.name == name) {
                 break name;
             }
             number += 1;
         };
+        if copy {
+            let typed_key = !self.draft.active().key.is_empty();
+            self.draft.copy_active(id.clone(), name);
+            self.select_profile(&id);
+            if typed_key {
+                self.notice = Some((
+                    "未复制尚未应用的听写密钥。请核对副本的 API Key。".into(),
+                    false,
+                ));
+            }
+            return;
+        }
         self.draft.asr_profiles.push(Profile {
             id: id.clone(),
             name,
-            kind: "qwen".into(),
+            kind: "local".into(),
+            provider: "local".into(),
+            llm_qwen_model: "qwen3.7-flash".into(),
             region: "北京".into(),
             url: "http://127.0.0.1:8000/v1".into(),
             cleanup: "raw".into(),
@@ -86,22 +115,32 @@ impl Editor {
                 ),
             );
         }
-        profiles.child(
-            self.button("add-profile", cx, |s, _| s.add_profile())
-                .h(px(36.))
-                .px(px(12.))
-                .border_color(rgb(LINE))
-                .text_color(rgb(ACCENT))
-                .hover(|s| s.bg(rgb(TINT)))
-                .child("＋ 新建方案"),
-        )
+        profiles
+            .child(
+                self.button("add-profile", cx, |s, _| s.add_profile(false))
+                    .h(px(36.))
+                    .px(px(12.))
+                    .border_color(rgb(LINE))
+                    .text_color(rgb(ACCENT))
+                    .hover(|s| s.bg(rgb(TINT)))
+                    .child("＋ 新建方案"),
+            )
+            .child(
+                self.button("copy-profile", cx, |s, _| s.add_profile(true))
+                    .h(px(36.))
+                    .px(px(12.))
+                    .border_color(rgb(LINE))
+                    .text_color(rgb(ACCENT))
+                    .hover(|s| s.bg(rgb(TINT)))
+                    .child("复制当前方案"),
+            )
     }
 
     fn deletion(&self, cx: &mut Context<Self>) -> Div {
         let mut bar = div().flex().items_center().gap(px(8.)).justify_end();
         if self.deleting {
             bar = bar
-                .child(hint("应用后将删除此方案及其本地密钥。").flex_1())
+                .child(hint("应用后删除此方案及不再使用的听写密钥。").flex_1())
                 .child(
                     self.button("keep-profile", cx, |s, _| s.deleting = false)
                         .px(px(10.))
@@ -132,7 +171,7 @@ impl Editor {
         )
     }
 
-    fn engine_picker(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn engine_picker(&self, online_only: bool, cx: &mut Context<Self>) -> Div {
         let editor = cx.weak_entity();
         let profile = self.draft.active();
         let id = profile.id.clone();
@@ -148,6 +187,9 @@ impl Editor {
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu.min_w(px(300.));
                 for &(value, label) in ASR_ENGINES {
+                    if online_only && value == "local" {
+                        continue;
+                    }
                     let editor = editor.clone();
                     let id = id.clone();
                     menu = menu.item(PopupMenuItem::new(label).checked(value == kind).on_click(
@@ -178,12 +220,58 @@ impl Editor {
                     .text_size(px(14.))
                     .child("识别引擎"),
             )
-            .child(div().flex_1().min_w_0().child(button))
+            .child(self.focus_row().flex_1().min_w_0().child(button))
+    }
+
+    pub(super) fn online_credentials(
+        &mut self,
+        mut form: Div,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let bailian = self.draft.active().bailian();
+        if bailian {
+            form = form
+                .child(if self.draft.active().streaming() {
+                    warning(STREAMING_NOTICE)
+                } else {
+                    warning("结束录音后上传整段音频，可能产生费用。最长 5 分钟，模型自带润色。")
+                })
+                .child(self.choices("region", |s| &mut s.active_mut().region, REGIONS, cx))
+                .child(self.workspace_field("profile_workspace", window, cx));
+        } else {
+            form = form
+                .child(warning(
+                    "结束录音后将整段音频发送到下方地址，远程服务可能收费。",
+                ))
+                .child(self.labeled_field(
+                    "profile_url",
+                    "服务地址",
+                    "https://example.com/v1",
+                    window,
+                    cx,
+                ))
+                .child(self.labeled_field("profile_model", "模型 ID", "转写模型名称", window, cx))
+                .child(hint("HTTP 连接未经加密，仅用于可信本机或内网。"));
+        }
+        let note = if self.draft.active().has_key {
+            "已配置，留空沿用"
+        } else if bailian {
+            "填写所选地域的百炼 API Key"
+        } else {
+            "支持免密的服务可留空"
+        };
+        form.child(self.labeled_field("profile_key", "API Key", note, window, cx))
+            .child(hint(
+                "密钥保存在本机 .env 文件中。更换服务商、地址、地域或业务空间后需重新填写。",
+            ))
     }
 
     pub(super) fn engine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let kind = self.draft.active().kind.clone();
-        let selected = section("选择方案 · 应用或确定后生效").child(self.profile_picker(cx));
+        let selected = section("听写方案 · 应用或确定后生效")
+            .child(self.profile_picker(cx))
+            .child(hint("方案分别保存识别引擎、热词、整理规则、服务和模型。复制时仅同一服务地址可沿用已保存的听写密钥。"));
         if self.draft.asr_active == "local" {
             return div()
                 .child(selected)
@@ -192,7 +280,7 @@ impl Editor {
                         panel()
                             .child(row(
                                 "本地模型",
-                                "录音保留在本机。识别语言和模型目录可在识别页设置。",
+                                "音频在本机识别。语言和默认模型目录由所有方案共用。",
                                 self.link("asr", "本地识别设置", cx),
                             ))
                             .child(divider())
@@ -203,15 +291,13 @@ impl Editor {
                             )),
                     ),
                 )
-                .child(hint(
-                    "要使用千问、FunASR 或其他在线服务，请先新建方案，再选择识别引擎。",
-                ));
+                .child(hint("使用在线听写时，请新建或复制方案，再选择识别引擎。").mb(px(16.)));
         }
         let mut form = panel()
             .py(px(15.))
             .gap(px(12.))
             .child(self.labeled_field("profile_name", "方案名称", "输入方案名称", window, cx))
-            .child(self.engine_picker(cx));
+            .child(self.engine_picker(false, cx));
         if kind == "local" {
             form = form
                 .child(
@@ -221,55 +307,19 @@ impl Editor {
                         .gap(px(8.))
                         .child(div().flex_1().min_w_0().child(self.field(
                             "profile_folder",
-                            "本地模型目录",
+                            "留空使用默认模型目录",
                             false,
                             window,
                             cx,
                         )))
                         .child(self.command("browse_profile", "浏览…", cx)),
                 )
-                .child(hint("此方案使用指定目录，其他参数沿用识别页的设置。"));
-        } else {
-            let bailian = self.draft.active().bailian();
-            if bailian {
-                form = form
-                    .child(if self.draft.active().streaming() {
-                        warning(STREAMING_NOTICE)
-                    } else {
-                        hint("结束录音后一次性上传整段音频，最长 5 分钟。模型自带润色。")
-                    })
-                    .child(self.choices("region", |s| &mut s.active_mut().region, REGIONS, cx))
-                    .child(self.workspace_field("profile_workspace", window, cx));
-            } else {
-                form = form
-                    .child(self.labeled_field(
-                        "profile_url",
-                        "服务地址",
-                        "https://example.com/v1",
-                        window,
-                        cx,
-                    ))
-                    .child(self.labeled_field(
-                        "profile_model",
-                        "模型 ID",
-                        "转写模型名称",
-                        window,
-                        cx,
-                    ))
-                    .child(hint("HTTP 连接未经加密，仅用于可信本机或内网。"));
-            }
-            let note = if self.draft.active().has_key {
-                "已配置，留空沿用"
-            } else if bailian {
-                "填写所选地域的百炼 API Key"
-            } else {
-                "支持免密的服务可留空"
-            };
-            form = form
-                .child(self.labeled_field("profile_key", "API Key", note, window, cx))
                 .child(hint(
-                    "密钥保存在本机 .env 文件中。更换服务商、地址、地域或业务空间后需重新填写。",
-                ))
+                    "目录留空时使用默认目录。识别语言和本地定稿引擎由所有方案共用。",
+                ));
+        } else {
+            form = self
+                .online_credentials(form, window, cx)
                 .child(divider())
                 .child(
                     div()
@@ -295,6 +345,27 @@ impl Editor {
                     |s| &mut s.active_mut().fallback,
                     cx,
                 ));
+            if kind == "qwen_stream" {
+                form = form
+                    .child(divider())
+                    .child(self.switch(
+                        "启用本方案在线热词",
+                        "开启后，听写时仅将下方词条随音频发给阿里云百炼。原文模式也生效。个人词库和本地热词不会随请求发送。",
+                        |s| &mut s.active_mut().online_hotwords_enabled,
+                        cx,
+                    ))
+                    .child(self.labeled_field(
+                        "profile_hotwords",
+                        "在线热词",
+                        "用逗号分隔，例如 云棉，澜霁",
+                        window,
+                        cx,
+                    ))
+                    .child(hint("词条保存在本机配置中，测试连接不发送。最多 2000 词，普通权重 4。含中文等非 ASCII 字符时每词最多 15 字符，纯 ASCII 最多 7 段。"))
+                    .when(self.draft.active().region == "新加坡", |el| {
+                        el.child(warning("新加坡子业务空间暂不支持热词，请在主业务空间使用。"))
+                    });
+            }
         }
         div().child(selected).child(
             section("编辑方案").child(form).child(

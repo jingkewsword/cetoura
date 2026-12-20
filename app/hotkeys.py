@@ -136,6 +136,15 @@ KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 
 
+class IncompleteInput(OSError):
+    """事件计数不代表输入框已经显示的字符数。"""
+
+    def __init__(self, sent: int, total: int):
+        super().__init__(f"Windows 仅接收 {sent}/{total} 个输入事件")
+        self.sent = sent
+        self.total = total
+
+
 def send_text(text: str) -> None:
     """一次提交 UTF-16 按下/释放事件，避免粘贴和输入法重组。"""
     if not text or any(ord(ch) < 32 for ch in text):
@@ -151,7 +160,27 @@ def send_text(text: str) -> None:
             event.u.ki.dwFlags = KEYEVENTF_UNICODE | flag
     sent = user32.SendInput(len(events), events, ctypes.sizeof(INPUT))
     if sent != len(events):
-        raise OSError(f"Windows 仅接收 {sent}/{len(events)} 个输入事件")
+        raise IncompleteInput(sent, len(events))
+
+
+def send_paste() -> None:
+    """一次提交 Ctrl+V。部分接收时只释放已按下的键，不能重发粘贴。"""
+    events = (INPUT * 4)()
+    for event, vk, up in zip(events, (0x11, 0x56, 0x56, 0x11), (False, False, True, True)):
+        event.type = INPUT_KEYBOARD
+        event.u.ki.wVk = vk
+        event.u.ki.dwFlags = KEYEVENTF_KEYUP if up else 0
+    size = ctypes.sizeof(INPUT)
+    sent = user32.SendInput(4, events, size)
+    if sent != 4:
+        # 单独松键，即使 V 松键失败也要尝试释放 Ctrl。
+        try:
+            if sent == 2:
+                user32.SendInput(1, ctypes.byref(events[2]), size)
+        finally:
+            if sent:
+                user32.SendInput(1, ctypes.byref(events[3]), size)
+        raise IncompleteInput(sent, 4)
 
 
 class HotkeyPoller:

@@ -9,6 +9,21 @@ QUOTES = re.compile(r'(“[^”]*”|‘[^’]*’|"[^"]*"|「[^」]*」|『[^�
 FORMAT_KEYS = ("normalize_numbers", "normalize_cjk_spaces", "trim_period")
 SMART_TASKS = ("polish", "format", "strict", "points")
 SMART_DEFAULTS = dict(task="polish", voice=True, fillers=True, corrections=False, protect=True, custom="")
+MODEL_FIELDS = ("llm_model", "llm_local_model", "llm_qwen_model")
+
+
+def activate_profile(cfg):
+    """旧配置沿用原顶层值。新方案的运行参数也提供给只读顶层配置的引擎。"""
+    active = next((p for p in cfg.get("asr_profiles", []) if p.get("id") == cfg.get("asr_active")), {})
+    result = dict(cfg)
+    for field in (*MODEL_FIELDS, "qwen_hotwords", *FORMAT_KEYS):
+        if field in active:
+            result[field] = active[field]
+    if "provider" in active:
+        # 切换时不能把手写的地址或密钥引用带到另一个服务。
+        from .llm import select_provider
+        select_provider(result, active["provider"])
+    return result
 
 
 def smart_options(value):
