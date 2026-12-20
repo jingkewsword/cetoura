@@ -1,6 +1,6 @@
 # Windows 与浏览器整段上屏实验
 
-**暂不合并。** 本研究依赖 #17 的 `4813c72`，只增加离线探针。鲸尾作为独立进程，凭窗口句柄无法调用第三方 Electron 的宿主方法，也无法据此确定网页里的焦点和选区。只有掌握编辑器或拥有明确授权的适配接口，才值得继续验证无剪贴板整段写入。
+**研究范围。** 本研究基于已合入的 #17，只增加离线探针。鲸尾作为独立进程，凭窗口句柄无法调用第三方 Electron 的宿主方法，也无法据此确定网页里的焦点和选区。只有掌握编辑器或拥有明确授权的适配接口，才值得继续验证无剪贴板整段写入。
 
 ## 受控网页能做到什么
 
@@ -55,14 +55,15 @@ python -B -X utf8 "$old/source/probe_delivery_recovery.py" --legacy
 $probe = (Resolve-Path experiments/browser_delivery/probe.cjs).Path
 node $probe
 # electron 为独立测试运行时，Windows 下等待退出并检查退出码
-$profile = Join-Path $env:TEMP ([guid]::NewGuid())
-$env:DELIVERY_REPORT = "$profile.json"
+$probeProfile = Join-Path $env:TEMP ([guid]::NewGuid())
+$priorReport = $env:DELIVERY_REPORT
+$env:DELIVERY_REPORT = "$probeProfile.json"
 try {
-    $p = Start-Process electron -WindowStyle Hidden -Wait -PassThru -ArgumentList @("--user-data-dir=`"$profile`"", "`"$probe`"")
+    $p = Start-Process electron -WindowStyle Hidden -Wait -PassThru -ArgumentList @("--user-data-dir=`"$probeProfile`"", "`"$probe`"")
     if ($p.ExitCode -ne 0) { throw "Electron probe failed" }
     Get-Content $env:DELIVERY_REPORT
 } finally {
-    Remove-Item Env:DELIVERY_REPORT
+    $env:DELIVERY_REPORT = $priorReport
 }
 ```
 

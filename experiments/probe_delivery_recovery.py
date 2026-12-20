@@ -10,7 +10,8 @@ class Recovery(unittest.TestCase):
     def setUp(self):
         self.c = c = main.Controller.__new__(main.Controller)
         c.state, c.session, c.cfg = "decoding", 1, {}
-        c.overlay, c.tray = Mock(), Mock()
+        c.overlay, c.tray, c.after = Mock(), Mock(), Mock()
+        c._pending_delivery_retry = False
         c.paste_target = (101, 102, 103, 104)
         self.keys = self.enterContext(patch.object(hotkeys, "user32"))
         self.keys.GetAsyncKeyState.return_value = 0

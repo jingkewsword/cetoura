@@ -76,6 +76,12 @@ class DeliveryProbe(unittest.TestCase):
                     self.user.SendMessageW(self.handle, 0xC7, 0, 0)  # EM_UNDO
                     self.assertEqual(self.read(), "")
 
+    def test_limit_cannot_split_surrogate_pair(self):
+        self.reset_edit(2)
+        self.assertEqual(Controller._type_text("甲🐋乙", self.target), winutil.InputIssue.LIMIT)
+        self.keys.SendInput.assert_not_called()
+        self.assertEqual(self.read(), "")
+
     def test_single_line_never_types_newline(self):
         self.assertEqual(Controller._type_text("abc\ndef", self.target), winutil.InputIssue.CHOOSE)
         self.assertEqual(Controller._type_text("abc\ndef", self.target, "keyboard"), winutil.InputIssue.SPECIAL)
