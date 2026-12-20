@@ -27,13 +27,19 @@ class CudaTests(unittest.TestCase):
                          root / "native_asr.py", weights / "config.json"):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
-            proc = Mock(stdout=BytesIO(b'{"ready":"cuda17","protocol":1}\n'), stdin=BytesIO())
+            reply = b'{"ready":"cuda17","protocol":1,"device":"12345678-abcd-1234-5678-000000000001"}\n'
+            proc = Mock(stdout=BytesIO(reply), stdin=BytesIO())
             proc.poll.return_value = None
             with patch.object(gpu, "component", return_value=root), patch("subprocess.Popen", return_value=proc) as launch:
                 worker = gpu.CudaWorker("cuda17")
                 worker.model_dir = str(models)
                 worker._load()
                 self.assertTrue(worker.ready)
+                self.assertEqual(worker.live_uuid, b"GPU-12345678-abcd-1234-5678-000000000001")
+                proc.poll.return_value = 1
+                self.assertIsNone(worker.live_uuid)
+                self.assertEqual(worker.state, "ready")  # Observation never closes the worker.
+                proc.poll.return_value = None
                 args = launch.call_args.args[0]
                 self.assertEqual(Path(args[0]), root / "runtime/python.exe")
                 self.assertEqual(Path(args[-3]), root / "cuda_worker.py")
@@ -71,6 +77,7 @@ class CudaTests(unittest.TestCase):
         with patch.object(gpu, "installed", return_value=True), patch("subprocess.Popen", return_value=proc):
             w._load()
             self.assertTrue(w.ready)
+            self.assertIsNone(w.live_uuid)
             samples = np.array([0, .25], dtype=np.float32)
             self.assertEqual(w.decode(samples), "Rust")
             self.assertEqual(proc.stdin.getvalue(), struct.pack("<IIff", 1, 2, 0, .25))

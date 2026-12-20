@@ -36,6 +36,8 @@ def build(controller) -> object:
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("重新加载模型", lambda: controller.post("reload_model")),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem(lambda _: controller.game.watch.label, lambda: controller.post("vram_toggle"),
+                         checked=lambda _: controller.game.watch.enabled),
         pystray.MenuItem(lambda _: controller.game.menu_label, lambda: controller.post("game_toggle"),
                          checked=lambda _: controller.game.enabled,
                          enabled=lambda _: controller.game.available),
