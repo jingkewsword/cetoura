@@ -31,6 +31,7 @@ class TimingTests(unittest.TestCase):
                        region="北京", fallback=fallback, online_hotwords_enabled=True,
                        online_hotwords="云棉", key_ref="secret")
         c = Controller.__new__(Controller)
+        c._pending_delivery_retry = False
         c.cfg = dict(config.DEFAULTS, asr_active="private", asr_profiles=[profile], log_timing=enabled)
         c.timings = self.log
         self.log.enable(enabled)

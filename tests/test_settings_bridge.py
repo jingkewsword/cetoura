@@ -44,7 +44,7 @@ class SettingsBridgeTests(unittest.TestCase):
 
     def test_delivery_mode_round_trip_and_legacy_settings(self):
         self.assertEqual(self.data["delivery_mode"], "smart")
-        for mode in ("smart", "keyboard", "paste"):
+        for mode in ("smart", "keyboard", "paste", "smart_paste"):
             cfg, _ = prepare(self.cfg, dict(self.data, delivery_mode=mode, paste=False), self.devices)
             self.assertEqual(snapshot(cfg, "就绪")["delivery_mode"], mode)
             self.assertFalse(cfg["paste"])

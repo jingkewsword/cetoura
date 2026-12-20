@@ -1,4 +1,4 @@
-"""只在用户选择粘贴时暂存纯文本。所有权和序号必须在锁内核对。"""
+"""为整段粘贴暂存纯文本。所有权和序号必须在锁内核对。"""
 from __future__ import annotations
 
 import ctypes as ct
@@ -10,6 +10,8 @@ user = ct.WinDLL("user32", use_last_error=True)
 kernel = ct.WinDLL("kernel32", use_last_error=True)
 UNICODE = 13
 TEXT_FORMATS = {1, 7, UNICODE, 16}  # TEXT, OEMTEXT, UNICODETEXT, LOCALE
+user.RegisterClipboardFormatW.argtypes = (wt.LPCWSTR,)
+user.RegisterClipboardFormatW.restype = wt.UINT
 user.CreateWindowExW.restype = wt.HWND
 user.GetClipboardOwner.restype = wt.HWND
 user.GetClipboardSequenceNumber.restype = wt.DWORD
@@ -31,16 +33,26 @@ def _locked(hwnd):
         user.CloseClipboard()
 
 
+def _exclusion() -> int:
+    fmt = user.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing")
+    if not fmt:
+        raise OSError("无法排除剪贴板历史和同步")
+    return fmt
+
+
 def _snapshot() -> bytes | None:
+    exclusion = _exclusion()
+    ct.set_last_error(0)
     count = user.CountClipboardFormats()
     if not count:
-        if user.GetClipboardOwner():
+        if ct.get_last_error() or user.GetClipboardOwner():
             raise OSError("无法确认剪贴板为空")
         return None
     fmt = 0
     for _ in range(count):
         fmt = user.EnumClipboardFormats(fmt)
-        if fmt not in TEXT_FORMATS:
+        # 恢复的纯文本也带排除标记，需允许下一次临时粘贴。
+        if fmt not in TEXT_FORMATS and fmt != exclusion:
             raise OSError("剪贴板有非文本内容")
     if not user.IsClipboardFormatAvailable(UNICODE):
         raise OSError("无法保留原格式")
@@ -64,12 +76,7 @@ def _snapshot() -> bytes | None:
         kernel.GlobalUnlock(handle)
 
 
-def _write(data: bytes | None):
-    if data is None:
-        if not user.EmptyClipboard():
-            raise OSError("清空失败")
-        return
-    # 清空之前完成内存分配，SetClipboardData 成功后所有权移交给系统。
+def _allocate(data: bytes):
     handle = wt.HANDLE(kernel.GlobalAlloc(2, len(data)))
     if not handle:
         raise OSError("分配失败")
@@ -81,12 +88,38 @@ def _write(data: bytes | None):
             ct.memmove(ptr, data, len(data))
         finally:
             kernel.GlobalUnlock(handle)
-        if not user.EmptyClipboard() or not user.SetClipboardData(UNICODE, handle):
-            raise OSError("写入失败")
-        handle = None
+        return handle
+    except Exception:
+        kernel.GlobalFree(handle)
+        raise
+
+
+def _write(data: bytes | None):
+    # 同一次 OpenClipboard 内先写排除标记，再发布正文。恢复和回滚也不进历史。
+    pending = {}
+    try:
+        if data is not None:
+            exclusion = _exclusion()
+            pending[exclusion] = _allocate(b"\x01\0\0\0")
+            pending[UNICODE] = _allocate(data)
+        if not user.EmptyClipboard():
+            raise OSError("清空失败")
+        for fmt, handle in pending.items():
+            if not user.SetClipboardData(fmt, handle):
+                raise OSError("写入失败")
+            pending[fmt] = None  # 已交给系统
     finally:
-        if handle:
-            kernel.GlobalFree(handle)
+        for handle in pending.values():
+            if handle:
+                kernel.GlobalFree(handle)
+
+
+class RestorePending(OSError):
+    """临时写入和锁内回滚均失败，交给原有恢复计时器。"""
+
+    def __init__(self, token):
+        super().__init__("剪贴板恢复待重试")
+        self.token = token
 
 
 @dataclass
@@ -116,9 +149,15 @@ class TemporaryText:
                         raise OSError("无法确认剪贴板序号")
                 except OSError:
                     if user.GetClipboardOwner() == hwnd:
-                        _write(original)
+                        try:
+                            _write(original)
+                        except OSError:
+                            sequence = user.GetClipboardSequenceNumber()
+                            raise RestorePending(cls(hwnd, sequence, original)) from None
                     raise
                 return cls(hwnd, sequence, original)
+        except RestorePending:
+            raise  # 窗口和快照交给恢复计时器
         except Exception:
             user.DestroyWindow(wt.HWND(hwnd))
             raise
@@ -133,8 +172,16 @@ class TemporaryText:
             return True
         try:
             with _locked(self.hwnd):
+                if not self.sequence and user.GetClipboardOwner() == self.hwnd:
+                    return False  # 无法核实序号时不覆盖
                 if self.current():
-                    _write(self.original)
+                    try:
+                        _write(self.original)
+                    except OSError:
+                        # 清空或写标记后失败，锁内记录自己的新序号，以便稍后重试。
+                        if user.GetClipboardOwner() == self.hwnd:
+                            self.sequence = user.GetClipboardSequenceNumber()
+                        raise
         except OSError:
             return False
         self.close()

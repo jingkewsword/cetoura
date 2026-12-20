@@ -83,7 +83,7 @@ class DeliveryProbe(unittest.TestCase):
         self.assertEqual(self.read(), "")
 
     def test_single_line_never_types_newline(self):
-        self.assertEqual(Controller._type_text("abc\ndef", self.target), winutil.InputIssue.CHOOSE)
+        self.assertEqual(Controller._type_text("abc\ndef", self.target), winutil.InputIssue.SPECIAL)
         self.assertEqual(Controller._type_text("abc\ndef", self.target, "keyboard"), winutil.InputIssue.SPECIAL)
         self.keys.SendInput.assert_not_called()
         self.assertEqual(self.read(), "")

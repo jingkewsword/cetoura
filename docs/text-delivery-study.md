@@ -24,7 +24,7 @@
 ## 原生控件与重发风险
 
 - [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) 返回进入系统输入流的事件数。旧版 `7bd52a2` 的历史桌面实验中，同线程等待发送返回后再分发消息，混排、长文与限长三例分别收到 15、500、16 条 WM_CHAR。限长 8 的 EDIT 只留下前 8 字。
-- [隐藏 EDIT 探针](../experiments/probe_delivery.py) 保留原样例，去掉桌面抢焦点和鼠标操作。用替身截获每个 UTF-16 码元的按下和释放事件，向自己的隐藏框逐个回放 WM_CHAR。16 个 ASCII 字符仍只留下前 8 个。直接调用 [EM_REPLACESEL](https://learn.microsoft.com/en-us/windows/win32/controls/em-replacesel) 同样截断。#17 预检可拦截，混排和 500 字长文可整段写入并一次撤销。单行框遇换行，智能模式先请求选择，键盘模式拒绝。跨进程测试还会在预检后缩短容量，实收前缀时报告结果不明。
+- [隐藏 EDIT 探针](../experiments/probe_delivery.py) 保留原样例，去掉桌面抢焦点和鼠标操作。用替身截获每个 UTF-16 码元的按下和释放事件，向自己的隐藏框逐个回放 WM_CHAR。16 个 ASCII 字符仍只留下前 8 个。直接调用 [EM_REPLACESEL](https://learn.microsoft.com/en-us/windows/win32/controls/em-replacesel) 同样截断。#17 预检可拦截，混排和 500 字长文可整段写入并一次撤销。单行框遇换行时，当前智能和键盘模式均拒绝写入。跨进程测试还会在预检后缩短容量，实收前缀时报告结果不明。
 - [恢复探针](../experiments/probe_delivery_recovery.py) 将「定稿」的 4 个事件模拟为只接收前 2 个，再模拟复制失败和用户确认。旧版会再次发送全部 4 个。#17 部分接收后提示先核对，确认不会重发，手动复制失败后仍可找回。原稿和上屏定稿分开保存。事件数无法推断框内字数，尤其可能停在按键对或代理对中间。
 
 ## 可交付路径和前提

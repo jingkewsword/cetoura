@@ -214,7 +214,7 @@ def report(values, today=None):
 
     def detail(row):
         count = row["success"] + row["failed"] + row["cancelled"]
-        return (f"{count} 次 · 成功 {row['success']} · 失败 {row['failed']} · 取消 {row['cancelled']} · "
+        return (f"{count} 次 · 成功 {row['success']} · 失败／未确认 {row['failed']} · 取消 {row['cancelled']} · "
                 f"含回退 {row['fallback']} · 录音 {_time(row['samples'])} · {row['chars']:,} 字符")
 
     summary = [period, detail(total), f"成功录音 {_time(total['success_samples'])} · {speed(total)}"]

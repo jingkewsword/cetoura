@@ -10,7 +10,8 @@ class PasteboardTests(unittest.TestCase):
     def setUp(self):
         user = self.user = self.enterContext(patch.object(board, "user"))
         self.locked = False
-        self.handle = None
+        self.handle = self.marker = None
+        self.formats = []
         self.owner = 7
         self.sequence = 20
         self.busy = False
@@ -19,8 +20,9 @@ class PasteboardTests(unittest.TestCase):
         user.CloseClipboard.side_effect = self.close
         user.GetClipboardOwner.side_effect = lambda: self.owner
         user.GetClipboardSequenceNumber.side_effect = lambda: self.sequence
-        user.CountClipboardFormats.side_effect = lambda: int(bool(self.handle))
-        user.EnumClipboardFormats.return_value = board.UNICODE
+        user.RegisterClipboardFormatW.return_value = 0xC000
+        user.CountClipboardFormats.side_effect = lambda: len(self.formats)
+        user.EnumClipboardFormats.side_effect = lambda prev: self.formats[self.formats.index(prev) + 1 if prev else 0]
         user.IsClipboardFormatAvailable.return_value = True
         user.GetClipboardData.side_effect = lambda fmt: self.handle.value
         user.EmptyClipboard.side_effect = self.empty
@@ -40,6 +42,10 @@ class PasteboardTests(unittest.TestCase):
         return True
 
     def free(self):
+        self.formats.clear()
+        if self.marker:
+            board.kernel.GlobalFree(self.marker)
+            self.marker = None
         if self.handle:
             board.kernel.GlobalFree(self.handle)
             self.handle = None
@@ -53,14 +59,21 @@ class PasteboardTests(unittest.TestCase):
 
     def set_data(self, fmt, handle):
         self.assertTrue(self.locked)
-        self.assertEqual(fmt, board.UNICODE)
-        self.handle = wt.HANDLE(handle.value)
+        self.formats.append(fmt)
+        if fmt == 0xC000:
+            self.marker = wt.HANDLE(handle.value)
+        else:
+            self.assertEqual(fmt, board.UNICODE)
+            if self.locked == 8:
+                self.assertEqual(self.formats, [0xC000, board.UNICODE])
+            self.handle = wt.HANDLE(handle.value)
         self.sequence += 1
         return handle
 
     def write(self, text):
         with board._locked(7):
-            board._write((text + "\0").encode("utf-16-le"))
+            self.empty()
+            self.set_data(board.UNICODE, board._allocate((text + "\0").encode("utf-16-le")))
 
     def read(self):
         with board._locked(7):
@@ -93,13 +106,25 @@ class PasteboardTests(unittest.TestCase):
         self.owner = 22
         self.assertTrue(token.restore())
         self.assertEqual(self.read(), "内容")
-        self.user.EnumClipboardFormats.return_value = 15  # CF_HDROP
+        self.formats.append(15)  # CF_HDROP
         with self.assertRaises(OSError):
             board.TemporaryText.install("替换")
-        self.user.EnumClipboardFormats.return_value = board.UNICODE
+        self.formats.pop()
         self.assertEqual(self.read(), "内容")
 
-    def test_set_failure_rolls_back_before_unlock(self):
+    def test_registration_failure_or_busy_never_empties(self):
+        self.write("原文")
+        self.busy = True
+        with self.assertRaises(OSError):
+            board.TemporaryText.install("定稿")
+        self.busy = False
+        self.user.RegisterClipboardFormatW.return_value = 0
+        with self.assertRaises(OSError):
+            board.TemporaryText.install("定稿")
+        self.user.EmptyClipboard.assert_not_called()
+        self.user.SetClipboardData.assert_not_called()
+
+    def test_marker_failure_rolls_back_before_unlock(self):
         self.write("原文")
         calls = []
 
@@ -110,6 +135,33 @@ class PasteboardTests(unittest.TestCase):
         self.user.SetClipboardData.side_effect = fail_once
         with self.assertRaises(OSError):
             board.TemporaryText.install("定稿")
+        self.assertEqual(self.read(), "原文")
+        self.assertEqual(calls, [0xC000, 0xC000, board.UNICODE])
+
+    def test_failed_rollback_keeps_snapshot_but_respects_new_copy(self):
+        for new_copy in (False, True):
+            self.write("原文")
+            self.user.SetClipboardData.side_effect = [False, False]
+            with self.assertRaises(board.RestorePending) as error:
+                board.TemporaryText.install("定稿")
+            self.assertIsNone(self.handle)
+            self.user.SetClipboardData.side_effect = self.set_data
+            if new_copy:
+                self.write("新内容")
+            self.assertTrue(error.exception.token.restore())
+            self.assertEqual(self.read(), "新内容" if new_copy else "原文")
+
+    def test_restore_marker_failure_never_publishes_plain_original(self):
+        self.write("原文")
+        token = board.TemporaryText.install("定稿")
+        self.user.RegisterClipboardFormatW.assert_called_with("ExcludeClipboardContentFromMonitorProcessing")
+        self.user.SetClipboardData.side_effect = [False]
+        self.assertFalse(token.restore())
+        self.assertIsNone(self.handle)
+        self.user.SetClipboardData.side_effect = self.set_data
+        self.assertTrue(token.restore())
+        self.assertEqual(self.read(), "原文")
+        self.assertTrue(board.TemporaryText.install("第二次").restore())
         self.assertEqual(self.read(), "原文")
 
     def test_empty_clipboard_is_restored(self):
