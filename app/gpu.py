@@ -83,13 +83,18 @@ class CudaWorker:
         self._seq = 0
         self._uuid = None
         self.started = threading.Event()
+        self._activate = threading.Event()
+
+    @property
+    def live_state(self):
+        proc = self._process
+        if self.state in ("ready", "standby") and proc and proc.poll() is not None:
+            self._fail("exited")
+        return self.state
 
     @property
     def ready(self):
-        proc = self._process
-        if self.state == "ready" and proc and proc.poll() is not None:
-            self._fail("exited")
-        return self.state == "ready"
+        return self.live_state == "ready"
 
     @property
     def live_uuid(self):
@@ -99,10 +104,31 @@ class CudaWorker:
             return self._uuid
         return None
 
-    def start(self):
-        threading.Thread(target=self._load, name="cuda-warmup", daemon=True).start()
+    def start(self, *, standby=False):
+        threading.Thread(target=self._load, args=(standby,), name="cuda-warmup", daemon=True).start()
 
-    def _load(self):
+    def resume(self):
+        """Request a load even if imports have not finished yet."""
+        with self._guard:
+            if self.state not in ("loading", "standby"):
+                return False
+            if self._process is not None and self._process.poll() is not None:
+                return False
+            self._activate.set()
+            return True
+
+    def _expect(self, proc, phase):
+        timer = self._deadline(90)
+        try:
+            reply = _response(proc.stdout)
+            uuid = reply.pop("device", None) if phase == "ready" else None
+            if reply != {phase: self.backend, "protocol": 1}:
+                raise ValueError("CUDA handshake failed")
+            return uuid
+        finally:
+            timer.cancel()
+
+    def _load(self, standby=False):
         try:
             if not installed(self.backend, self.model_dir):
                 raise FileNotFoundError("CUDA component missing")
@@ -114,21 +140,32 @@ class CudaWorker:
             with self._guard:
                 if self.state != "loading":
                     return
+                cmd = [str(root / "runtime/python.exe"), "-I", "-B", "-u", "-X", "utf8",
+                       str(root / "cuda_worker.py")]
+                if standby:
+                    cmd.append("--standby")
+                cmd.extend([self.backend, str(model)])
                 self._process = proc = subprocess.Popen(
-                    [str(root / "runtime/python.exe"), "-I", "-B", "-u", "-X", "utf8",
-                     str(root / "cuda_worker.py"), self.backend, str(model)],
+                    cmd,
                     cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     env={**os.environ, **cache, "CETOURA_REPORT_DEVICE": "1"},
                 )
-            timer = self._deadline(90)
-            try:
-                reply = _response(proc.stdout)
-                uuid = reply.pop("device", None)
-                if reply != {"ready": self.backend, "protocol": 1}:
-                    raise ValueError("CUDA handshake failed")
-            finally:
-                timer.cancel()
+            if standby:
+                self._expect(proc, "standby")
+                with self._guard:
+                    if self.state != "loading":
+                        return
+                    self.state = "standby"
+                log.info("轻量待机已就绪，等待恢复 %s", self.backend)
+                self._activate.wait()
+                with self._guard:
+                    if self.state != "standby":
+                        return
+                    self.state = "loading"
+                proc.stdin.write(b"R")
+                proc.stdin.flush()
+            uuid = self._expect(proc, "ready")
             with self._guard:
                 if self.state == "loading":
                     if isinstance(uuid, str) and re.fullmatch(
@@ -152,29 +189,32 @@ class CudaWorker:
 
     def close(self, reason=None):
         with self._guard:
-            if self.state == "closed" or (reason and self.state == "failed"):
+            if reason and self.state in ("closed", "failed"):
                 return self._process is None
             self.state = "failed" if reason else "closed"
-            proc, self._process = self._process, None
-        if reason:
-            log.warning("CUDA 定稿不可用（%s），回退 CPU", reason)
-        exited = True
-        if proc:
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait(timeout=2)
-            except (OSError, subprocess.TimeoutExpired):
-                exited = False
-                log.warning("CUDA 进程退出延迟")
-            finally:
+            self._activate.set()
+            if reason:
+                log.warning("CUDA 定稿不可用（%s），回退 CPU", reason)
+            proc = self._process
+            if proc is not None:
+                try:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    # A pending read may still own the pipe lock. Retry on the
+                    # next explicit transition, before allowing another child.
+                    log.warning("CUDA 进程退出延迟")
+                    self.started.set()
+                    return False
+                self._process = None
                 for pipe in (proc.stdin, proc.stdout):
                     try:
                         pipe.close()
                     except OSError:
                         pass
-        self.started.set()
-        return exited
+            self.started.set()
+            return True
 
     def decode(self, samples):
         with self._guard:

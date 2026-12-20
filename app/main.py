@@ -1008,7 +1008,8 @@ class Controller:
         reload_model = any(previous.get(k) != effective.get(k) for k in
                            ("_model_blocked", "model_dir", "model_file", "tokens_file", "language", "num_threads", "vad_model", "engine",
                             "qwen_final", "qwen_hotwords", "stream_preview", "partial_enabled"))
-        switch_backend = self.cfg.get("final_backend") != new_cfg.get("final_backend")
+        switch_backend = any(self.cfg.get(k) != new_cfg.get(k)
+                             for k in ("final_backend", "cuda_standby"))
         # Changing only text cleanup must not unload the resident speech model.
         reload_model |= (online_asr.remote(self.cfg) != online_asr.remote(new_cfg) or
                          online_asr.streaming(self.cfg) != online_asr.streaming(new_cfg))

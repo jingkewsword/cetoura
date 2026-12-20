@@ -28,6 +28,24 @@ def run(c):
         worker = c.engine.gpu
         if not worker or not worker.started.wait(95) or not worker.ready:
             raise RuntimeError("CUDA unavailable")
+        if c.cfg.get("cuda_standby"):
+            device = worker.live_uuid
+            stopped, _ = c.engine.set_game_mode(True)
+            parked = c.engine._standby
+            if not stopped or not parked or c.game.watch.target()[0] is not None:
+                raise RuntimeError("Standby transition failed")
+            deadline = time.monotonic() + 95
+            while parked.live_state == "loading" and time.monotonic() < deadline:
+                time.sleep(.05)
+            if parked.live_state != "standby":
+                raise RuntimeError("Standby unavailable")
+            log.info("显存自检：游戏模式轻量待机就绪，观察暂停")
+            _, worker = c.engine.set_game_mode(False)
+            if worker is not parked or not worker.started.wait(95) or not worker.ready:
+                raise RuntimeError("Standby resume failed")
+            if not device or worker.live_uuid != device:
+                raise RuntimeError("CUDA device changed")
+            log.info("显存自检：待机恢复成功，CUDA 设备一致")
         item(icon)
         c.poll()
         end = time.monotonic() + 10

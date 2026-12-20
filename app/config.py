@@ -39,6 +39,7 @@ DEFAULTS: dict = {
     "engine": "sensevoice",
     "qwen_final": False,
     "final_backend": "cpu",
+    "cuda_standby": False,
     "qwen_hotwords": "",
     "model_dir": "",
     "model_file": "model.int8.onnx",
@@ -167,6 +168,7 @@ def load(*, initialize: bool = False) -> dict:
     cfg.pop("log_transcript", None)
     for field in ("save_audio", "save_transcript"):
         cfg[field] = initial.get(field, legacy) is True
+    cfg["cuda_standby"] = cfg.get("cuda_standby") is True
     cfg["log_timing"] = cfg.get("log_timing") is True
     cfg["dictation_stats"] = cfg.get("dictation_stats") is True
     cfg = cleanup.activate_profile(cfg)

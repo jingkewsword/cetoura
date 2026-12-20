@@ -95,6 +95,68 @@ class ManualGameModeTests(unittest.TestCase):
         self.wait(lambda: not self.c.game._switching)
         self.first.close.assert_called_once()
 
+    def test_standby_only_in_game_and_reuse_on_resume(self):
+        e = self.engine
+        e.cfg["cuda_standby"] = True
+        e.switch_backend()
+        self.factory.assert_not_called()
+        self.toggle()
+        self.first.close.assert_called_once()
+        parked = e._standby
+        parked.start.assert_called_once_with(standby=True)
+        parked.live_state = "standby"
+        self.assertIn("轻量待机就绪", e.final_status)
+        self.assertIsNone(e.gpu)
+        with patch.object(e, "_decode_once", return_value="本地测试"):
+            self.assertEqual(e.decode_segment(np.ones(32)), "本地测试")
+        parked.decode.assert_not_called()
+        self.toggle()
+        parked.resume.assert_called_once()
+        self.assertIs(e.gpu, parked)
+        self.assertIsNone(e._standby)
+        self.factory.assert_called_once()
+        e.shutdown_gpu()
+
+    def test_standby_switch_while_suspended_and_after_shutdown(self):
+        e = self.engine
+        self.toggle()
+        e.cfg.update(cuda_standby=True, model_dir="custom")
+        e.switch_backend()
+        first = e._standby
+        self.assertEqual(first.model_dir, "custom")
+        e.cfg["final_backend"] = "cuda06"
+        e.switch_backend()
+        first.close.assert_called_once()
+        second = e._standby
+        self.assertEqual(second.backend, "cuda06")
+        e.cfg["cuda_standby"] = False
+        e.switch_backend()
+        second.close.assert_called_once()
+        self.assertIsNone(e._standby)
+        e.cfg.update(cuda_standby=True, qwen_final=False)
+        e.switch_backend()
+        self.assertIsNone(e._standby)
+        e.cfg["qwen_final"] = True
+        e.switch_backend()
+        last = e._standby
+        e.shutdown_gpu()
+        last.close.assert_called_once()
+        e.set_game_mode(False)
+        self.assertIsNone(e.gpu)
+        self.assertIsNone(e._standby)
+
+    def test_dead_standby_restarts_normally_when_leaving_game(self):
+        e = self.engine
+        e.cfg["cuda_standby"] = True
+        self.toggle()
+        parked = e._standby
+        parked.resume.return_value = False
+        self.toggle()
+        parked.close.assert_called_once()
+        self.assertIsNot(parked, e.gpu)
+        e.gpu.start.assert_called_once_with()
+        e.shutdown_gpu()
+
     def test_switch_does_not_block_event_loop_or_interrupt_decode(self):
         with self.engine._lock:
             self.dispatch()
@@ -150,10 +212,22 @@ class ManualGameModeTests(unittest.TestCase):
         self.factory.assert_not_called()
 
     def test_unconfirmed_exit_is_reported(self):
+        self.engine.cfg["cuda_standby"] = True
         self.first.close.side_effect = None
         self.first.close.return_value = False
         self.toggle()
+        self.factory.assert_not_called()
+        self.assertIsNone(self.engine._standby)
         self.assertIn("未能确认", self.c.tray.notify.call_args.args[0])
+        self.toggle()
+        self.engine.cfg["final_backend"] = "cuda06"
+        self.engine.switch_backend()
+        self.assertIsNone(self.engine.gpu)
+        self.factory.assert_not_called()
+        self.first.close.return_value = True
+        self.engine.switch_backend()
+        self.factory.assert_called_once_with("cuda06")
+        self.engine.shutdown_gpu()
 
     @unittest.skipUnless(sys.platform == "win32", "Windows tray")
     def test_real_menu_item_sends_toggle_and_tracks_checkmark(self):

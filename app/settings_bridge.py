@@ -20,7 +20,7 @@ from .llm import PRESETS, preset_key
 
 log = logging.getLogger("cetoura")
 FLAGS = ("paste", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
-         "overlay_enabled", "partial_enabled", "stream_preview", "homophones",
+         "overlay_enabled", "partial_enabled", "stream_preview", "cuda_standby", "homophones",
          "save_audio", "save_transcript", "log_timing", "dictation_stats")
 LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
 PROBE_TIMEOUT = 10
@@ -62,6 +62,9 @@ def snapshot(cfg, status, devices=None, archive_status=""):
 
 
 def prepare(cfg, values, devices):
+    # 旧版设置窗口仍用协议 3，但回传的草稿不含待机开关。
+    if isinstance(values, dict) and "cuda_standby" not in values:
+        values = dict(values, cuda_standby=cfg.get("cuda_standby", False))
     if (not isinstance(values, dict) or values.get("mode") not in ("hold", "toggle", "hybrid")
             or values.get("delivery_mode", cfg.get("delivery_mode", "smart")) not in DELIVERY_MODES
             or values.get("backend") not in tuple(gpu.BACKENDS)

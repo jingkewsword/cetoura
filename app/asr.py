@@ -48,6 +48,8 @@ class AsrEngine:
         self._final = None
         self._online = None
         self.gpu = None
+        self._standby = None
+        self._retiring = None
         self.game_mode = False
         self._shutdown = False
         self.last_backend = None
@@ -69,9 +71,13 @@ class AsrEngine:
             self._online = None
 
     def stop_gpu(self):
-        worker, self.gpu = self.gpu, None
-        if worker is not None:
-            return worker.close()
+        # Only one child can exist. A parked child never participates in decoding.
+        self._retiring = self.gpu or self._standby or self._retiring
+        self.gpu = self._standby = None
+        if self._retiring is not None:
+            if not self._retiring.close():
+                return False
+            self._retiring = None
         return True
 
     def shutdown_gpu(self):
@@ -85,10 +91,13 @@ class AsrEngine:
         with self._lock:
             self.game_mode = enabled
             if enabled:
-                return self.stop_gpu(), None
+                stopped = self.stop_gpu()
+                if stopped and self.loaded:
+                    self._select_gpu()
+                return stopped, None
             if self.loaded:
                 self._select_gpu()
-            return True, self.gpu
+            return self._retiring is None, self.gpu
 
     def switch_backend(self):
         """切换千问时保留已加载的 CPU 模型与流式预览。"""
@@ -96,13 +105,26 @@ class AsrEngine:
             self._select_gpu()
 
     def _select_gpu(self):
-        if self.game_mode or self._shutdown:
+        if self._shutdown:
             return
         backend = selection(self.cfg)
+        parked = self._standby
+        if self.game_mode:
+            if backend not in FOLDERS or not self.cfg.get("cuda_standby", False):
+                self.stop_gpu()
+            elif parked is None or parked.backend != backend:
+                if self.stop_gpu():
+                    self._standby = CudaWorker(backend)
+                    self._standby.model_dir = self.cfg.get("model_dir")
+                    self._standby.model_inputs = read_roots(self.cfg)
+                    self._standby.start(standby=True)
+            return
+        if parked is not None and parked.backend == backend and parked.resume():
+            self.gpu, self._standby = parked, None
+            return
         if self.gpu is not None and self.gpu.backend == backend:
             return
-        self.stop_gpu()
-        if backend in FOLDERS:
+        if self.stop_gpu() and backend in FOLDERS:
             self.gpu = CudaWorker(backend)
             self.gpu.model_dir = self.cfg.get("model_dir")
             self.gpu.model_inputs = read_roots(self.cfg)
@@ -112,15 +134,22 @@ class AsrEngine:
     def final_status(self):
         gpu = self.gpu
         cpu = BACKENDS["cpu" if self._final else "fast"]
+        if self._retiring is not None:
+            return "CUDA 进程尚未确认退出，暂用 " + cpu
         if not self.loaded:
             return "正在加载本地模型…"
         if self.game_mode and selection(self.cfg) in FOLDERS:
-            return "游戏模式 · 暂用 " + cpu
+            parked = self._standby
+            status = ""
+            if parked is not None:
+                status = {"standby": "轻量待机就绪 · ", "loading": "正在准备轻量待机 · "}.get(
+                    parked.live_state, "轻量待机不可用 · ")
+            return "游戏模式 · " + status + "暂用 " + cpu
         if gpu is None:
             return "当前定稿  " + cpu
         if gpu.ready:
             return "已就绪  " + BACKENDS[gpu.backend]
-        if gpu.state == "loading":
+        if gpu.state in ("loading", "standby"):
             return "CUDA 正在预热，暂用 " + cpu
         return "CUDA 不可用，已回退到 " + cpu
 
@@ -147,7 +176,8 @@ class AsrEngine:
         with self._lock:
             if self.loaded:
                 return
-            self._select_gpu()
+            if not self.game_mode:
+                self._select_gpu()
             if engine == "paraformer":
                 self._rec = sherpa_onnx.OfflineRecognizer.from_paraformer(
                     paraformer=str(model), tokens=str(tokens), **common
@@ -191,6 +221,8 @@ class AsrEngine:
                 except Exception:
                     logging.getLogger("cetoura").exception("流式预览不可用，改用快速模型")
             self._ready = True
+            if self.game_mode:
+                self._select_gpu()
 
     @property
     def streaming(self):

@@ -173,6 +173,13 @@ impl Editor {
                 cx,
             ))
             .child(hint(details))
+            .child(divider())
+            .child(self.switch(
+                "游戏模式下轻量待机",
+                "仅本地 CUDA 生效。预先导入依赖可缩短恢复等待，待机工作集约 500 MiB，私有提交量约 1.2 GiB。关闭后进入游戏模式会完全释放定稿进程。",
+                |s| &mut s.cuda_standby,
+                cx,
+            ))
             .when(self.draft.backend != "fast", |el| {
                 el.child(divider())
                     .child("本地千问热词 · 当前方案")

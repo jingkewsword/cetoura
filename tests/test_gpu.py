@@ -1,7 +1,11 @@
 """GPU protocol and fallback checks, without a CUDA dependency."""
 
 from io import BytesIO
+import os
 import struct
+import subprocess
+import sys
+import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,6 +21,100 @@ class CudaTests(unittest.TestCase):
     def setUp(self):
         self.settings = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch("app.paths.settings_dir", return_value=self.settings))
+
+    def test_child_never_loads_weights_without_explicit_resume(self):
+        from experiments import cuda_worker
+        self.enterContext(patch.object(cuda_worker, "ROOT", self.settings / "cuda"))
+
+        for signal, initialized in ((b"", False), (b"X", False), (b"R", True), (b"R", False)):
+            with self.subTest(signal=signal, initialized=initialized):
+                torch, native = Mock(), Mock()
+                torch.cuda.is_initialized.return_value = initialized
+                native.FP16.return_value.last_mode = "graph"
+                with patch.dict(sys.modules, torch=torch, native_asr=native), \
+                        patch.dict(os.environ), patch.object(sys, "path", sys.path.copy()), \
+                        patch.object(sys, "stdin", Mock(buffer=BytesIO(signal))), \
+                        patch.object(sys, "argv", ["worker", "--standby", "cuda06", "weights"]), \
+                        patch.object(cuda_worker, "send") as reply:
+                    if initialized:
+                        with self.assertRaises(RuntimeError):
+                            cuda_worker.run()
+                        reply.assert_not_called()
+                    else:
+                        cuda_worker.run()
+                        reply.assert_any_call(standby="cuda06", protocol=1)
+                    native._backend.assert_called_once()
+                    if signal == b"R" and not initialized:
+                        native.FP16.assert_called_once_with(Path("weights"))
+                        reply.assert_called_with(ready="cuda06", protocol=1)
+                    else:
+                        native.FP16.assert_not_called()
+
+    def test_standby_activation_and_shutdown(self):
+        for action in ("wake", "early", "close", "dead"):
+            with self.subTest(action=action):
+                worker = gpu.CudaWorker("cuda17")
+                self.addCleanup(worker.close)
+                proc = Mock(stdin=BytesIO(), stdout=BytesIO(
+                    b'{"standby":"cuda17","protocol":1}\n{"ready":"cuda17","protocol":1}\n'))
+                proc.poll.return_value = None
+                waiting = threading.Event()
+                original = worker._activate.wait
+
+                def parked():
+                    waiting.set()
+                    return original()
+
+                with patch.object(gpu, "installed", return_value=True), \
+                        patch("subprocess.Popen", return_value=proc) as launch, \
+                        patch.object(worker._activate, "wait", side_effect=parked):
+                    if action == "early":
+                        self.assertTrue(worker.resume())
+                    worker.start(standby=True)
+                    self.assertTrue(waiting.wait(3))
+                    self.assertEqual(launch.call_args.args[0][-3], "--standby")
+                    if action != "early":
+                        self.assertFalse(worker.ready)
+                        self.assertFalse(worker.started.is_set())
+                        self.assertIsNone(worker.decode(np.ones(8)))
+                        self.assertEqual(proc.stdin.getvalue(), b"")
+                        if action == "dead":
+                            proc.poll.return_value = 1
+                            self.assertEqual(worker.live_state, "failed")
+                            self.assertFalse(worker.resume())
+                        if action in ("dead", "close"):
+                            worker.close()
+                            self.assertFalse(worker.resume())
+                            self.assertEqual(worker.state, "closed")
+                            continue
+                        self.assertTrue(worker.resume())
+                    self.assertTrue(worker.started.wait(3))
+                    self.assertTrue(worker.ready)
+                    self.assertEqual(proc.stdin.getvalue(), b"R")
+                    launch.assert_called_once()
+                    worker.close()
+
+    def test_exit_timeout_retains_process_until_confirmed(self):
+        worker = gpu.CudaWorker("cuda17")
+        proc = worker._process = Mock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = [subprocess.TimeoutExpired("worker", 2), 1]
+        self.assertFalse(worker.close())
+        self.assertIs(worker._process, proc)
+        proc.stdout.close.assert_not_called()
+        self.assertTrue(worker.close())
+        self.assertIsNone(worker._process)
+        proc.stdout.close.assert_called_once()
+
+    def test_standby_rejects_wrong_handshake(self):
+        proc = Mock(stdin=BytesIO(), stdout=BytesIO(b'{"ready":"cuda17","protocol":1}\n'))
+        proc.poll.return_value = None
+        with patch.object(gpu, "installed", return_value=True), patch("subprocess.Popen", return_value=proc):
+            worker = gpu.CudaWorker("cuda17")
+            worker._load(standby=True)
+            self.assertEqual(worker.state, "failed")
+            self.assertFalse(worker.resume())
+            proc.kill.assert_called_once()
 
     def test_runtime_and_scripts_stay_with_program_when_weights_are_elsewhere(self):
         with TemporaryDirectory() as temp:

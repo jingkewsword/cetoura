@@ -115,6 +115,8 @@ pub struct Settings {
     #[serde(default = "default_delivery_mode")]
     pub delivery_mode: String,
     pub backend: String,
+    #[serde(default)]
+    pub cuda_standby: bool,
     pub profile: String,
     pub remote: bool,
     pub status: String,
@@ -522,6 +524,17 @@ mod tests {
             cleanup: "off".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn cuda_standby_defaults_off_and_survives_profile_changes() {
+        let mut wire = serde_json::to_value(sample()).unwrap();
+        wire.as_object_mut().unwrap().remove("cuda_standby");
+        let mut s: Settings = serde_json::from_value(wire).unwrap();
+        assert!(!s.cuda_standby);
+        s.cuda_standby = true;
+        s.select("test");
+        assert_eq!(serde_json::to_value(s).unwrap()["cuda_standby"], true);
     }
 
     #[test]
