@@ -1,6 +1,6 @@
 # cetoura
 
-**0.0.5 开发版** · [试用与升级](docs/trial-0.0.5.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
+**0.0.6 开发版** · [试用与升级](docs/trial-0.0.6.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
 
 [设置设计讨论稿](docs/settings-design.md)逐页说明何时生效、哪些数据会联网或写入文件，以及对应的代码入口。[离线交互版](docs/settings-design.html)可单独下载后用浏览器打开，切换听写方案、文字清理和留存方式，比较数据去向。
 
@@ -160,7 +160,7 @@ pwsh -File build.ps1 -NoModels -SettingsExe (Join-Path $target 'debug\cetoura-se
 - 「隐私与数据」可单独清除输入记录或本应用保存的密钥，也可还原设置。清理输入记录会清空当前运行日志，保留分段计时。还原设置保留词库、历史、模型和密钥文件。确认前请核对列出的目录和范围。
 - 默认听写无需联网。下载模型需要网络，在线 API 清理和手动生成预览会发送文字
 
-打包版默认把 `config.json` 和 `.env` 放在 `%APPDATA%\jksword\cetoura`，便于换目录升级。可在程序旁创建空文件 `portable.flag` 后重启，独立保存设置。词库位置单独选择。详见[数据和升级](docs/trial-0.0.5.md#数据和升级)。
+打包版默认把 `config.json` 和 `.env` 放在 `%APPDATA%\jksword\cetoura`，便于换目录升级。可在程序旁创建空文件 `portable.flag` 后重启，独立保存设置。词库位置单独选择。详见[数据和升级](docs/trial-0.0.6.md#数据和升级)。
 
 ## 目录
 
