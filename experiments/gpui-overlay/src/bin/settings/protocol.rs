@@ -112,6 +112,8 @@ pub struct Settings {
     pub hotkey: String,
     pub mode: String,
     pub paste: bool,
+    #[serde(default = "default_copy_on_failure")]
+    pub copy_on_failure: bool,
     #[serde(default = "default_delivery_mode")]
     pub delivery_mode: String,
     pub backend: String,
@@ -200,6 +202,10 @@ pub struct Settings {
     #[serde(default, skip_serializing)]
     pub config_path: String,
     pub stream_available: bool,
+}
+
+fn default_copy_on_failure() -> bool {
+    true
 }
 
 fn default_delivery_mode() -> String {
@@ -524,6 +530,17 @@ mod tests {
             cleanup: "off".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn failure_copy_defaults_on_and_preserves_opt_out() {
+        let mut wire = serde_json::to_value(sample()).unwrap();
+        wire.as_object_mut().unwrap().remove("copy_on_failure");
+        let mut s: Settings = serde_json::from_value(wire).unwrap();
+        assert!(s.copy_on_failure);
+        s.copy_on_failure = false;
+        s.select("test");
+        assert_eq!(serde_json::to_value(s).unwrap()["copy_on_failure"], false);
     }
 
     #[test]

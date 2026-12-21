@@ -1,0 +1,106 @@
+"""Chromium 多个输入框可能共用 HWND。只取 UIA 焦点标识和状态，不读文本。"""
+import ctypes as ct
+import queue
+import threading
+import time
+import uuid
+
+from .winutil import InputIssue, input_target
+
+_ptr = ct.c_void_p
+_ole = ct.oledll.ole32
+_arrays = ct.oledll.oleaut32
+_requests = queue.Queue(maxsize=1)
+_worker = None
+
+
+def _method(obj, slot, *args):
+    # Windows SDK UIAutomationClient.h 的 IUnknown 派生接口。
+    table = ct.cast(obj, ct.POINTER(ct.POINTER(_ptr))).contents
+    return ct.WINFUNCTYPE(ct.c_long, _ptr, *args)(table[slot])
+
+
+def _get(obj, slot, kind=ct.c_int):
+    value = kind()
+    if _method(obj, slot, _ptr)(obj, ct.byref(value)) < 0:
+        raise OSError("UIA unavailable")
+    return value.value
+
+
+def _identity(client):
+    element = _ptr(_get(client, 8, _ptr))  # GetFocusedElement
+    if not element:
+        return InputIssue.UNAVAILABLE
+    try:
+        if _get(element, 35):  # CurrentIsPassword
+            return InputIssue.PASSWORD
+        if not _get(element, 26) or not _get(element, 28):  # keyboard focus, enabled
+            return InputIssue.UNAVAILABLE
+        if _get(element, 21) not in (50004, 50030):  # Edit, Document
+            return InputIssue.BLOCKED
+        array = _ptr(_get(element, 4, _ptr))  # GetRuntimeId
+        if not array:
+            return InputIssue.UNAVAILABLE
+        try:
+            lo, hi = ct.c_long(), ct.c_long()
+            _arrays.SafeArrayGetLBound(array, 1, ct.byref(lo))
+            _arrays.SafeArrayGetUBound(array, 1, ct.byref(hi))
+            if not 0 <= hi.value - lo.value < 64:
+                return InputIssue.UNAVAILABLE
+            result = []
+            for i in range(lo.value, hi.value + 1):
+                value = ct.c_int()
+                _arrays.SafeArrayGetElement(array, ct.byref(ct.c_long(i)), ct.byref(value))
+                result.append(value.value)
+            return tuple(result)
+        finally:
+            _arrays.SafeArrayDestroy(array)
+    finally:
+        _method(element, 2)(element)
+
+
+def _run():
+    # 独立 MTA。卡住的无障碍提供程序不阻塞录音或生成无限个线程。
+    _ole.CoInitializeEx(None, 0)
+    client = _ptr()
+    try:
+        while True:
+            reply, target, deadline = _requests.get()
+            try:
+                if time.monotonic() > deadline or input_target() != target:
+                    reply.put(InputIssue.UNAVAILABLE)
+                    continue
+                if not client:
+                    cls = uuid.UUID("ff48dba4-60ef-4201-aa87-54103eef594e").bytes_le
+                    iid = uuid.UUID("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee").bytes_le
+                    _ole.CoCreateInstance(cls, None, 1, iid, ct.byref(client))
+                identity = _identity(client)
+                if input_target() != target or time.monotonic() > deadline:
+                    identity = InputIssue.UNAVAILABLE
+                reply.put(identity)
+            except (OSError, ValueError):
+                reply.put(InputIssue.UNAVAILABLE)
+    finally:
+        if client:
+            _method(client, 2)(client)
+        _ole.CoUninitialize()
+
+
+def request(target):
+    global _worker
+    if _worker is None:
+        _worker = threading.Thread(target=_run, daemon=True)
+        _worker.start()
+    reply = queue.Queue()
+    try:
+        _requests.put_nowait((reply, target, time.monotonic() + .5))
+    except queue.Full:
+        reply.put(InputIssue.UNAVAILABLE)
+    return reply
+
+
+def read(reply):
+    try:
+        return reply.get(timeout=.25)
+    except queue.Empty:
+        return InputIssue.UNAVAILABLE

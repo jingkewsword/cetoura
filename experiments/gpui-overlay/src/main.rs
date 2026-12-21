@@ -28,6 +28,9 @@ enum Stage {
     Final,
     Confirm,
     Flash,
+    Recovery,
+    Copied,
+    Keys,
 }
 
 fn event(ms: u64) -> (Stage, &'static str) {
@@ -133,7 +136,11 @@ impl Pill {
             &[style.to_run(text.len())],
             None,
         );
-        let controls = if stage == Stage::Listening {
+        let controls = if matches!(stage, Stage::Recovery | Stage::Copied) {
+            260.
+        } else if stage == Stage::Keys {
+            140.
+        } else if stage == Stage::Listening {
             138.
         } else {
             106.
@@ -315,11 +322,32 @@ fn button(confirm: bool, active: bool, id: Option<u64>) -> impl IntoElement {
         .child(if confirm { "\u{e73e}" } else { "\u{e711}" })
 }
 
+fn action_button(action: &'static str, label: &'static str, id: Option<u64>) -> impl IntoElement {
+    div()
+        .flex_none()
+        .rounded_full()
+        .bg(rgb(0x303c50))
+        .px(px(9.))
+        .py(px(5.))
+        .font_family(FONT)
+        .text_size(px(14.))
+        .text_color(rgb(0xcde4ff))
+        .cursor_pointer()
+        .hover(|el| el.bg(rgb(0x415779)))
+        .on_mouse_down(MouseButton::Left, move |_, _, _| {
+            if let Some(id) = id {
+                println!("{action} {id}");
+            }
+        })
+        .child(label)
+}
+
 impl Render for Pill {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         if !self.text.is_empty() {
             self.rendered |= 1 << self.stage as u8;
         }
+        let recovery = matches!(self.stage, Stage::Recovery | Stage::Copied | Stage::Keys);
         let listening = self.stage == Stage::Listening;
         let dim = self.stage == Stage::Busy || self.text == SCRIPT[0].1;
         let bars = (0..4).map(|i| {
@@ -376,11 +404,27 @@ impl Render for Pill {
                                 .children(bars),
                         )
                     })
-                    .child(button(
-                        true,
-                        matches!(self.stage, Stage::Final | Stage::Confirm | Stage::Listening),
-                        self.id,
-                    )),
+                    .when(recovery, |el| {
+                        el.child(action_button("keyboard", "键盘", self.id)).when(
+                            self.stage != Stage::Keys,
+                            |el| {
+                                let label = if self.stage == Stage::Copied {
+                                    "再次复制"
+                                } else {
+                                    "复制"
+                                };
+                                el.child(action_button("paste", "整段粘贴", self.id))
+                                    .child(action_button("copy", label, self.id))
+                            },
+                        )
+                    })
+                    .when(!recovery, |el| {
+                        el.child(button(
+                            true,
+                            matches!(self.stage, Stage::Final | Stage::Confirm | Stage::Listening),
+                            self.id,
+                        ))
+                    }),
             )
     }
 }

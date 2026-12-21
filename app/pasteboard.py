@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+import time
 from contextlib import contextmanager
 from ctypes import wintypes as wt
 from dataclasses import dataclass, field
@@ -25,9 +26,17 @@ kernel.GlobalSize.restype = ct.c_size_t
 
 @contextmanager
 def _locked(hwnd):
-    if not user.OpenClipboard(wt.HWND(hwnd)):
-        raise OSError("剪贴板忙")
+    sequence = user.GetClipboardSequenceNumber()
+    for delay in (0, .015, .035, .07, .12):
+        if delay:
+            time.sleep(delay)
+        if user.OpenClipboard(wt.HWND(hwnd)):
+            break
+    else:
+        raise ClipboardBusy("剪贴板忙")
     try:
+        if delay and (not sequence or sequence != user.GetClipboardSequenceNumber()):
+            raise OSError("等待时剪贴板已变")
         yield
     finally:
         user.CloseClipboard()
@@ -114,6 +123,34 @@ def _write(data: bytes | None):
                 kernel.GlobalFree(handle)
 
 
+class ClipboardBusy(OSError):
+    pass
+
+
+def copy_final(text: str):
+    """持久复制，不要求旧内容为纯文本。只在持锁期间读回刚发布的数据。"""
+    if not text or "\0" in text:
+        raise ValueError("无效定稿")
+    data = (text + "\0").encode("utf-16-le")
+    hwnd = user.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, None, None, None, None)
+    if not hwnd:
+        raise OSError("无法创建剪贴板窗口")
+    try:
+        with _locked(hwnd):
+            _write(data)
+            sequence = user.GetClipboardSequenceNumber()
+        # 发布后重新取得锁。新所有者或新序号意味着用户可能刚复制了别的内容，
+        # 此时既不读取新内容，也不重写。
+        with _locked(hwnd):
+            if (not sequence or user.GetClipboardOwner() != hwnd
+                    or sequence != user.GetClipboardSequenceNumber()):
+                raise OSError("剪贴板已变")
+            if _snapshot() != data:
+                raise OSError("读回定稿失败")
+    finally:
+        user.DestroyWindow(wt.HWND(hwnd))
+
+
 class RestorePending(OSError):
     """临时写入和锁内回滚均失败，交给原有恢复计时器。"""
 
@@ -144,6 +181,8 @@ class TemporaryText:
                     raise OSError("无法确认剪贴板序号")
                 try:
                     _write(data)
+                    if _snapshot() != data:
+                        raise OSError("临时内容不完整")
                     sequence = user.GetClipboardSequenceNumber()
                     if not sequence:
                         raise OSError("无法确认剪贴板序号")

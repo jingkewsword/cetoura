@@ -12,6 +12,7 @@ class Recovery(unittest.TestCase):
         c.state, c.session, c.cfg = "decoding", 1, {}
         c.overlay, c.tray, c.after = Mock(), Mock(), Mock()
         c._pending_delivery_retry = False
+        c._rejected_paste = set()
         c.paste_target = (101, 102, 103, 104)
         self.keys = self.enterContext(patch.object(hotkeys, "user32"))
         self.keys.GetAsyncKeyState.return_value = 0
@@ -24,6 +25,10 @@ class Recovery(unittest.TestCase):
         self.enterContext(patch.object(main.tray_mod, "set_state"))
         self.clip = Mock()
         self.enterContext(patch.dict(sys.modules, pyperclip=self.clip))
+        if "--legacy" not in sys.argv:
+            self.enterContext(patch.object(main.pasteboard, "copy_final", self.clip.copy))
+            self.enterContext(patch.object(main.pasteboard.TemporaryText, "install",
+                                           side_effect=AssertionError("unexpected temporary paste")))
 
     @staticmethod
     def render_class(hwnd, buf, size):
@@ -47,12 +52,14 @@ class Recovery(unittest.TestCase):
 
     def test_zero_still_copies_but_partial_never_suggests_full_paste(self):
         self.send.return_value = 0
-        self.assertIn("已复制全文", self.c.paste("定稿", self.c.paste_target))
+        target = self.c.paste_target
+        self.c.deliver("定稿")
+        self.assertIn("已复制", self.c.overlay.flash.call_args.args[0])
         self.clip.copy.assert_called_once_with("定稿")
         self.clip.copy.reset_mock()
         for count in (1, 2, 3):
             self.send.return_value = count
-            self.assertEqual(self.c.paste("定稿", self.c.paste_target), winutil.InputIssue.PARTIAL)
+            self.assertEqual(self.c.paste("定稿", target), winutil.InputIssue.PARTIAL)
         self.clip.copy.assert_not_called()
 
     def test_partial_then_manual_copy_failure_then_confirm(self):

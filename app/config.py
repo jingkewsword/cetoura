@@ -57,6 +57,7 @@ DEFAULTS: dict = {
     "normalize_cjk_spaces": True,
     "apply_dict": True,
     "paste": True,
+    "copy_on_failure": True,
     "delivery_mode": "smart",
     "beep": True,
     "start_minimized": True,
@@ -161,6 +162,7 @@ def load(*, initialize: bool = False) -> dict:
     elif paths.packaged():
         initial, source_env = _first_run(path)
     cfg.update(initial)
+    cfg["copy_on_failure"] = cfg["copy_on_failure"] is True
     if paths.packaged() and path.parent == paths.program_dir():
         cfg = _download_paths(cfg, paths.DOWNLOAD_FOLDER, paths.downloaded_models())
     # 旧日志开关只允许在运行日志写入结果，未授权归档原始识别和元数据。

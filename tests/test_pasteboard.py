@@ -164,6 +164,40 @@ class PasteboardTests(unittest.TestCase):
         self.assertTrue(board.TemporaryText.install("第二次").restore())
         self.assertEqual(self.read(), "原文")
 
+    def test_final_survives_old_restore_and_is_verified(self):
+        self.write("旧内容")
+        token = board.TemporaryText.install("临时")
+        board.copy_final("定稿🐋")
+        self.assertTrue(token.restore())
+        self.assertEqual(self.read(), "定稿🐋")
+        with patch.object(board, "_snapshot", return_value=b"wrong"):
+            with self.assertRaises(OSError):
+                board.copy_final("不可确认")
+
+    @patch("app.pasteboard.time.sleep")
+    def test_copy_busy_then_retry(self, sleep):
+        self.write("旧内容")
+        self.busy = True
+        with self.assertRaises(board.ClipboardBusy):
+            board.copy_final("忙")
+        self.user.EmptyClipboard.assert_not_called()
+        sleep.side_effect = lambda _: setattr(self, "busy", False)
+        board.copy_final("重试")
+        self.assertEqual(self.read(), "重试")
+
+    def test_copy_interrupted_between_publish_and_readback(self):
+        def changed():
+            self.close()
+            self.sequence += 1
+            return True
+
+        self.user.CloseClipboard.side_effect = changed
+        with patch.object(board, "_snapshot") as snapshot:
+            with self.assertRaises(OSError):
+                board.copy_final("定稿")
+            snapshot.assert_not_called()
+        self.user.EmptyClipboard.assert_called_once()
+
     def test_empty_clipboard_is_restored(self):
         self.owner = None
         token = board.TemporaryText.install("临时内容")

@@ -54,6 +54,16 @@ class SettingsBridgeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare(self.cfg, dict(self.data, delivery_mode="unknown"), self.devices)
 
+    def test_copy_on_failure_old_config_and_roundtrip(self):
+        with patch.object(paths, "config_path", return_value=self.folder / "config.json"):
+            self.assertTrue(config.load()["copy_on_failure"])
+            changed, _ = prepare(self.cfg, dict(self.data, copy_on_failure=False), self.devices)
+            config.save(changed)
+            saved = config.load()
+            draft = snapshot(saved, "就绪", self.devices)
+            self.assertFalse(draft.pop("copy_on_failure"))
+            self.assertFalse(prepare(saved, draft, self.devices)[0]["copy_on_failure"])
+
     def test_draft_isolated_per_profile(self):
         self.assertNotIn("private", str(self.data))
         self.assertEqual(self.data["cleanup"], "local")

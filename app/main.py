@@ -24,7 +24,7 @@ import numpy as np
 from . import audio, cleanup, dictation_stats, gpu, online_asr, envfile, timing
 from . import config as cfg_mod
 from . import hotkeys
-from . import paths, pasteboard
+from . import paths, pasteboard, web_focus, recovery_sound
 from . import postprocess
 from . import tray as tray_mod
 from . import winutil
@@ -101,6 +101,12 @@ class Controller:
     _sample = timing.OFF
     _stats = None
     _auto_paste_until = 0.0
+    _focus_request = None
+    _web_id = None
+    _clipboard_replaced = False
+    _last_target = None
+    _last_web_id = None
+    _last_retry = float("-inf")
     LAST_OUTPUT_SECONDS = 180
 
     def _settle(self, outcome, chars=0):
@@ -127,7 +133,7 @@ class Controller:
         self.last_dictation = ""
         self.last_output = ""
         self._last_output_until = None
-        self._pending_delivery_retry = False
+        self._rejected_paste = set()
         self._temporary = None
         self.capturing_key = False
         self._press_time = None
@@ -207,7 +213,9 @@ class Controller:
         if cmd == "overlay_click":
             overlay, generation, action = payload
             if overlay is self.overlay and generation == overlay.generation:
-                if overlay.stage in ("flash", "final"):
+                if overlay.stage in ("recovery", "copied", "keys"):
+                    self._recover(action)
+                elif overlay.stage in ("flash", "final"):
                     overlay.hide_now()
                 elif action == "cancel":
                     self.cancel_recording()
@@ -228,6 +236,8 @@ class Controller:
                 when, target = payload
                 if self.state == "idle":
                     self.paste_target = target
+                    self._focus_request = web_focus.request(target) if winutil.chromium(target) else None
+                    self._web_id = None
                 payload = when
             self._handle_key(cmd, payload)
             return
@@ -246,6 +256,7 @@ class Controller:
             if self.state == "idle":
                 self.last_trigger = payload or "unknown"
                 self.paste_target = None
+                self._focus_request = self._web_id = None
             log.info("事件 %s（来源：%s）", cmd, self.last_trigger)
             (self.stop_recording() if self.state == "recording" else self.start_recording())
         elif cmd == "cancel":
@@ -286,10 +297,8 @@ class Controller:
             elif not self.can_copy_last():
                 self._expire_last_output(self._last_output_until)
                 self.overlay.flash("没有可复制的定稿（仅保留 3 分钟）")
-            elif self._copy_text(self.last_output):
-                self.overlay.flash("已复制上一段定稿")
             else:
-                self.overlay.flash("复制失败，请稍后重试")
+                self._recover("copy")
         elif cmd == "notice":
             self.overlay.flash(payload)
         elif cmd == "settings":
@@ -447,7 +456,7 @@ class Controller:
         self.session += 1
         self.paste_target = None
         self.pending_text = ""
-        self._pending_delivery_retry = False
+        self._focus_request = self._web_id = None
         self._press_time = None
         self.state = "idle"
         tray_mod.set_state(self.tray, False)
@@ -619,14 +628,21 @@ class Controller:
     def _expire_last_output(self, deadline) -> None:
         if deadline is not None and self._last_output_until == deadline and time.monotonic() >= deadline:
             self.last_output = ""
+            self._last_target = self._last_web_id = None
             self._last_output_until = None
             tray_mod.refresh_menu(self.tray)
 
     def deliver(self, text: str) -> None:
-        if text and not self._pending_delivery_retry:
+        if self._focus_request is not None:
+            self._web_id = web_focus.read(self._focus_request)
+            self._focus_request = None
+        if text:
+            self._last_retry = float("-inf")
+            self._last_target, self._last_web_id = self.paste_target, self._web_id
             self.last_output = text
             self._last_output_until = time.monotonic() + self.LAST_OUTPUT_SECONDS
             self.after(self.LAST_OUTPUT_SECONDS * 1000, self._expire_last_output, self._last_output_until)
+        self._clipboard_replaced = False
         self._sample.mark("write")
         try:
             reason = self.paste(text, self.paste_target)
@@ -634,44 +650,83 @@ class Controller:
             self._settle("failed")
             self._sample.finish("write_error")
             raise
-        if reason == "clipboard":
-            self._sample.mark("waiting")
-            self.pending_text = text
-            self._pending_delivery_retry = True
-            self.state = "awaiting_confirm"
-            self.overlay.show_confirm(text)
-            log.warning("剪贴板不可用，保留识别结果待重试")
-            return
-        # InputIssue 也是字符串，不能把部分输入或未确认当成已复制。
-        # 未确认沿用统计的 failed 桶（界面为“失败／未确认”），保留次数和在线用量。
-        if isinstance(reason, winutil.InputIssue):
-            cancelled = reason == winutil.InputIssue.CANCELLED
-            self._sample.finish("cancelled" if cancelled else "write_error")
-            self._settle("cancelled" if cancelled else "failed")
+        copied = self._auto_copy(reason, text)
+        if isinstance(reason, winutil.InputIssue) and copied is not True:
+            self._sample.finish("write_error")
+            self._settle("failed")
         else:
             self._sample.finish("copied" if reason else "sent")
             self._settle("success", len(text))
         self._clear_capture()
-        if reason == winutil.InputIssue.INVALID:
-            self.overlay.flash(str(reason))
-        elif isinstance(reason, winutil.InputIssue):
-            if not self._has_last_output():
-                hint = "定稿已过期"
-            elif self.cfg.get("delivery_mode") == "keyboard":
-                hint = "定稿有 3 分钟的恢复期限"
-            else:
-                hint = "托盘可复制定稿（仅保留 3 分钟）"
-            self.overlay.flash(f"{reason}，{hint}")
-            self.overlay.hide_after(4.5)
+        if reason:
+            self._feedback(reason, copied)
             self._log_result(str(reason), text)
-        elif reason:
-            self.overlay.flash(reason)
-            self.overlay.hide_after(3.5)
-            self._log_result("仅复制", text)
         else:
             self.overlay.set_text(text, state="idle")
             self.overlay.hide_after(0.15)
             self._log_result("已提交输入", text)
+
+    def _auto_copy(self, reason, text):
+        # 占用、不可保留的富内容、敏感目标和未知发送结果都不能触发覆盖。
+        if (self.cfg.get("delivery_mode") != "keyboard"
+                and not self._clipboard_replaced
+                and self.cfg.get("copy_on_failure", True) is True
+                and reason in (winutil.InputIssue.CHANGED, winutil.InputIssue.MISSING,
+                               winutil.InputIssue.BLOCKED, winutil.InputIssue.DENIED,
+                               winutil.InputIssue.MODIFIERS, winutil.InputIssue.REJECTED,
+                               winutil.InputIssue.READ_ONLY, winutil.InputIssue.LIMIT,
+                               winutil.InputIssue.NUMERIC, winutil.InputIssue.SPECIAL)
+                and not isinstance(self._last_web_id, winutil.InputIssue)):
+            return self._copy_text(text)
+        return None
+
+    def _feedback(self, reason, copied=None):
+        message = str(reason)
+        brief = reason == winutil.InputIssue.KEYS_SENT
+        if copied is not None:
+            status = "已复制定稿" if copied else "复制失败，请重试"
+            message = f"未输入，{status}" if reason else status
+        if isinstance(self.overlay, GpuiOverlay):
+            if reason == winutil.InputIssue.SENT_UNCONFIRMED:
+                message = "已发粘贴，请核对原框"
+            if not brief and (reason or not copied) and self.cfg.get("beep", True):
+                recovery_sound.play()
+            self.overlay.recovery(message, copied=bool(copied), brief=brief,
+                                  keyboard=self.cfg.get("delivery_mode") == "keyboard")
+        else:
+            if reason == winutil.InputIssue.CHOOSE:
+                message = "请从托盘复制定稿后粘贴"
+            if reason and copied is not None:
+                message = f"{reason}，{message}"
+            self.overlay.flash(message)
+            self.overlay.hide_after(3.5 if copied else 4.5)
+
+    def _recover(self, action):
+        if action == "cancel":
+            self.overlay.hide_now()
+            return
+        if self.state != "idle" or not self._has_last_output():
+            self.overlay.flash("定稿已过期")
+            return
+        if action == "copy" and self.can_copy_last():
+            self._feedback("", self._copy_text(self.last_output))
+        elif action in ("keyboard", "paste"):
+            if action == "paste" and self.cfg.get("delivery_mode") == "keyboard":
+                return
+            now = time.monotonic()
+            if now - self._last_retry < .65:
+                return
+            self._last_retry = now
+            self._web_id = self._last_web_id
+            try:
+                result = self.paste(self.last_output, self._last_target,
+                                    "retry_paste" if action == "paste" else "keyboard")
+            finally:
+                self._web_id = None
+            if result:
+                self._feedback(result)
+            else:
+                self.overlay.flash("已输入")
 
     def _log_result(self, stage: str, text: str) -> None:
         log.info("结果（%s）：%d 字", stage, len(text))
@@ -793,30 +848,39 @@ class Controller:
         threading.Thread(target=work, daemon=True).start()
 
     # -- 上屏 ----------------------------------------------------------
-    def paste(self, text: str, target) -> str | None:
+    def _check_web(self, target):
+        if self._web_id is None:
+            return None
+        if isinstance(self._web_id, winutil.InputIssue):
+            return self._web_id
+        if winutil.input_target() != target:
+            return winutil.InputIssue.CHANGED
+        current = web_focus.read(web_focus.request(target))
+        if isinstance(current, winutil.InputIssue):
+            return current
+        if current != self._web_id:
+            return winutil.InputIssue.CHANGED
+        return None
+
+    def paste(self, text: str, target, mode=None) -> str | None:
         if "\0" in text:
             return winutil.InputIssue.INVALID
-        mode = self.cfg.get("delivery_mode", "smart")
-        reason = self._type_text(text, target, mode)
-        if reason == winutil.InputIssue.CHOOSE:
-            if not winutil.choose_long_input():
-                return winutil.InputIssue.CANCELLED
-            # 对话框关闭后重新核对焦点；旧智能模式仍由用户手动粘贴。
-            mode = "paste"
-            reason = self._type_text(text, target, mode)
+        mode = mode or self.cfg.get("delivery_mode", "smart")
+        smart = mode in ("smart", "smart_paste")
+        browser = smart and winutil.chromium(target)
+        app = winutil.app_name(target) if browser else None
+        reason = self._type_text(text, target, "smart_paste" if browser else mode, self._check_web)
+        # 只有键盘事件零入队并有同一网页控件的证据时，才换一次方式。
+        if (browser and reason == winutil.InputIssue.REJECTED and not self._long_text(text)
+                and isinstance(self._web_id, tuple) and app not in self._rejected_paste):
+            reason = self._type_text(text, target, "retry_paste", self._check_web)
         if (isinstance(reason, winutil.EditReplacement)
                 or reason in (winutil.InputIssue.MANUAL, winutil.InputIssue.SHORTCUT)):
-            return self._paste_once(text, target, reason)
-        if not reason:
-            return None
-        if mode not in ("smart", "smart_paste") or self._long_text(text):
-            return reason
-        if reason in (winutil.InputIssue.PASSWORD, winutil.InputIssue.UNAVAILABLE,
-                      winutil.InputIssue.PARTIAL, winutil.InputIssue.UNCERTAIN):
-            return reason
-        if not self._copy_text(text):
-            return "clipboard"
-        return f"{reason}，已复制全文"
+            result = self._paste_once(text, target, reason)
+            if app and result == winutil.InputIssue.REJECTED:
+                self._rejected_paste.add(app)
+            return result
+        return reason
 
     def _paste_once(self, text, target, edit):
         if not self._restore_clipboard():
@@ -828,6 +892,8 @@ class Controller:
             self._temporary = exc.token
             self._expire_clipboard(exc.token)
             return winutil.InputIssue.CLIPBOARD_BUSY
+        except pasteboard.ClipboardBusy:
+            return winutil.InputIssue.COPY_BUSY
         except (OSError, UnicodeError):
             return winutil.InputIssue.CLIPBOARD_BUSY
         self._temporary = token
@@ -839,6 +905,9 @@ class Controller:
                 return winutil.InputIssue.CHANGED
             if winutil.needs_admin_for_foreground():
                 return winutil.InputIssue.DENIED
+            issue = self._check_web(target)
+            if issue:
+                return issue
             fresh = winutil.prepare_input(target, text, allow_paste=True)
             if self._modifiers_down():
                 return winutil.InputIssue.MODIFIERS
@@ -884,6 +953,7 @@ class Controller:
                 self._auto_paste_until = time.monotonic() + auto_delay / 1000
                 self.after(auto_delay, self._expire_clipboard, token)
             elif not manual:
+                self._clipboard_replaced = not token.current()
                 self._expire_clipboard(token)
 
     def _restore_clipboard(self):
@@ -908,13 +978,15 @@ class Controller:
             self._temporary = None
             self.post("notice", "未能恢复剪贴板，请检查内容")
 
-    @staticmethod
-    def _copy_text(text: str) -> bool:
+    def _copy_text(self, text: str) -> bool:
         if "\0" in text:  # 剪贴板在 NUL 处提前终止，不能将前缀当成全文。
             return False
         try:
-            import pyperclip
-            pyperclip.copy(text)
+            pasteboard.copy_final(text)
+            # 新写入已验证，旧恢复任务不再拥有剪贴板。
+            if getattr(self, "_temporary", None) is not None:
+                self._temporary.close()
+                self._temporary = None
             return True
         except Exception as exc:
             log.warning("无法复制听写结果：%s", type(exc).__name__)
@@ -930,7 +1002,7 @@ class Controller:
                    for vk in (0x12, 0x10, 0x11, 0x5B, 0x5C))
 
     @staticmethod
-    def _type_text(text, target, mode="smart"):
+    def _type_text(text, target, mode="smart", check_web=None):
         if not target:
             return winutil.InputIssue.MISSING
         for _ in range(30):
@@ -943,7 +1015,10 @@ class Controller:
             return winutil.InputIssue.CHANGED
         if winutil.needs_admin_for_foreground():
             return winutil.InputIssue.DENIED
-        use_paste = mode == "paste" or (mode in ("smart", "smart_paste") and Controller._long_text(text))
+        issue = check_web(target) if check_web else None
+        if issue:
+            return issue
+        use_paste = mode in ("paste", "retry_paste") or (mode in ("smart", "smart_paste") and Controller._long_text(text))
         edit = winutil.prepare_input(target, text, allow_paste=use_paste)
         if isinstance(edit, str):
             return edit
@@ -954,12 +1029,12 @@ class Controller:
         if isinstance(edit, winutil.EditReplacement):
             if mode in ("smart", "smart_paste"):
                 return edit.replace()
-            if mode == "paste":
+            if mode in ("paste", "retry_paste"):
                 return edit
         if use_paste:
             if mode == "smart":
                 return winutil.InputIssue.CHOOSE
-            return winutil.InputIssue.SHORTCUT if mode == "smart_paste" else winutil.InputIssue.MANUAL
+            return winutil.InputIssue.SHORTCUT if mode in ("smart_paste", "retry_paste") else winutil.InputIssue.MANUAL
         try:
             hotkeys.send_text(text)
         except ValueError:
@@ -970,7 +1045,7 @@ class Controller:
             return winutil.InputIssue.REJECTED
         except OSError:
             return winutil.InputIssue.UNCERTAIN
-        return None
+        return winutil.InputIssue.KEYS_SENT
 
     # -- 设置 ----------------------------------------------------------
     def open_settings(self, page="") -> None:

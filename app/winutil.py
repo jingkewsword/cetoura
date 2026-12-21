@@ -21,6 +21,7 @@ from enum import StrEnum
 kernel32 = ctypes.windll.kernel32
 user32 = ctypes.windll.user32
 shell32 = ctypes.windll.shell32
+kernel32.OpenProcess.restype = wintypes.HANDLE
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 TOKEN_QUERY = 0x0008
@@ -29,6 +30,7 @@ SW_SHOWNORMAL = 1
 
 
 class InputIssue(StrEnum):
+    KEYS_SENT = "键盘已发，请核对原框"
     CHOOSE = "选择长文输入方式"
     CANCELLED = "已取消上屏"
     MANUAL = "手动粘贴"
@@ -40,6 +42,7 @@ class InputIssue(StrEnum):
     DENIED = "权限不足"
     REJECTED = "系统未接收输入"
     INVALID = "含空字符，无法上屏或复制"
+    COPY_BUSY = "剪贴板占用，复制失败"
     CLIPBOARD_BUSY = "无法安全使用剪贴板，未粘贴"
     BLOCKED = "无法编辑"
     READ_ONLY = "只读输入框"
@@ -181,13 +184,29 @@ def paste_finished(hwnd: int) -> bool:
         return False
 
 
-def choose_long_input() -> bool:
-    # 默认选“否”，不把定稿正文放进系统对话框。
-    return user32.MessageBoxW(
-        None, "当前输入框无法直接整段插入。临时复制后，请在 30 秒内自行粘贴。\n"
-        "临时内容排除 Windows 历史和云同步，第三方剪贴板管理器仍可能读取。\n"
-        "是否临时使用剪贴板？选“否”只在内存中保留定稿。",
-        "鲸尾 · 长文上屏", 0x4 | 0x100 | 0x30 | 0x40000) == 6
+def chromium(target):
+    if not target:
+        return False
+    name = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(wintypes.HWND(target[1]), name, len(name))
+    return name.value.lower().startswith(("chrome_renderwidgethosthwnd", "chrome_widgetwin_"))
+
+
+def app_name(target):
+    """只保留进程文件名，用于本次运行的投递选择。"""
+    if not target:
+        return None
+    process = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, target[3])
+    if not process:
+        return None
+    handle = wintypes.HANDLE(process)
+    try:
+        name = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(len(name))
+        if kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+            return os.path.basename(name.value).casefold()
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 class MONITORINFO(ctypes.Structure):
@@ -257,7 +276,7 @@ def input_target() -> tuple[int, int, int, int] | None:
 
 def _process_elevated(pid: int) -> bool | None:
     """True/False=明确；None=查询被拒（通常对方是管理员进程）。"""
-    hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    hproc = wintypes.HANDLE(kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid))
     if not hproc:
         return None
     try:

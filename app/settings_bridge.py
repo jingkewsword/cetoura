@@ -19,7 +19,7 @@ from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
 log = logging.getLogger("cetoura")
-FLAGS = ("paste", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
+FLAGS = ("paste", "copy_on_failure", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
          "overlay_enabled", "partial_enabled", "stream_preview", "cuda_standby", "homophones",
          "save_audio", "save_transcript", "log_timing", "dictation_stats")
 LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
@@ -57,11 +57,13 @@ def snapshot(cfg, status, devices=None, archive_status=""):
                 stream_available=not effective.get("_model_blocked") and asr.streaming_ready(effective["model_dir"]),
                 qwen_hotwords=cfg.get("qwen_hotwords") or "",
                 initial_page="", **profiles,
-                **{k: bool(cfg.get(k)) for k in FLAGS if k not in cleanup.FORMAT_KEYS},
+                **{k: bool(cfg.get(k, k == "copy_on_failure")) for k in FLAGS if k not in cleanup.FORMAT_KEYS},
                 **{k: cfg[k] for k in LIMITS})
 
 
 def prepare(cfg, values, devices):
+    if isinstance(values, dict) and "copy_on_failure" not in values:
+        values = dict(values, copy_on_failure=cfg.get("copy_on_failure", True))
     # 旧版设置窗口仍用协议 3，但回传的草稿不含待机开关。
     if isinstance(values, dict) and "cuda_standby" not in values:
         values = dict(values, cuda_standby=cfg.get("cuda_standby", False))
