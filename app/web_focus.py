@@ -4,6 +4,7 @@ import queue
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 
 from .winutil import InputIssue, input_target
 
@@ -27,6 +28,26 @@ def _get(obj, slot, kind=ct.c_int):
     return value.value
 
 
+@dataclass(frozen=True)
+class Focus:
+    runtime_id: tuple[int, ...]
+    writable: bool
+
+
+def _writable(element):
+    # IUIAutomationElement::GetCurrentPatternAs(UIA_ValuePatternId, IUIAutomationValuePattern)。
+    # 只查询 CurrentIsReadOnly，不读取输入框内容。
+    pattern = _ptr()
+    iid = uuid.UUID("a94cd8b1-0844-4cd6-9d2d-640537ab39e9").bytes_le
+    query = _method(element, 14, ct.c_int, _ptr, _ptr)
+    if query(element, 10002, iid, ct.byref(pattern)) < 0 or not pattern:
+        return None
+    try:
+        return not _get(pattern, 5)
+    finally:
+        _method(pattern, 2)(pattern)
+
+
 def _identity(client):
     element = _ptr(_get(client, 8, _ptr))  # GetFocusedElement
     if not element:
@@ -38,6 +59,9 @@ def _identity(client):
             return InputIssue.UNAVAILABLE
         if _get(element, 21) not in (50004, 50030):  # Edit, Document
             return InputIssue.BLOCKED
+        writable = _writable(element)
+        if writable is False:
+            return InputIssue.READ_ONLY
         array = _ptr(_get(element, 4, _ptr))  # GetRuntimeId
         if not array:
             return InputIssue.UNAVAILABLE
@@ -52,7 +76,7 @@ def _identity(client):
                 value = ct.c_int()
                 _arrays.SafeArrayGetElement(array, ct.byref(ct.c_long(i)), ct.byref(value))
                 result.append(value.value)
-            return tuple(result)
+            return Focus(tuple(result), writable is True)
         finally:
             _arrays.SafeArrayDestroy(array)
     finally:

@@ -42,6 +42,7 @@ class InputIssue(StrEnum):
     DENIED = "权限不足"
     REJECTED = "系统未接收输入"
     INVALID = "含空字符，无法上屏或复制"
+    NO_PASTE = "未能临时复制，未粘贴"
     COPY_BUSY = "剪贴板占用，复制失败"
     CLIPBOARD_BUSY = "无法安全使用剪贴板，未粘贴"
     BLOCKED = "无法编辑"

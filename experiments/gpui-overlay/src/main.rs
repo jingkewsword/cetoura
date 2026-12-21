@@ -136,8 +136,10 @@ impl Pill {
             &[style.to_run(text.len())],
             None,
         );
-        let controls = if matches!(stage, Stage::Recovery | Stage::Copied) {
-            260.
+        let controls = if stage == Stage::Copied {
+            300.
+        } else if stage == Stage::Recovery {
+            272.
         } else if stage == Stage::Keys {
             140.
         } else if stage == Stage::Listening {

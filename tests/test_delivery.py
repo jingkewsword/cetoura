@@ -12,6 +12,7 @@ import numpy as np
 
 from app import config, dictation_stats, hotkeys, online_asr, pasteboard, paths, winutil
 from app.main import Controller
+from app.web_focus import Focus
 from app import settings_profiles
 
 TARGET = (1, 2, 3, 4)
@@ -771,15 +772,15 @@ class ModeTests(unittest.TestCase):
     @patch("app.winutil.chromium", return_value=True)
     @patch("app.winutil.app_name", return_value="chrome.exe")
     @patch("app.web_focus.request")
-    @patch("app.web_focus.read", return_value=(1, 22))
+    @patch("app.web_focus.read", return_value=Focus((1, 22), True))
     def test_browser_routes_and_focus(self, read, *_):
         c = self.c
-        c._web_id = (1, 22)
+        c._web_id = Focus((1, 22), True)
         self.assertEqual(c.paste("字", TARGET), winutil.InputIssue.KEYS_SENT)
         self.send.assert_called_once()
         self.assertEqual(c.paste("字"*80, TARGET), winutil.InputIssue.SENT_UNCONFIRMED)
         self.keys.assert_called_once()
-        read.return_value = (1, 23)
+        read.return_value = Focus((1, 23), True)
         self.assertEqual(c.paste("字", TARGET), winutil.InputIssue.CHANGED)
         read.return_value = winutil.InputIssue.PASSWORD
         self.assertEqual(c.paste("字", TARGET), winutil.InputIssue.PASSWORD)
@@ -789,10 +790,10 @@ class ModeTests(unittest.TestCase):
     @patch("app.winutil.chromium", return_value=True)
     @patch("app.winutil.app_name", return_value="msedge.exe")
     @patch("app.web_focus.request")
-    @patch("app.web_focus.read", return_value=(1, 22))
+    @patch("app.web_focus.read", return_value=Focus((1, 22), True))
     def test_zero_only_fallback_and_application_memory(self, *_):
         c = self.c
-        c._web_id = (1, 22)
+        c._web_id = Focus((1, 22), True)
         self.send.side_effect = hotkeys.IncompleteInput(0, 2)
         self.keys.return_value = 0
         self.assertEqual(c.paste("字", TARGET), winutil.InputIssue.REJECTED)
@@ -828,3 +829,63 @@ class ModeTests(unittest.TestCase):
             c.handle("overlay_click", (ov, ident, "keyboard"))
         self.send.assert_called_once_with("定稿")
         self.assertEqual(self.copy.call_count, 2)
+
+    @patch("app.winutil.chromium", return_value=True)
+    @patch("app.winutil.app_name", return_value="chrome.exe")
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read", return_value=Focus((1, 22), True))
+    def test_long_zero_paste_rechecks_before_keyboard(self, read, *_):
+        c = self.c
+        c._web_id = read.return_value
+        self.keys.return_value = 0
+        text = "鲸" * 80
+        self.assertEqual(c.paste(text, TARGET), winutil.InputIssue.KEYS_SENT)
+        self.keys.assert_called_once()
+        self.send.assert_called_once_with(text)
+        self.install.return_value.restore.assert_called_once()
+        self.send.reset_mock()
+        for changed in (Focus((1, 23), True), winutil.InputIssue.PASSWORD, winutil.InputIssue.UNAVAILABLE):
+            read.side_effect = [c._web_id, c._web_id, changed]
+            self.assertIn(c.paste(text, TARGET), (winutil.InputIssue.CHANGED, changed))
+        read.side_effect = None
+        self.assertEqual(c.paste("换\n行", TARGET), winutil.InputIssue.REJECTED)
+        c._web_id = read.return_value = Focus((1, 22), False)
+        self.assertEqual(c.paste(text, TARGET), winutil.InputIssue.REJECTED)
+        self.send.assert_not_called()
+
+    @patch("app.winutil.chromium", return_value=True)
+    @patch("app.winutil.app_name", return_value="chrome.exe")
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read", return_value=Focus((1, 22), True))
+    def test_no_replay_or_rich_clipboard_overwrite(self, read, *_):
+        for sent in (1, 4):
+            c = controller()
+            c._web_id = read.return_value
+            self.keys.return_value = sent
+            c.deliver("鲸" * 80)
+        self.send.assert_not_called()
+        self.install.side_effect = OSError
+        self.send.side_effect = hotkeys.IncompleteInput(0, 160)
+        self.c._web_id = read.return_value
+        self.c.deliver("鲸" * 80)
+        self.send.assert_called_once()
+        self.copy.assert_not_called()
+
+    @patch("app.recovery_sound.play")
+    @patch("app.winutil.chromium", return_value=True)
+    @patch("app.winutil.app_name", return_value="chrome.exe")
+    def test_focus_timeout_still_allows_direct_copy(self, app, chromium, sound):
+        from app.gpui_overlay import GpuiOverlay
+        import queue
+        c = self.c
+        c._focus_request = queue.Queue()
+        ov = c.overlay = GpuiOverlay(c.cfg, c.post)
+        c.deliver("定稿")
+        self.assertEqual(ov.stage, "recovery")
+        sound.assert_called_once()
+        self.copy.assert_not_called()
+        c.handle("overlay_click", (ov, ov.generation, "copy"))
+        self.copy.assert_called_once_with("定稿")
+        self.assertEqual(ov.stage, "copied")
+        self.send.assert_not_called()
+        self.keys.assert_not_called()

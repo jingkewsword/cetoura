@@ -103,7 +103,7 @@ class Controller:
     _auto_paste_until = 0.0
     _focus_request = None
     _web_id = None
-    _clipboard_replaced = False
+    _protect_clipboard = False
     _last_target = None
     _last_web_id = None
     _last_retry = float("-inf")
@@ -642,7 +642,7 @@ class Controller:
             self.last_output = text
             self._last_output_until = time.monotonic() + self.LAST_OUTPUT_SECONDS
             self.after(self.LAST_OUTPUT_SECONDS * 1000, self._expire_last_output, self._last_output_until)
-        self._clipboard_replaced = False
+        self._protect_clipboard = False
         self._sample.mark("write")
         try:
             reason = self.paste(text, self.paste_target)
@@ -669,7 +669,7 @@ class Controller:
     def _auto_copy(self, reason, text):
         # 占用、不可保留的富内容、敏感目标和未知发送结果都不能触发覆盖。
         if (self.cfg.get("delivery_mode") != "keyboard"
-                and not self._clipboard_replaced
+                and not self._protect_clipboard
                 and self.cfg.get("copy_on_failure", True) is True
                 and reason in (winutil.InputIssue.CHANGED, winutil.InputIssue.MISSING,
                                winutil.InputIssue.BLOCKED, winutil.InputIssue.DENIED,
@@ -689,6 +689,8 @@ class Controller:
         if isinstance(self.overlay, GpuiOverlay):
             if reason == winutil.InputIssue.SENT_UNCONFIRMED:
                 message = "已发粘贴，请核对原框"
+            elif reason == "已临时复制，请在 30 秒内粘贴":
+                message = "临时复制，30 秒内粘贴"
             if not brief and (reason or not copied) and self.cfg.get("beep", True):
                 recovery_sound.play()
             self.overlay.recovery(message, copied=bool(copied), brief=brief,
@@ -870,15 +872,24 @@ class Controller:
         browser = smart and winutil.chromium(target)
         app = winutil.app_name(target) if browser else None
         reason = self._type_text(text, target, "smart_paste" if browser else mode, self._check_web)
-        # 只有键盘事件零入队并有同一网页控件的证据时，才换一次方式。
-        if (browser and reason == winutil.InputIssue.REJECTED and not self._long_text(text)
-                and isinstance(self._web_id, tuple) and app not in self._rejected_paste):
+        # 双向回退都要求 UIA 确认可写。重新走预检，且不递归进入路由。
+        can_switch = browser and isinstance(self._web_id, web_focus.Focus) and self._web_id.writable
+        if (can_switch and reason == winutil.InputIssue.REJECTED and not self._long_text(text)
+                and app not in self._rejected_paste):
             reason = self._type_text(text, target, "retry_paste", self._check_web)
         if (isinstance(reason, winutil.EditReplacement)
                 or reason in (winutil.InputIssue.MANUAL, winutil.InputIssue.SHORTCUT)):
             result = self._paste_once(text, target, reason)
             if app and result == winutil.InputIssue.REJECTED:
                 self._rejected_paste.add(app)
+            if (can_switch and reason == winutil.InputIssue.SHORTCUT and self._long_text(text)
+                    and result in (winutil.InputIssue.REJECTED, winutil.InputIssue.COPY_BUSY,
+                                   winutil.InputIssue.NO_PASTE)
+                    and not self._protect_clipboard and getattr(self, "_temporary", None) is None
+                    and not any(ord(ch) < 32 for ch in text)):
+                # 原剪贴板无法安全借用时，键盘失败也不得自动覆盖。
+                self._protect_clipboard = result != winutil.InputIssue.REJECTED
+                return self._type_text(text, target, "keyboard", self._check_web)
             return result
         return reason
 
@@ -895,7 +906,7 @@ class Controller:
         except pasteboard.ClipboardBusy:
             return winutil.InputIssue.COPY_BUSY
         except (OSError, UnicodeError):
-            return winutil.InputIssue.CLIPBOARD_BUSY
+            return winutil.InputIssue.NO_PASTE
         self._temporary = token
         manual = False
         auto_delay = 0
@@ -953,7 +964,7 @@ class Controller:
                 self._auto_paste_until = time.monotonic() + auto_delay / 1000
                 self.after(auto_delay, self._expire_clipboard, token)
             elif not manual:
-                self._clipboard_replaced = not token.current()
+                self._protect_clipboard = not token.current()
                 self._expire_clipboard(token)
 
     def _restore_clipboard(self):
