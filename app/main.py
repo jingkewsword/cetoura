@@ -1406,7 +1406,8 @@ class Controller:
     def run(self) -> None:
         self.tray = tray_mod.build(self)
         tray_mod.start(self.tray)
-        self.register_hotkeys()
+        if not self.demo:
+            self.register_hotkeys()
         if not self.demo and self.cfg.get("quick_start_pending") is True:
             self.after(60, self.open_settings, "quick_first")
         elif self.needs_setup:

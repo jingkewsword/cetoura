@@ -21,7 +21,8 @@ fn field(row: &Value, key: &str) -> String {
 
 impl Editor {
     pub(super) fn poll_meters(&mut self) {
-        let visible = self.tools.page.is_none()
+        let visible = self.window_icons.visible()
+            && self.tools.page.is_none()
             && self.tools.question.is_none()
             && self.pending.is_none()
             && self.records.meter_visible.get();

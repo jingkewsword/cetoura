@@ -574,7 +574,10 @@ class NativeSettings:
                         indices = []
                     ids = [self.devices[i][1] for i in indices if type(i) is int and 0 <= i < len(self.devices)]
                     levels = self.meters.request(ids)
-                    self._send(proc, dict(ok=True, message="", patch=dict(levels=levels, indices=indices)))
+                    try:
+                        self._send(proc, dict(ok=True, message="", patch=dict(levels=levels, indices=indices)))
+                    except (OSError, ValueError):
+                        self.meters.stop()
                     return
                 if data.get("action") in ("quick_open", "quick_close"):
                     self.in_quick = data["action"] == "quick_open"

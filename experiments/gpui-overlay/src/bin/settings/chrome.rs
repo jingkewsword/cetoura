@@ -172,11 +172,17 @@ impl Branding {
 // settings window correctly sized icons when it moves between displays.
 #[derive(Default)]
 pub(super) struct WindowIcons {
+    hwnd: isize,
     scale: f32,
     owned: [isize; 2],
 }
 
 impl WindowIcons {
+    pub fn visible(&self) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        self.hwnd != 0
+            && unsafe { IsWindowVisible(self.hwnd as _) != 0 && IsIconic(self.hwnd as _) == 0 }
+    }
     pub fn update(&mut self, window: &Window) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -193,7 +199,8 @@ impl WindowIcons {
         let RawWindowHandle::Win32(raw) = handle.as_raw() else {
             return;
         };
-        let hwnd = raw.hwnd.get() as _;
+        self.hwnd = raw.hwnd.get();
+        let hwnd = self.hwnd as _;
         self.scale = scale;
         // SAFETY: HWND belongs to the live window on this thread. LoadImage
         // without LR_SHARED gives ownership to us. Never destroy class icons.

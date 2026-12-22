@@ -87,9 +87,9 @@ def manage(c, values, answer):
         forget(c)
         return
     label, folder, _, _ = categories(c)[key]
-    if not values.get("open") and key=="vram" and c.game.watch.enabled:
+    if not values.get("open") and key == "vram" and c.game.watch.enabled:
         raise ValueError("请先停止显存观察。")
-    if not values.get("open") and key=="timing" and c.cfg.get("log_timing"):
+    if not values.get("open") and key == "timing" and c.cfg.get("log_timing"):
         raise ValueError("请先关闭记录分段耗时并应用。")
     if values.get("open"):
         privacy.ensure_safe(folder)
