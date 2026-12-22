@@ -247,7 +247,7 @@ class NativeSettings:
 
     def _apply(self, values, answer=None):
         c = self.controller
-        if c.state != "idle" or c.capturing_key:
+        if c.state != "idle" or c.capturing_key or getattr(getattr(c,"workbench",None),"busy",False) is True:
             raise ValueError("请先结束听写或按键检测。")
         cfg, keys = prepare(c.cfg, values, self.devices)
         plan = None
@@ -270,7 +270,7 @@ class NativeSettings:
 
     def _manage_data(self, action, answer):
         c = self.controller
-        if c.state != "idle" or c.capturing_key:
+        if c.state != "idle" or c.capturing_key or getattr(getattr(c,"workbench",None),"busy",False) is True:
             raise ValueError("请先结束听写或按键检测。")
         self._stop_probe()
         if action in ("dsh_models", "dsh_credentials"):
@@ -303,6 +303,8 @@ class NativeSettings:
         if action == "clear_records":
             message = privacy.clear_records(c.archive, answer)
             data_store.forget(c)
+            if getattr(c, "workbench", None):
+                c.workbench.close()
             self.review = None
             return dict(ok=True, message=message, patch=self._status())
         if action == "clear_keys":
@@ -325,14 +327,23 @@ class NativeSettings:
 
     def _tool(self, action, values, background, progress, answer):
         c = self.controller
+        if action == "copy_preview":
+            from .pasteboard import copy_final
+            if not self.review or self.review.cfg is not c.cfg:
+                raise ValueError("请重新载入预览。")
+            try:
+                copy_final(values["text"])
+            except (OSError, ValueError):
+                raise ValueError("未能核实复制，请重试。") from None
+            return "已复制", {}
         if action == "history":
             if c.state != "idle":
                 raise ValueError("请先结束听写。")
             return self.history.action(self, values, background, answer)
         if action == "data":
             if values.get("key"):
-                if c.state != "idle":
-                    raise ValueError("请先结束听写。")
+                if c.state != "idle" or getattr(getattr(c,"workbench",None),"busy",False) is True:
+                    raise ValueError("请先结束听写或历史处理。")
                 data_store.manage(c, values, answer)
                 if values.get("key") in ("draft", "archive") and not values.get("open"):
                     self.review = None
@@ -376,14 +387,14 @@ class NativeSettings:
             if c.state != "idle":
                 raise ValueError("请先结束当前听写。")
             dictation_stats.clear(answer)
-            return "已清空听写统计。", {"stats_summary": [], "stats_calls": []}
+            return "已清空听写统计。", {"stats_summary": [], "stats_calls": [], "overview":dictation_stats.overview()}
         if action == "quick_check":
             def check():
                 *_, status = try_voice.plan(c.cfg, values)
                 return "", {"trial_status": status}
             return background(check)
         if action == "try_voice":
-            if c.state != "idle" or c.capturing_key:
+            if c.state != "idle" or c.capturing_key or getattr(getattr(c,"workbench",None),"busy",False) is True:
                 raise ValueError("请先结束听写或按键检测。")
             if not answer:
                 prepared = try_voice.plan(c.cfg, values)
@@ -416,6 +427,21 @@ class NativeSettings:
             if not self.words:
                 raise ValueError("请先打开当前词库。")
             return self.words.change(c, action, values, answer)
+        if action == "retry_review":
+            source = getattr(self, "recovery_source", None)
+            self.recovery_source = None
+            if not source or source != c._review_raw:
+                raise ValueError("该段已过期，请从历史选择。")
+            self.review = Review(c, source)
+            return "整理失败的原始识别，仅生成预览", self.review.select(self.review.task)
+        if action == "refresh_rules":
+            if not self.review:
+                raise ValueError("请先载入原文。")
+            self.review = Review(c, self.review.source)
+            return "已切换到最新设置，生成前请核对服务", self.review.select(self.review.task)
+        if action == "edit_rules":
+            c.open_settings("service")
+            return "应用后点「更新规则」保留本段原稿", {}
         if action == "review":
             self.review = Review(c)
             return self.review.select(self.review.task)
@@ -636,6 +662,7 @@ class NativeSettings:
 
     def close(self):
         self.meters.stop()
+        self.busy = False
         self.in_quick = False
         if self.trial_cancel:
             self.trial_cancel.set()

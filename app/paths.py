@@ -29,7 +29,7 @@ def bundled(name: str) -> Path:
 
 @lru_cache(maxsize=1)
 def base_dir() -> Path:
-    """运行日志和诊断报告优先放在程序目录，不可写才回退至 %APPDATA%。"""
+    """检查程序目录能否存放便携词库。日志跟随 settings_dir。"""
     if packaged():
         exe_dir = program_dir()
         try:
@@ -84,6 +84,8 @@ def prepare_dict(location: str) -> Path:
 
 def log_path() -> Path:
     d = settings_dir() / "logs"
+    from .privacy import ensure_safe
+    ensure_safe(d)
     d.mkdir(parents=True, exist_ok=True)
     return d / "app.log"
 

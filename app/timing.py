@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from . import cleanup, paths, __version__
+from . import cleanup, paths, privacy, __version__
 
 
 MAX_BYTES = 1024 * 1024
@@ -49,6 +49,8 @@ def _files():
 def _append(row):
     data = (json.dumps(row, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii")
     files = _files()
+    for path_item in files:
+        privacy.ensure_safe(path_item)
     current = files[0]
     current.parent.mkdir(parents=True, exist_ok=True)
     if current.exists() and current.stat().st_size + len(data) > MAX_BYTES:

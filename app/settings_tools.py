@@ -183,10 +183,9 @@ class Review:
     def generate(self):
         if self.editor is None:
             raise ValueError("请先选择可用的整理档位。")
-        from . import cleanup
         source = cleanup.before_model(self.source, self.profile) if self.task == "smart" else self.source
         result = self.editor.edit(source)
-        if result == source and self.task == "smart":
+        if self.task == "smart" and getattr(self.editor,"failed",False) is True:
             result = self.source
         message = "预览可编辑，原输入框保持不变。"
         if (self.task in MODEL_TASKS or self.task == "smart") and result == self.source:

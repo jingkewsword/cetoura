@@ -69,7 +69,7 @@ class Archive:
                 return stem
             ms += 1
 
-    def save(self, samples: np.ndarray, text: str, meta: dict | None = None) -> None:
+    def save(self, samples: np.ndarray, text: str, meta: dict | None = None) -> str | None:
         self.warning = None
         legacy = self.cfg.get("debug_capture") is True
         audio = self.cfg.get("save_audio", legacy) is True and samples.size > 0
@@ -98,7 +98,7 @@ class Archive:
                 with (self.base_dir / f"{stem}.json").open("x", encoding="utf-8") as stream:
                     json.dump(payload, stream, ensure_ascii=False, indent=2)
             self._rotate(previous, stem)
-            return stem
+            return stem if transcript else None
         except Exception as exc:
             log.warning("归档写入或轮转失败：%s", type(exc).__name__)
 
@@ -132,12 +132,12 @@ class Archive:
                 total += stamp.size
         limit = int(self.cfg.get("history_mb", 4096)) * 1048576
         # 老库已超出新容量时只撤销本次新增。用户可提高限额或手动清理后继续。
-        if sum(sizes.values()) > limit or total - sum(sizes.values()) > limit:
+        if len(stems) > self._keep() or sum(sizes.values()) > limit or total - sum(sizes.values()) > limit:
             for ext in (".wav", ".json"):
                 path = self.base_dir / (stem + ext)
                 if stamp := file_stamp(path):
                     self._remove(path, stamp)
-            self.warning = "历史容量不足，本次未保存。请提高上限或清理历史。"
+            self.warning = "历史已超限，本次未保存。请提高上限或清理历史。"
             raise ValueError("容量不足")
         expired = set()
         for old in stems:

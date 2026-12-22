@@ -31,6 +31,8 @@ enum Stage {
     Recovery,
     Copied,
     Keys,
+    ReviewFailure,
+    ReviewKeys,
     CopyOnly,
     PasteOnly,
 }
@@ -138,7 +140,13 @@ impl Pill {
             &[style.to_run(text.len())],
             None,
         );
-        let controls = if stage == Stage::CopyOnly { 158. } else if stage == Stage::PasteOnly { 220. } else if stage == Stage::Copied {
+        let controls = if matches!(stage, Stage::ReviewFailure | Stage::ReviewKeys) {
+            232.
+        } else if stage == Stage::CopyOnly {
+            158.
+        } else if stage == Stage::PasteOnly {
+            220.
+        } else if stage == Stage::Copied {
             300.
         } else if stage == Stage::Recovery {
             272.
@@ -351,7 +359,11 @@ impl Render for Pill {
         if !self.text.is_empty() {
             self.rendered |= 1 << self.stage as u8;
         }
-        let recovery = matches!(self.stage, Stage::Recovery | Stage::Copied | Stage::Keys | Stage::CopyOnly | Stage::PasteOnly);
+        let recovery = matches!(
+            self.stage,
+            Stage::Recovery | Stage::Copied | Stage::Keys | Stage::CopyOnly | Stage::PasteOnly
+        );
+        let review = matches!(self.stage, Stage::ReviewFailure | Stage::ReviewKeys);
         let listening = self.stage == Stage::Listening;
         let dim = self.stage == Stage::Busy || self.text == SCRIPT[0].1;
         let bars = (0..4).map(|i| {
@@ -409,20 +421,29 @@ impl Render for Pill {
                         )
                     })
                     .when(recovery, |el| {
-                        el.when(!matches!(self.stage, Stage::CopyOnly | Stage::PasteOnly), |el| el.child(action_button("keyboard", "键盘", self.id))).when(
-                            self.stage != Stage::Keys,
-                            |el| {
-                                let label = if self.stage == Stage::Copied {
-                                    "再次复制"
-                                } else {
-                                    "复制"
-                                };
-                                el.when(self.stage != Stage::CopyOnly, |el| el.child(action_button("paste", "整段粘贴", self.id)))
-                                    .child(action_button("copy", label, self.id))
-                            },
+                        el.when(
+                            !matches!(self.stage, Stage::CopyOnly | Stage::PasteOnly),
+                            |el| el.child(action_button("keyboard", "键盘", self.id)),
                         )
+                        .when(self.stage != Stage::Keys, |el| {
+                            let label = if self.stage == Stage::Copied {
+                                "再次复制"
+                            } else {
+                                "复制"
+                            };
+                            el.when(self.stage != Stage::CopyOnly, |el| {
+                                el.child(action_button("paste", "整段粘贴", self.id))
+                            })
+                            .child(action_button("copy", label, self.id))
+                        })
                     })
-                    .when(!recovery, |el| {
+                    .when(review, |el| {
+                        el.child(action_button("review", "重新整理", self.id))
+                            .when(self.stage == Stage::ReviewFailure, |el| {
+                                el.child(action_button("copy", "复制", self.id))
+                            })
+                    })
+                    .when(!recovery && !review, |el| {
                         el.child(button(
                             true,
                             matches!(self.stage, Stage::Final | Stage::Confirm | Stage::Listening),

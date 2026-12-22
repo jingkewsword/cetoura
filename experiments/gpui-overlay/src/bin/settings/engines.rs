@@ -10,8 +10,47 @@ pub(super) const STREAMING_NOTICE: &str =
     "开始录音就会联网，边录边上传音频，可能产生费用。取消录音无法撤回已上传的音频。";
 
 impl Editor {
+    pub(super) fn profile_dropdown(&self, cx: &mut Context<Self>) -> Div {
+        let editor = cx.weak_entity();
+        let rows: Vec<_> = self
+            .draft
+            .asr_profiles
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone(), p.id == self.draft.asr_active))
+            .collect();
+        let button = Button::new("current-profile")
+            .label(self.draft.active().name.clone())
+            .dropdown_caret(true)
+            .outline()
+            .disabled(self.pending.is_some())
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.min_w(px(230.));
+                for (id, name, active) in rows.clone() {
+                    let editor = editor.clone();
+                    menu = menu.item(PopupMenuItem::new(name).checked(active).on_click(
+                        move |_, _, cx| {
+                            let _ = editor.update(cx, |s, cx| {
+                                if s.pending.is_none() {
+                                    s.select_profile(&id);
+                                    cx.notify();
+                                }
+                            });
+                        },
+                    ));
+                }
+                menu
+            });
+        div().min_w_0().max_w(px(270.)).child(button)
+    }
+
     pub(super) fn select_profile(&mut self, id: &str) {
         self.stop_probe();
+        if self.tools.page.is_none() {
+            let scroll = &self.settings_scroll;
+            let anchor = chapter(visible_anchor(scroll));
+            self.restore_anchor = ANCHORS.iter().position(|entry|entry.0 == anchor)
+                .and_then(|i|scroll.bounds_for_item(i).map(|b|(i,b.top()+scroll.offset().y)));
+        }
         self.draft.select(id);
         self.smart_prompt = None;
         self.preview.clear();
@@ -269,7 +308,7 @@ impl Editor {
 
     pub(super) fn engine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let kind = self.draft.active().kind.clone();
-        let selected = section("听写方案 · 应用或确定后生效")
+        let selected = div().flex().flex_col().gap(px(10.)).mb(px(12.))
             .child(self.profile_picker(cx))
             .child(hint("方案分别保存识别引擎、热词、整理规则、服务和模型。复制时仅同一服务地址可沿用已保存的听写密钥。"));
         if self.draft.asr_active == "local" {
@@ -287,7 +326,7 @@ impl Editor {
                             .child(row(
                                 "上屏前处理",
                                 "每套方案可单独选择清理方式。",
-                                self.link("cleanup", "文字整理", cx),
+                                self.link("service", "文字整理", cx),
                             )),
                     ),
                 )
@@ -350,10 +389,12 @@ impl Editor {
                     .child(divider())
                     .child(self.switch(
                         "启用本方案在线热词",
-                        "开启后，听写时仅将下方词条随音频发给阿里云百炼。原文模式也生效。个人词库和本地热词不会随请求发送。",
+                        "开启后，听写时仅将下方词条随音频发给阿里云百炼。原文模式也生效。只发送已填写或手动导入的词条。",
                         |s| &mut s.active_mut().online_hotwords_enabled,
                         cx,
                     ))
+                    .when(self.draft.active().online_hotwords_enabled, |el| el
+                    .child(self.button("import-terms",cx,|s,_|s.tool_request("hotwords_import",serde_json::json!({"words":s.draft.active().online_hotwords}))).text_color(rgb(ACCENT)).child("从当前个人词库预览导入…"))
                     .child(self.labeled_field(
                         "profile_hotwords",
                         "在线热词",
@@ -362,6 +403,7 @@ impl Editor {
                         cx,
                     ))
                     .child(hint("词条保存在本机配置中，测试连接不发送。最多 2000 词，普通权重 4。含中文等非 ASCII 字符时每词最多 15 字符，纯 ASCII 最多 7 段。"))
+                    )
                     .when(self.draft.active().region == "新加坡", |el| {
                         el.child(warning("新加坡子业务空间暂不支持热词，请在主业务空间使用。"))
                     });
@@ -373,7 +415,7 @@ impl Editor {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(self.link("cleanup", "文字整理", cx))
+                    .child(self.link("service", "文字整理", cx))
                     .child(self.deletion(cx)),
             ),
         )

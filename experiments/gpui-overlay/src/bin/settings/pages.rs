@@ -38,11 +38,12 @@ pub(super) fn hint(text: impl Into<SharedString>) -> Div {
 }
 
 pub(super) fn row(
-    title: &'static str,
+    title: impl Into<SharedString>,
     detail: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> Div {
     let detail = detail.into();
+    let title: SharedString=title.into();
     div()
         .flex()
         .items_center()

@@ -87,6 +87,10 @@ def manage(c, values, answer):
         forget(c)
         return
     label, folder, _, _ = categories(c)[key]
+    if not values.get("open") and key=="vram" and c.game.watch.enabled:
+        raise ValueError("请先停止显存观察。")
+    if not values.get("open") and key=="timing" and c.cfg.get("log_timing"):
+        raise ValueError("请先关闭记录分段耗时并应用。")
     if values.get("open"):
         privacy.ensure_safe(folder)
         folder.mkdir(parents=True, exist_ok=True)
@@ -118,8 +122,9 @@ def manage(c, values, answer):
 
 def forget(c):
     c.last_dictation = c.pending_text = c._last_partial = c.last_output = ""
+    c._review_raw = c._llm_failure = None
     c._last_output_until = c._last_target = c._last_web_id = c._confirm_target = None
-    if getattr(c.overlay, "stage", None) in ("recovery", "copied", "keys", "copy_only", "paste_only"):
+    if getattr(c.overlay, "stage", None) in ("review_failure", "review_keys", "recovery", "copied", "keys", "copy_only", "paste_only"):
         c.overlay.hide_now()
     from . import tray
     tray.refresh_menu(c.tray)

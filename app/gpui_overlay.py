@@ -46,7 +46,7 @@ class GpuiOverlay:
                 self.ready.set()
                 for line in stream:
                     action, _, ident = line.strip().partition(" ")
-                    if action in ("confirm", "cancel", "copy", "keyboard", "paste") and ident.isdecimal():
+                    if action in ("confirm", "cancel", "review", "copy", "keyboard", "paste") and ident.isdecimal():
                         self.post("overlay_click", (self, int(ident), action))
         except (OSError, ValueError):
             pass
@@ -76,7 +76,7 @@ class GpuiOverlay:
                 self.post("overlay_exit", self)
 
     def _show(self, stage, text, *, start=False):
-        if not self.cfg.get("overlay_enabled", True) and stage not in ("confirm", "flash", "recovery", "copied", "keys", "copy_only", "paste_only"):
+        if not self.cfg.get("overlay_enabled", True) and stage not in ("confirm", "flash", "recovery", "copied", "keys", "copy_only", "paste_only", "review_failure", "review_keys"):
             self.hide_now()
             return
         if start or self.stage != stage or stage == "flash":
@@ -100,6 +100,10 @@ class GpuiOverlay:
 
     def show_confirm(self, text):
         self._show("confirm", text)
+
+    def review_failure(self, text, allow_copy):
+        self._show("review_failure" if allow_copy else "review_keys", text, start=True)
+        self.hide_after(14)
 
     def working(self, action):
         self.generation += 1
@@ -125,7 +129,7 @@ class GpuiOverlay:
         self._send("hide", ms=max(0, round(seconds * 1000)))
 
     def hide_now(self):
-        fade = self.stage in ("recovery", "copied", "keys", "copy_only", "paste_only")
+        fade = self.stage in ("recovery", "copied", "keys", "copy_only", "paste_only", "review_failure", "review_keys")
         self.stage = None
         self.generation += 1
         self.hide_after(.08 if fade else 0)

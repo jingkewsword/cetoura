@@ -75,6 +75,7 @@ impl Editor {
                     .text_color(rgb(MUTED))
                     .child("Windows 语音输入 · 本地识别与在线转写"),
             )
+            .child(self.link("privacy", "数据与隐私", cx))
             .child(
                 self.button("github", cx, |_, cx| cx.open_url(REPOSITORY))
                     .aria_label("在浏览器中打开鲸尾的 GitHub 项目")

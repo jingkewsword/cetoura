@@ -185,6 +185,12 @@ pub struct Settings {
     pub max_seconds: i32,
     pub num_threads: i32,
     pub debug_keep: i32,
+    #[serde(default = "default_capacity")]
+    pub history_mb: i32,
+    #[serde(default = "default_copy_on_failure")]
+    pub runtime_log: bool,
+    #[serde(default, skip_serializing)]
+    pub overview: Vec<String>,
     pub portable_available: bool,
     pub homophones: bool,
     pub save_audio: bool,
@@ -202,6 +208,10 @@ pub struct Settings {
     #[serde(default, skip_serializing)]
     pub config_path: String,
     pub stream_available: bool,
+}
+
+fn default_capacity() -> i32 {
+    4096
 }
 
 fn default_copy_on_failure() -> bool {
@@ -370,7 +380,8 @@ impl Settings {
             "llm_timeout" => (&mut self.llm_timeout, 3, 30, "服务超时"),
             "max_seconds" => (&mut self.max_seconds, 5, 600, "录音时长"),
             "num_threads" => (&mut self.num_threads, 1, 16, "CPU 线程"),
-            "debug_keep" => (&mut self.debug_keep, 10, 500, "保留条数"),
+            "history_mb" => (&mut self.history_mb, 16, 102400, "容量"),
+            "debug_keep" => (&mut self.debug_keep, 10, 50000, "保留条数"),
             _ => return None,
         })
     }
@@ -401,6 +412,16 @@ impl Settings {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Patch {
+    pub deleted: bool,
+    pub history: Option<Vec<serde_json::Value>>,
+    pub history_total: usize,
+    pub history_page: usize,
+    pub history_text: Option<String>,
+    pub inventory: Option<Vec<serde_json::Value>>,
+    pub levels: Option<Vec<i32>>,
+    pub indices: Vec<usize>,
+    pub overview: Option<Vec<String>>,
+    pub imported_words: Option<String>,
     pub words: Option<WordPage>,
     pub review: Option<Review>,
     pub review_result: Option<String>,

@@ -3,8 +3,8 @@ use gpui::AnimationExt;
 
 const MODES: &[(&str, &str)] = &[
     ("raw", "原文"),
-    ("local", "自然听写"),
-    ("preview", "智能整理"),
+    ("local", "本地规则"),
+    ("preview", "LLM 辅助"),
 ];
 const SMART_TASKS: &[(&str, &str)] = &[
     ("polish", "轻清理"),
@@ -141,59 +141,72 @@ impl Editor {
     }
 
     fn smart_options(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let task = self.draft.smart.task.as_str();
-        let mut modules = panel()
-            .child(self.switch(
-                "保留本人口吻",
-                "沿用第一人称、习惯用词和句尾语气。",
-                |s| &mut s.smart.voice,
-                cx,
-            ))
-            .child(divider())
-            .child(self.switch(
-                "强调保护数字与专名",
-                "提示模型保留原样。提取要点时额外核对数字和英文。",
-                |s| &mut s.smart.protect,
-                cx,
-            ));
-        if task == "format" {
-            modules =
-                modules.child(hint("只分段仅允许换行，清理犹豫和处理改口已暂停。").mb(px(12.)));
-        } else {
-            modules = modules
-                .child(divider())
-                .child(self.switch(
-                    "清理犹豫和口吃",
-                    "保留独立答复和有意重复。",
-                    |s| &mut s.smart.fillers,
-                    cx,
-                ))
-                .child(divider())
-                .child(self.switch(
-                    "处理明确改口",
-                    "轻清理和严格分条只处理明确撤回的日期。要点模式允许模型判断。",
-                    |s| &mut s.smart.corrections,
-                    cx,
-                ));
+        let task_name = self.draft.smart.task.clone();
+        let task = task_name.as_str();
+        let mut modules = div().flex().flex_wrap().gap(px(7.));
+        for (id, label, active) in [
+            ("voice", "保留口吻", self.draft.smart.voice),
+            ("protect", "保护数字和专名", self.draft.smart.protect),
+            ("fillers", "清理犹豫和口吃", self.draft.smart.fillers),
+            ("corrections", "处理明确改口", self.draft.smart.corrections),
+        ] {
+            if task == "format" && matches!(id, "fillers" | "corrections") {
+                continue;
+            }
+            modules = modules.child(
+                self.edit_action(id, label, cx, move |s| {
+                    let opts = &mut s.draft.smart;
+                    let value = match id {
+                        "voice" => &mut opts.voice,
+                        "protect" => &mut opts.protect,
+                        "fillers" => &mut opts.fillers,
+                        _ => &mut opts.corrections,
+                    };
+                    *value = !*value;
+                })
+                .when(active, |el| el.bg(rgb(TINT)).border_color(rgb(ACCENT))),
+            );
         }
         let prompt = self.instructions(true, window, cx);
-        let mut body = section("提示词模块")
+        let body = panel()
+            .py(px(12.))
+            .gap(px(9.))
+            .child(self.choices("smart-task", |s| &mut s.smart.task, SMART_TASKS, cx))
+            .child(hint(
+                "轻清理去停顿 · 只分段加换行 · 严格分条按原顺序编号 · 提取要点允许改写",
+            ))
+            .child(hint(match task {
+                "format" => "仅调整段落，暂停删词与改口。",
+                "strict" => "保留顺序和字词，校验后编号。",
+                "points" => "可能遗漏细节，仅可手动预览。",
+                _ => "保留原意，仅允许有限删除和明确日期改口。",
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(9.))
+                    .items_center()
+                    .child("提示词模块")
+                    .child(hint(
+                        "蓝色为启用 · 保留语气，保护数字与专名，按需删口吃或修正改口",
+                    )),
+            )
             .child(modules)
             .child(
                 panel()
                     .py(px(14.))
                     .gap(px(10.))
-                    .child("附加偏好（可选，最多 800 字）")
-                    .child(prompt)
-                    .child(hint(
-                        "附加偏好会随文字发给所选模型。分段和分条仍须通过原文校验。",
-                    ))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap(px(8.))
-                            .child(self.command("smart_prompt", "查看完整提示词与示例", cx))
+                            .child(
+                                self.command("smart_prompt", "完整提示词与示例", cx)
+                                    .text_size(px(13.))
+                                    .text_color(rgb(ACCENT)),
+                            )
                             .child(self.edit_action("smart-defaults", "恢复默认", cx, |s| {
                                 s.draft.use_smart(Default::default());
                                 s.smart_prompt = None;
@@ -202,7 +215,12 @@ impl Editor {
                     .when(
                         self.preview_action == "smart_prompt" && !self.preview.is_empty(),
                         |s| s.child(hint(self.preview.clone()).p(px(10.)).bg(rgb(WHITE))),
-                    ),
+                    )
+                    .child("附加偏好（可选，最多 800 字）")
+                    .child(prompt)
+                    .child(hint(
+                        "附加偏好会随文字发给所选模型。分段和分条仍须通过原文校验。",
+                    )),
             )
             .child(
                 panel()
@@ -214,9 +232,6 @@ impl Editor {
                     ))
                     .child(self.combinations(cx)),
             );
-        if self.draft.cleanup == "api" && self.draft.smart.task != "format" {
-            body = body.child(panel().child(self.format_options(cx)));
-        }
         body
     }
 
@@ -228,11 +243,7 @@ impl Editor {
             "" | "auto" => "请明确选择本机或在线服务".to_string(),
             name => format!("在线服务 · {name}（可能计费）"),
         };
-        let mut route = panel()
-            .py(px(14.))
-            .gap(px(10.))
-            .child("整理任务")
-            .child(self.choices("smart-task", |s| &mut s.smart.task, SMART_TASKS, cx));
+        let mut route = panel().py(px(14.)).gap(px(10.));
         if d.smart.task == "points" {
             route = route.child(hint("提取要点可能改写或遗漏信息，仅提供手动预览。"));
         } else {
@@ -247,7 +258,7 @@ impl Editor {
             hint("日常听写直接上屏原文。应用后在托盘选择「整理上一段 → 智能整理」，点击生成预览才发送文字。")
         } else {
             warning("每次听写会把文字发给所选服务，返回结果直接上屏。超时或校验失败时保留输入文本。")
-        }).child(divider()).child(row("整理服务",where_to,self.link("service","模型与超时",cx)))
+        }).child(divider()).child(row("整理服务",where_to,self.link("cleanup","模型与超时",cx)))
     }
 
     pub(super) fn cleanup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -257,7 +268,7 @@ impl Editor {
             "raw" => "直接使用识别原文，跳过数字、词库和整理。识别引擎自身仍可能调整文字。",
             "local" => "推荐日常使用。用本机规则整理文字，保留原有语气，不调用文字模型。",
             "off" => "沿用旧版的词库与格式设置，未开启清理。选择「原文」可跳过这些处理。",
-            _ => "按任务组合提示词，可使用本机或在线文字模型。",
+            _ => "先按本地规则清理，再交给指定模型。只分段保持原文。",
         };
         let mode = panel()
             .py(px(15.))
@@ -269,8 +280,11 @@ impl Editor {
         if smart {
             id = "smart";
             rules = rules
-                .child(self.smart_route(cx))
-                .child(self.smart_options(window, cx));
+                .child(self.smart_options(window, cx))
+                .child(self.smart_route(cx));
+            if self.draft.smart.task != "format" {
+                rules = rules.child(section("模型前的本地规则").child(self.natural(cx)));
+            }
         } else if d.cleanup == "local" {
             id = "natural";
             rules = rules.child(self.natural(cx));
@@ -288,6 +302,9 @@ impl Editor {
             ),
         ));
         let d = &self.draft;
+        if !smart {
+            return page;
+        }
         page.child(
             section("托盘 · 其他手动整理任务（全局）")
                 .child(
@@ -299,7 +316,7 @@ impl Editor {
                                 "auto" => "自动选择".to_owned(),
                                 _ => d.provider.clone(),
                             },
-                            self.link("service", "配置服务", cx),
+                            self.link("cleanup", "配置服务", cx),
                         ))
                         .child(divider())
                         .child(self.switch(

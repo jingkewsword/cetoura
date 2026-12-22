@@ -317,6 +317,7 @@ class PostEditor:
     """听写文本 LLM 整理器。构造零网络开销；``edit`` 失败一律返回原文。"""
 
     def __init__(self, cfg: dict | None = None, glossary: str = ""):
+        self.failed = False
         if cfg is None:  # 不传时按工程自己的 config.json 读（方便单独测试/命令行）
             try:
                 from . import config as _config
@@ -602,6 +603,7 @@ class PostEditor:
 
     def edit(self, text: str) -> str:
         """返回整理后的文本；任何异常都原样返回 ``text``。"""
+        self.failed = False
         source = text or ""
         if self.task == "light":
             return light_edit(source)
@@ -614,6 +616,7 @@ class PostEditor:
         core = formatted.strip()
         if len(core) < self.min_chars:
             return source
+        self.failed = True
         raw_body = self._complete(core)
         if raw_body is None:
             return source
@@ -622,15 +625,19 @@ class PostEditor:
             return source
         if self.task == "strict":
             numbered = preserve_words(formatted, content.strip(), numbered=True)
+            self.failed = numbered == formatted
             return numbered if numbered != formatted else source
         if self.task == "format":
-            return preserve_words(source, content.strip())
+            result = preserve_words(source, content.strip())
+            self.failed = result == source and content.strip() != source.strip()
+            return result
         if self.task == "polish":
             from .cleanup import checked_edit
             candidate = content.strip()
             if self.smart and not self.smart["fillers"] and re.sub("[，。]", "", candidate) != re.sub("[，。]", "", core):
                 return source
             verified = checked_edit(formatted, candidate)
+            self.failed = verified != candidate
             return verified if verified == candidate else source
         edited = _clean_output(content)
         if not edited or edited.startswith(_BAD_PREFIXES) or len(edited) > len(core) * 2 + 40:
@@ -638,6 +645,7 @@ class PostEditor:
         if self.smart and self.smart["protect"]:
             if _IDENTIFIER.findall(core) != _IDENTIFIER.findall(edited):
                 return source
+        self.failed = False
         return edited
 
 

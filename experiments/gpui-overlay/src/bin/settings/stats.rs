@@ -4,6 +4,7 @@ use serde_json::json;
 
 #[derive(Default)]
 pub(super) struct StatsView {
+    pub detailed: bool,
     pub summary: Vec<String>,
     pub calls: Vec<String>,
     range: Option<[Entity<InputState>; 2]>,
@@ -71,7 +72,12 @@ impl Editor {
                 |d| &mut d.dictation_stats,cx))
             .child(divider())
             .child(hint(if self.saved.dictation_stats {"当前已开启 · 按本地日期统计，周一为每周首日。"} else {"当前已关闭 · 可查询已保存的统计。"}))
-            .child(periods).child(dates);
+            .child(hint(self.saved.overview.join("    ")))
+            .child(self.button("expand-stats",cx,|s,_|s.stats.detailed=!s.stats.detailed).text_color(rgb(ACCENT)).child(if self.stats.detailed{"收起明细"}else{"日期查询与模型明细"}));
+        if !self.stats.detailed {
+            return content;
+        }
+        content = content.child(periods).child(dates);
         if !self.stats.summary.is_empty() {
             content=content.child(divider()).child("正式听写")
                 .children(self.stats.summary.iter().cloned().map(hint))

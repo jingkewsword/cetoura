@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{ClipboardItem, PathPromptOptions};
+use gpui::PathPromptOptions;
 use gpui_kit::component::input::{Input, InputEvent, Textarea};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -51,8 +51,20 @@ impl Editor {
                 self.go("dictionary");
                 self.request("manage_words", cx);
             }
+            "retry_review" => {
+                self.open_tool("review");
+                self.request("retry_review", cx);
+            }
+            "history" => {
+                self.open_tool("history");
+                self.list_history(0);
+            }
+            "review" if self.standalone => {
+                self.open_tool("review");
+                self.request("review", cx);
+            }
             "review" => {
-                self.go("cleanup");
+                self.go("service");
                 if self.tools.review.source.is_empty() {
                     self.request("review", cx);
                 } else {
@@ -79,7 +91,8 @@ impl Editor {
         let title = match action {
             "quick" => "快速设置",
             "manage_words" => "个人词库",
-            "review" => "整理上一段",
+            "review" => "整理文字",
+            "history" => "听写历史",
             "license" => "MIT 许可证",
             "third_party" => "第三方组件",
             _ => "关于鲸尾",
@@ -229,7 +242,7 @@ impl Editor {
             self.open_tool("manage_words");
         }
         if let Some(review) = patch.review.take() {
-            if action == "review" {
+            if matches!(action, "review" | "history" | "retry_review") {
                 self.tools.result.clear();
                 self.tools.preview = None;
             }
@@ -442,11 +455,12 @@ impl Editor {
             .flex()
             .flex_wrap()
             .gap(px(8.))
-            .child(self.tool_button("copy-source", "复制原文", cx, |s, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(s.tools.review.source.clone()));
-                s.notice = Some(("已复制原文。".into(), false));
+            .child(self.tool_button("copy-source", "复制原文", cx, |s, _| {
+                s.tool_request("copy_preview", json!({"text":s.tools.review.source}));
             }))
-            .child(self.command("review", "载入最新一段", cx));
+            .child(self.command("review", "载入最新一段", cx))
+            .child(self.command("edit_rules", "调整整理规则", cx))
+            .child(self.command("refresh_rules", "更新规则", cx));
         if r.enabled {
             bar = bar.child(
                 self.tool_button("generate", "生成预览", cx, |s, cx| {
@@ -478,8 +492,7 @@ impl Editor {
                             if let Some(preview) = &s.tools.preview {
                                 let text = preview.read(cx).value().to_string();
                                 if !text.is_empty() {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                    s.notice = Some(("已复制预览。".into(), false));
+                                    s.tool_request("copy_preview", json!({"text":text}));
                                 }
                             }
                         },

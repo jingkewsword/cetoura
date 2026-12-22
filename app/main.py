@@ -110,6 +110,8 @@ class Controller:
     _last_web_id = None
     _last_retry = float("-inf")
     _confirm_target = None
+    _llm_failure = None
+    _review_raw = None
     LAST_OUTPUT_SECONDS = 180
 
     def _settle(self, outcome, chars=0):
@@ -217,7 +219,18 @@ class Controller:
         if cmd == "overlay_click":
             overlay, generation, action = payload
             if overlay is self.overlay and generation == overlay.generation:
-                if overlay.stage in ("recovery", "copied", "keys", "copy_only", "paste_only"):
+                if overlay.stage in ("review_failure", "review_keys") and action == "review":
+                    if self.state == "idle" and self._review_raw and self._has_last_output():
+                        if self.workbench.busy:
+                            self.overlay.review_failure("工作台忙，请稍后重试", self.can_copy_last())
+                            return
+                        self.workbench.recovery_source = self._review_raw
+                        if self.workbench.open("retry_review"):
+                            overlay.hide_now()
+                        else:
+                            overlay.flash("工作台未打开，原稿仍可找回")
+                    return
+                if overlay.stage in ("review_failure", "review_keys", "recovery", "copied", "keys", "copy_only", "paste_only"):
                     if action != "cancel" and isinstance(overlay, GpuiOverlay):
                         if action != "copy" and not self._confirm_target and time.monotonic() - self._last_retry < .65:
                             return
@@ -297,6 +310,8 @@ class Controller:
             else:
                 original, text, *ids = value
                 self._record = ids[0] if ids else None
+                failed, self._llm_failure = self._llm_failure, None
+                self._review_raw = failed[1] if failed and failed[0] == self.session else None
                 self._sample.mark("received")
                 self.on_final(text)
                 if text:
@@ -564,6 +579,7 @@ class Controller:
             original = text
             if not current():
                 return
+            model_failed = False
             if text and mode == "local":
                 if (profile.get("clean_pauses") and profile.get("context", True)
                         and isinstance(live, LiveTranscript) and not online_asr.remote(self.cfg)):
@@ -579,8 +595,12 @@ class Controller:
                     if smart["task"] != "points" and current():
                         text = cleanup.before_model(text, profile)
                         editor = PostEditor(dict(self.cfg, llm_enabled=True, llm_task=smart["task"], smart=smart))
-                        text = editor.edit(text)
+                        proposal = editor.edit(text)
+                        model_failed = editor.failed is True or not proposal
+                        text = original if model_failed else proposal
                 except Exception:
+                    model_failed = True
+                    text = original
                     log.warning("接口清理失败，使用原文")
             service_changed = mode == "api" and text != original
             trim = not untouched and fmt.get("trim_period", False)
@@ -606,8 +626,10 @@ class Controller:
                     "clean_repeats": bool(profile.get("clean_repeats")),
                 })
             if current():
+                if model_failed:
+                    self._llm_failure = (session, raw)
                 sample.mark("queued")
-                if isinstance(getattr(getattr(self, "archive", None), "warning", None), str):
+                if (self.cfg.get("save_audio") or self.cfg.get("save_transcript")) and isinstance(getattr(getattr(self, "archive", None), "warning", None), str):
                     self.post("notice", self.archive.warning)
                 self.post("final", (session, (original, text, record) if isinstance(record, str) else (original, text)))
         except Exception as exc:
@@ -650,6 +672,9 @@ class Controller:
     def _expire_last_output(self, deadline) -> None:
         if deadline is not None and self._last_output_until == deadline and time.monotonic() >= deadline:
             self.last_output = ""
+            self._review_raw = None
+            if getattr(self, "workbench", None):
+                self.workbench.recovery_source = None
             self._last_target = self._last_web_id = self._confirm_target = None
             self._last_output_until = None
             tray_mod.refresh_menu(self.tray)
@@ -688,7 +713,14 @@ class Controller:
             self._sample.finish("copied" if reason else "sent")
             self._settle("success", len(text))
         self._clear_capture()
-        if reason:
+        if self._review_raw and isinstance(self.overlay, GpuiOverlay):
+            status = ("原稿已输入" if not reason else "原稿已复制" if copied else
+                      "请核对原框" if reason in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.PARTIAL,
+                         winutil.InputIssue.SENT_UNCONFIRMED, winutil.InputIssue.UNCERTAIN,
+                         winutil.InputIssue.PASTE_TIMEOUT) else "原稿未输入")
+            self.overlay.review_failure("整理失败，" + status, self.can_copy_last())
+            self._log_result("整理失败 · " + str(reason or "已输入"), text)
+        elif reason:
             self._feedback(reason, copied)
             self._log_result(str(reason), text)
         else:
@@ -825,12 +857,14 @@ class Controller:
     def level_tick(self, session) -> None:
         if self.state != "recording" or session != self.session:
             return
-        maximum = self.cfg["max_seconds"]
+        maximum = max(5, min(self.cfg["max_seconds"], 600))
         # 给设备停止和计时器留出余量，完整提交最后一帧。
         if online_asr.active(self.cfg)["kind"] == "qwen":
             maximum = min(maximum, online_asr.FLASH_MAX_SECONDS - 1)
         if self.recorder.seconds() >= maximum:
             self.stop_recording()
+            if self.state == "decoding":
+                self.overlay.set_text(f"已到 {maximum} 秒，正在识别…", state="busy")
             return
         snap = self.recorder.snapshot(4800)
         if snap.size:

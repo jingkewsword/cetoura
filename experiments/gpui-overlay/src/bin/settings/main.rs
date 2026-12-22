@@ -9,6 +9,7 @@ mod pages;
 mod preferences;
 mod protocol;
 mod quick;
+mod records;
 mod setup;
 mod stats;
 mod tools;
@@ -36,7 +37,7 @@ const WHITE: u32 = 0xffffff;
 const REGIONS: &[(&str, &str)] = &[("北京", "北京"), ("新加坡", "新加坡")];
 // Each entry corresponds to one direct child of the settings scroller. Subsections
 // have their own link and validation targets but share a sidebar entry.
-const ANCHORS: [(&str, &str, &str); 9] = [
+const ANCHORS: [(&str, &str, &str); 11] = [
     ("dictate", "常规", "\u{e713}"),
     ("engine", "听写方案", "\u{e8f1}"),
     ("asr", "", ""),
@@ -44,6 +45,8 @@ const ANCHORS: [(&str, &str, &str); 9] = [
     ("cleanup", "", ""),
     ("overlay", "浮窗与预览", "\u{e8a4}"),
     ("dictionary", "个人词库", "\u{e8f9}"),
+    ("stats", "听写统计", "\u{e9d2}"),
+    ("lab", "实验室", "\u{e9d9}"),
     ("debug", "调试与语料", "\u{e90f}"),
     ("privacy", "隐私与数据", "\u{e72e}"),
 ];
@@ -86,6 +89,8 @@ struct Probe {
 
 struct Editor {
     tools: tools::Tools,
+    records: records::Records,
+    standalone: bool,
     stats: stats::StatsView,
     quick: Option<setup::Quick>,
     branding: chrome::Branding,
@@ -93,6 +98,7 @@ struct Editor {
     draft: Settings,
     saved: Settings,
     settings_scroll: ScrollHandle,
+    restore_anchor: Option<(usize, gpui::Pixels)>,
     tool_scroll: ScrollHandle,
     content_focus: FocusHandle,
     refocus: bool,
@@ -199,7 +205,8 @@ impl Editor {
                 self.tool_request(action, serde_json::json!({}));
                 return;
             }
-            "clear_records" | "clear_keys" | "reset_settings" => {
+            "refresh_rules" | "edit_rules" | "retry_review" | "clear_records" | "clear_keys"
+            | "reset_settings" => {
                 self.tool_request(action, serde_json::json!({}));
                 return;
             }
@@ -248,7 +255,7 @@ impl Editor {
                         }
                         self.go(match key {
                             "max_seconds" => "dictate",
-                            "debug_keep" => "debug",
+                            "debug_keep" | "history_mb" => "debug",
                             "num_threads" => "asr",
                             _ => "service",
                         });
@@ -312,6 +319,11 @@ impl Editor {
     }
 
     fn received(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        if let Some(levels) = reply.patch.levels {
+            self.records.levels = reply.patch.indices.into_iter().zip(levels).collect();
+            cx.notify();
+            return;
+        }
         if let Some(page) = reply.navigate {
             self.navigate(&page, cx);
             cx.notify();
@@ -384,6 +396,7 @@ impl Editor {
                 }
             }
             let mut patch = reply.patch;
+            self.record_response(&mut patch);
             if let Some(lines) = patch.stats_summary.take() {
                 self.stats.summary = lines;
                 self.stats.calls = patch.stats_calls.take().unwrap_or_default();
@@ -558,8 +571,6 @@ impl Editor {
 
     fn profile_bar(&self, cx: &mut Context<Self>) -> Div {
         let profile = self.draft.active();
-        let name = profile.name.trim();
-        let name = if name.is_empty() { "未命名" } else { name };
         div()
             .flex()
             .min_w_0()
@@ -573,21 +584,7 @@ impl Editor {
                     .flex()
                     .items_center(),
             ))
-            .child(
-                self.button("current-profile", cx, |s, _| s.go("engine"))
-                    .min_w_0()
-                    .flex_shrink(1.)
-                    .h(px(32.))
-                    .px(px(9.))
-                    .gap(px(7.))
-                    .bg(rgb(0xf0f5ff))
-                    .hover(|el| el.bg(rgb(TINT)))
-                    .text_color(rgb(ACCENT))
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().truncate().child(name.to_owned()))
-                    .child(icon("\u{e76c}").text_size(px(10.)).flex_none()),
-            )
+            .child(self.profile_dropdown(cx))
             .child(chrome::caption(
                 hint(profile.label())
                     .min_w_0()
@@ -803,6 +800,7 @@ impl Editor {
                 "quick" => self.quick_page(window, cx),
                 "manage_words" => self.word_page(window, cx),
                 "review" => self.review_page(window, cx),
+                "history" => self.history_page(cx),
                 "about" => self.about_page(window, cx),
                 _ => self.document_page(),
             };
@@ -820,7 +818,16 @@ impl Editor {
         } else {
             let selected = chapter(visible_anchor(&scroll));
             let measured = scroll.clone();
+            let restore = self.restore_anchor.take();
             area = area.on_children_prepainted(move |_, window, _| {
+                if let Some((index, top)) = restore {
+                    if let Some(bounds) = measured.bounds_for_item(index) {
+                        let mut offset = measured.offset();
+                        offset.y = top - bounds.top();
+                        measured.set_offset(offset);
+                        window.on_next_frame(|window,_|window.refresh());
+                    }
+                }
                 // Anchor jumps and reflow only have their final offset after layout.
                 if chapter(visible_anchor(&measured)) != selected {
                     window.on_next_frame(|window, _| window.refresh());
@@ -830,11 +837,34 @@ impl Editor {
                 let controls = match id {
                     "dictate" => self.dictate(window, cx),
                     "engine" => self.engine(window, cx),
-                    "asr" => self.recognize(window, cx),
-                    "service" => self.service(window, cx),
-                    "cleanup" => self.cleanup(window, cx),
+                    "asr" => {
+                        if self.draft.active().kind == "local"
+                            || self.draft.active().fallback
+                            || (!self.draft.active().streaming()
+                                && self.draft.partial_enabled
+                                && self.draft.overlay_enabled)
+                        {
+                            self.recognize(window, cx)
+                        } else {
+                            div()
+                        }
+                    }
+                    "service" => self.cleanup(window, cx),
+                    "cleanup" => {
+                        if self.draft.smart_mode() {
+                            self.service(window, cx)
+                        } else {
+                            div()
+                        }
+                    }
                     "overlay" => self.overlay(window, cx),
                     "dictionary" => self.dictionary(window, cx),
+                    "stats" => self.stats_panel(window, cx),
+                    "lab" => panel().child(row(
+                        "按键自检",
+                        "在三秒内按下组合键，确认左右修饰键能否被识别。",
+                        self.command("selftest", "开始自检", cx),
+                    )),
                     "debug" => self.debug(window, cx),
                     "privacy" => self.privacy(window, cx),
                     _ => unreachable!(),
@@ -844,7 +874,13 @@ impl Editor {
                         .id(id)
                         .flex_none()
                         .min_w_0()
-                        .when(!title.is_empty(), |s| s.pt(px(20.)).child(heading(title)))
+                        .when(!title.is_empty(), |s| {
+                            s.mt(px(12.))
+                                .pt(px(16.))
+                                .border_t_1()
+                                .border_color(rgb(LINE))
+                                .child(heading(title))
+                        })
                         .when(id == "privacy", |s| s.min_h_full())
                         .child(controls),
                 );
@@ -889,6 +925,7 @@ impl Editor {
             "escape" if self.pending == Some("try_voice") => self.stop_trial(),
             "escape" if self.probe.is_some() => self.stop_probe(),
             "escape" if self.quick.is_some() && self.pending.is_none() => self.cancel_quick(cx),
+            "escape" if self.standalone && self.pending.is_none() => cx.quit(),
             "escape" if self.tools.page.is_some() && self.pending.is_none() => self.back(),
             "escape" if self.pending.is_none() => cx.quit(),
             "s" if stroke.modifiers.control && self.tools.page.is_none() => {
@@ -947,6 +984,22 @@ impl Render for Editor {
         if !matches!(self.tools.page, Some(("about", _))) {
             self.branding.visible.set(false);
         }
+        if self.standalone {
+            return root
+                .flex_col()
+                .child(chrome::title_row(window, None))
+                .child(self.workbar(cx))
+                .child(self.contents(window, cx))
+                .child(
+                    hint(if self.pending.is_some() {
+                        "处理中…".to_string()
+                    } else {
+                        self.notice.clone().unwrap_or_default().0
+                    })
+                    .px(px(24.))
+                    .py(px(12.)),
+                );
+        }
         root.child(self.sidebar(window, cx)).child(
             div()
                 .flex_1()
@@ -976,7 +1029,17 @@ fn main() -> std::io::Result<()> {
                 window_bounds: Some(WindowBounds::centered(None, size(px(894.), px(660.)), cx)),
                 window_min_size: Some(size(px(746.), px(462.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Cetoura 设置".into()),
+                    title: Some(
+                        if matches!(
+                            settings.initial_page.as_str(),
+                            "history" | "review" | "retry_review"
+                        ) {
+                            "鲸尾 · 听写工作台"
+                        } else {
+                            "Cetoura 设置"
+                        }
+                        .into(),
+                    ),
                     appears_transparent: true,
                     ..Default::default()
                 }),
@@ -1000,6 +1063,11 @@ fn main() -> std::io::Result<()> {
                     .detach();
                     let mut editor = Editor {
                         tools: tools::Tools::default(),
+                        records: Default::default(),
+                        standalone: matches!(
+                            settings.initial_page.as_str(),
+                            "history" | "review" | "retry_review"
+                        ),
                         stats: stats::StatsView::default(),
                         quick: None,
                         window_icons: chrome::WindowIcons::default(),
@@ -1007,6 +1075,7 @@ fn main() -> std::io::Result<()> {
                         saved: settings.clone(),
                         draft: settings.clone(),
                         settings_scroll: ScrollHandle::new(),
+                        restore_anchor: None,
                         tool_scroll: ScrollHandle::new(),
                         content_focus: cx.focus_handle().tab_stop(false),
                         refocus: false,
@@ -1023,6 +1092,19 @@ fn main() -> std::io::Result<()> {
                         notice: None,
                         focus,
                     };
+                    if !editor.standalone {
+                        cx.spawn(async move |this, cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(170))
+                                    .await;
+                                if this.update(cx, |s, _| s.poll_meters()).is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                    }
                     editor.navigate(&settings.initial_page, cx);
                     editor
                 })

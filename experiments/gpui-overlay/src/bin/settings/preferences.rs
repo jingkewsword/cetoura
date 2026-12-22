@@ -10,6 +10,8 @@ fn group() -> Div {
 
 impl Editor {
     fn microphone(&self, cx: &mut Context<Self>) -> Div {
+        let visible = self.records.meter_visible.clone();
+        let scroll = self.settings_scroll.clone();
         let selected = self.draft.device as usize;
         let device = self
             .draft
@@ -33,7 +35,15 @@ impl Editor {
                 "选择麦克风"
             });
         div()
-            .child(row("麦克风", device, toggle))
+            .on_children_prepainted(move |bounds,window,_| {
+                let view=scroll.bounds();
+                visible.set(window.is_visible() && bounds.iter().any(|b|b.bottom()>view.top() && b.top()<view.bottom()));
+            })
+            .child(row(
+                "麦克风",
+                device,
+                controls().child(self.meter(selected)).child(toggle),
+            ))
             .when(self.selecting_device, |el| {
                 let devices = self.draft.devices.iter().enumerate().map(|(i, label)| {
                     self.button(format!("device-{i}"), cx, move |s, _| {
@@ -47,7 +57,8 @@ impl Editor {
                     .py(px(6.))
                     .hover(|s| s.bg(rgb(0xeff4fd)))
                     .when(i == selected, |s| s.bg(rgb(TINT)).text_color(rgb(ACCENT)))
-                    .child(div().min_w_0().child(label.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                    .child(self.meter(i))
                 });
                 el.child(
                     div()
@@ -75,7 +86,7 @@ impl Editor {
                 controls()
                     .child(div().flex_1().min_w_0().child(hotkey))
                     .child(self.command("record_hotkey", "录制热键", cx))
-                    .child(self.command("selftest", "按键自检", cx)),
+                    .child(self.link("lab", "按键自检", cx)),
             )
             .child(hint(
                 "录制时请同时按住组合键。按键自检可检查左右键是否被正确识别。",
@@ -98,13 +109,22 @@ impl Editor {
             .child(divider())
             .child(row(
                 "最长录音时间（秒）",
-                "可设为 5 至 600 秒。千问录完上传模式最多支持 300 秒。",
+                match self.draft.active().kind.as_str(){
+                    "qwen"=>"默认 120 秒，保存 5–600 秒。Flash 服务上限 300 秒，程序最迟约 299 秒停止。切换方案保留原设置。",
+                    "qwen_stream"|"funasr"=>"默认 120 秒，可选 5–600 秒，到时自动停止。实时上传可能因网络积压中断。",
+                    "local"=>"5–600 秒，默认 120 秒。到时自动停止，本机分段识别。",
+                    _=>"默认 120 秒，可选 5–600 秒。兼容服务的时长和文件限制依供应商而定。"
+                },
                 div().w(px(92.)).child(seconds),
             ));
         let delivery_hint = match self.draft.delivery_mode.as_str() {
             "keyboard" => "逐字模拟键盘，不使用剪贴板。长文可能较慢，换行或输入失败时保留定稿。",
-            "paste" => "临时使用剪贴板。标准编辑框直接粘贴，其他常规输入框请在提示后 30 秒内自行粘贴。",
-            "smart_paste" => "标准编辑框优先整段插入。其他常规输入框短句模拟键盘，满 80 字或有换行时临时复制并发送一次 Ctrl+V；发送后请核对原框。",
+            "paste" => {
+                "临时使用剪贴板。标准编辑框直接粘贴，其他常规输入框请在提示后 30 秒内自行粘贴。"
+            }
+            "smart_paste" => {
+                "标准编辑框优先整段插入。其他常规输入框短句模拟键盘，满 80 字或有换行时临时复制并发送一次 Ctrl+V；发送后请核对原框。"
+            }
             _ => {
                 "标准编辑框优先整段插入。短句用键盘。Chrome、Edge 和 Electron 满 80 字或含换行时临时粘贴一次，其他常规控件单行用键盘，换行再选方式。"
             }
@@ -236,9 +256,10 @@ impl Editor {
             ));
         div()
             .child(section("引擎状态 · 应用后更新").child(profile))
-            .when(!self.draft.remote, |el| {
-                el.child(section("本地定稿引擎 · 全局").child(panel().child(engine)))
-            })
+            .when(
+                self.draft.active().kind == "local" || self.draft.active().fallback,
+                |el| el.child(section("本地定稿引擎 · 全局").child(panel().child(engine))),
+            )
             .child(section("本地模型与识别选项 · 全局").child(model))
     }
 
@@ -342,7 +363,6 @@ impl Editor {
     }
 
     pub(super) fn debug(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let statistics = self.stats_panel(window, cx);
         let timing = panel()
             .child(self.switch(
                 "记录分段耗时",
@@ -363,29 +383,43 @@ impl Editor {
                 self.command("open_timing", "打开目录", cx),
             ))
             .child(hint("每份最多 1 MiB，另保留 3 份旧文件。关闭后停止新增，历史保留。退出后可删除 timing.jsonl 及其 .1 到 .3 备份。记录时间可与其他日志关联。").pb(px(14.)));
+        let capacity = self.field("history_mb", "4096", false, window, cx);
         let keep = self.field("debug_keep", "100", false, window, cx);
         let d = &self.draft;
+        let mut modes = controls().flex_wrap();
+        for (a, t, label) in [
+            (false, false, "不留"),
+            (false, true, "仅文字"),
+            (true, true, "录音和文字"),
+            (true, false, "仅录音"),
+        ] {
+            let selected = (d.save_audio, d.save_transcript) == (a, t);
+            modes = modes.child(
+                self.button(format!("retain-{a}-{t}"), cx, move |s, _| {
+                    s.draft.save_audio = a;
+                    s.draft.save_transcript = t;
+                })
+                .bg(rgb(if selected { ACCENT } else { TINT }))
+                .text_color(rgb(if selected { WHITE } else { ACCENT }))
+                .px(px(10.))
+                .py(px(6.))
+                .child(label),
+            );
+        }
         let capture = panel()
-            .child(self.switch(
-                "保存录音",
-                "成功听写后保存 WAV 音频。录音可能包含旁人的声音。",
-                |s| &mut s.save_audio,
-                cx,
+            .child(modes)
+            .child(hint(
+                "历史与调试共用。录音可能含旁人声音，文字含原文和定稿。停止新增不删除历史。",
             ))
-            .child(divider())
-            .child(self.switch(
-                "保存识别结果",
-                "保存识别原文、处理结果和识别参数（JSON）。两项可单独开启。",
-                |s| &mut s.save_transcript,
-                cx,
-            ))
-            .child(divider())
             .child(row(
-                "保留上限（条）",
-                "10 至 500 条。每次新增记录时删除超出的最早记录，音频和文字按同一次听写计数。",
-                div().w(px(92.)).child(keep),
+                "保留上限",
+                "10–50000 条，16–102400 MiB。新增时任一超限先清最早记录。旧库超容量时暂停新增。",
+                controls()
+                    .child(div().w(px(84.)).child(keep))
+                    .child("条")
+                    .child(div().w(px(84.)).child(capacity))
+                    .child("MiB"),
             ))
-            .child(divider())
             .child(row(
                 "历史归档",
                 d.archive_status.clone(),
@@ -407,14 +441,14 @@ impl Editor {
             )
             .child(divider())
             .child(self.clear_records_row(cx));
-        let logs = panel()
+        let logs = panel().child(self.switch("记录运行日志","应用后生效。每份最多 1 MiB，保留三份旧文件。",|s|&mut s.runtime_log,cx)).child(self.command("diagnose","生成诊断报告",cx))
             .child(path_row(
                 "运行日志",
                 &d.log_path,
                 self.command("open_logs", "打开目录", cx),
             ))
             .child(
-                hint("仅记录运行信息和字数。旧日志可能包含听写正文，升级或关闭保存不会删除历史。")
+                hint("记录版本、运行信息和字数。旧日志可能包含听写正文，升级或关闭保存不会删除历史。")
                     .pb(px(14.)),
             );
         div()
@@ -423,15 +457,23 @@ impl Editor {
                     .child(hint("应用后跨重启生效。关闭开关只停止新增，不删除历史。"))
                     .child(capture),
             )
-            .child(section("听写统计").child(statistics))
             .child(section("听写性能").child(timing))
             .child(section("运行信息").child(logs))
+            .child(section("高级 · DSH 只读访问").child(panel()
+                .child(path_row("听写模型与 VAD", &self.draft.dsh_model_path,
+                    self.command("dsh_models", if self.draft.dsh_models { "撤销模型授权" } else { "授权读取模型…" }, cx)))
+                .when(self.draft.dsh_models, |s| s.child(self.command("dsh_folder", "填入默认目录", cx)))
+                .child(hint("授权后才可选用 DSH 模型。请只加载可信来源的文件。模型更新或移除会影响识别。").py(px(10.)))
+                .child(divider())
+                .child(path_row("文字整理凭据", &self.draft.dsh_key_path,
+                    self.command("dsh_credentials", if self.draft.dsh_credentials { "撤销凭据授权" } else { "授权读取凭据…" }, cx)))
+                .child(hint("仅用于明确选择的 DeepSeek、OpenCode Go 官方接口，调用可能计费。授权和撤销经确认立即生效，不改动原件。").pb(px(14.)))))
     }
 
     pub(super) fn privacy(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let d = &self.draft;
         let storage = panel()
-            .child(self.clear_records_row(cx))
+            .child(self.storage_rows(cx))
             .child(divider())
             .child(path_row(
                 "本应用保存的密钥",
@@ -455,10 +497,10 @@ impl Editor {
             );
         let privacy = group()
             .child("录音与文字")
-            .child(hint("默认本机识别。可在「调试与语料」独立保存录音和识别文字。最近一次听写原文和最近提交的定稿留在内存中，退出时释放。模拟键盘不使用剪贴板。智能长文和整段粘贴可能临时使用剪贴板，排除 Windows 历史和云同步，第三方管理器仍可能读取。失败补救和托盘复制会替换剪贴板并保留定稿，同样排除 Windows 历史和云同步。"))
+            .child(hint("默认本机识别。可在「调试与语料」选择历史保留方式。最近一次听写原文和最近提交的定稿留在内存中，退出时释放。模拟键盘不使用剪贴板。智能长文和整段粘贴可能临时使用剪贴板，排除 Windows 历史和云同步，第三方管理器仍可能读取。失败补救和托盘复制会替换剪贴板并保留定稿，同样排除 Windows 历史和云同步。"))
             .child(divider())
             .child("联网与模型服务")
-            .child(hint("千问流式方案可单独开启在线热词。词条明文保存在本机配置中，开启后随听写请求发送给百炼。个人词库和本地千问热词不会作为在线热词上传。"))
+            .child(hint("千问流式方案可单独开启在线热词。词条明文保存在本机配置中，开启后随听写请求发送给百炼。仅发送本方案中明确填写或导入的词，不自动读取个人词库。"))
             .child(hint("在线听写的流式方案从录音开始就联网并上传音频，取消录音无法撤回已上传的部分。其他在线方案在录音结束后整段上传。测试连接经确认后会发送合成静音或固定短句，可能产生费用。"))
             .child(hint("智能整理选择上屏前自动处理时，会发送听写文字和附加偏好给指定模型。自然听写和手动轻度整理不调用文字服务。"))
             .child(hint("手动整理使用模型服务时，点击生成预览才会发送本段文字。本机模式只连接本机地址。下载基础模型会访问 Hugging Face 或 hf-mirror。"))
@@ -470,15 +512,6 @@ impl Editor {
             .child(hint("默认只用环境变量和本机 .env 文件。诊断报告在本机生成，含设备名和路径，分享前请检查。"));
         div()
             .child(section("管理本机数据 · 确认后立即执行").child(storage))
-            .child(section("高级 · DSH 只读访问").child(panel()
-                .child(path_row("听写模型与 VAD", &self.draft.dsh_model_path,
-                    self.command("dsh_models", if self.draft.dsh_models { "撤销模型授权" } else { "授权读取模型…" }, cx)))
-                .when(self.draft.dsh_models, |s| s.child(self.command("dsh_folder", "填入默认目录", cx)))
-                .child(hint("授权后才可选用 DSH 模型。请只加载可信来源的文件。模型更新或移除会影响识别。").py(px(10.)))
-                .child(divider())
-                .child(path_row("文字整理凭据", &self.draft.dsh_key_path,
-                    self.command("dsh_credentials", if self.draft.dsh_credentials { "撤销凭据授权" } else { "授权读取凭据…" }, cx)))
-                .child(hint("仅用于明确选择的 DeepSeek、OpenCode Go 官方接口，调用可能计费。授权和撤销经确认立即生效，不改动原件。").pb(px(14.)))))
             .child(section("隐私说明").child(panel().child(privacy)))
     }
 }
