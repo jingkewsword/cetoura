@@ -107,6 +107,7 @@ class Controller:
     _last_target = None
     _last_web_id = None
     _last_retry = float("-inf")
+    _confirm_target = None
     LAST_OUTPUT_SECONDS = 180
 
     def _settle(self, outcome, chars=0):
@@ -628,7 +629,7 @@ class Controller:
     def _expire_last_output(self, deadline) -> None:
         if deadline is not None and self._last_output_until == deadline and time.monotonic() >= deadline:
             self.last_output = ""
-            self._last_target = self._last_web_id = None
+            self._last_target = self._last_web_id = self._confirm_target = None
             self._last_output_until = None
             tray_mod.refresh_menu(self.tray)
 
@@ -638,6 +639,7 @@ class Controller:
             self._focus_request = None
         if text:
             self._last_retry = float("-inf")
+            self._confirm_target = None
             self._last_target, self._last_web_id = self.paste_target, self._web_id
             self.last_output = text
             self._last_output_until = time.monotonic() + self.LAST_OUTPUT_SECONDS
@@ -705,12 +707,14 @@ class Controller:
 
     def _recover(self, action):
         if action == "cancel":
+            self._confirm_target = None
             self.overlay.hide_now()
             return
         if self.state != "idle" or not self._has_last_output():
             self.overlay.flash("定稿已过期")
             return
         if action == "copy" and self.can_copy_last():
+            self._confirm_target = None
             self._feedback("", self._copy_text(self.last_output))
         elif action in ("keyboard", "paste"):
             if action == "paste" and self.cfg.get("delivery_mode") == "keyboard":
@@ -719,6 +723,9 @@ class Controller:
             if now - self._last_retry < .65:
                 return
             self._last_retry = now
+            if self._last_web_id == winutil.InputIssue.UNAVAILABLE:
+                if not self._confirm_web_retry(action, now):
+                    return
             self._web_id = self._last_web_id
             try:
                 result = self.paste(self.last_output, self._last_target,
@@ -729,6 +736,35 @@ class Controller:
                 self._feedback(result)
             else:
                 self.overlay.flash("已输入")
+
+    def _confirm_web_retry(self, action, now):
+        # 首次没有可靠的网页控件标识。禁止自动改投，用户在原窗口内确认一次新证据。
+        pending, self._confirm_target = self._confirm_target, None
+        target = self._last_target
+        if not target or winutil.input_target() != target:
+            self._feedback(winutil.InputIssue.CHANGED)
+            return False
+        if winutil.needs_admin_for_foreground():
+            self._feedback(winutil.InputIssue.DENIED)
+            return False
+        current = web_focus.read(web_focus.request(target))
+        if isinstance(current, winutil.InputIssue):
+            self._feedback(current)
+            return False
+        if winutil.input_target() != target:
+            self._feedback(winutil.InputIssue.CHANGED)
+            return False
+        if pending and pending[0] == action and now < pending[2]:
+            if current.runtime_id != pending[1]:
+                self._feedback(winutil.InputIssue.CHANGED)
+                return False
+            self._last_web_id = current
+            return True
+        label = "键盘" if action == "keyboard" else "整段粘贴"
+        self._confirm_target = (action, current.runtime_id, now + 14)
+        self.overlay.recovery(f"核对当前框，再点{label}",
+                              keyboard=self.cfg.get("delivery_mode") == "keyboard")
+        return False
 
     def _log_result(self, stage: str, text: str) -> None:
         log.info("结果（%s）：%d 字", stage, len(text))
@@ -850,7 +886,7 @@ class Controller:
         threading.Thread(target=work, daemon=True).start()
 
     # -- 上屏 ----------------------------------------------------------
-    def _check_web(self, target):
+    def _check_web(self, target, *, require_writable=False):
         if self._web_id is None:
             return None
         if isinstance(self._web_id, winutil.InputIssue):
@@ -858,9 +894,14 @@ class Controller:
         if winutil.input_target() != target:
             return winutil.InputIssue.CHANGED
         current = web_focus.read(web_focus.request(target))
+        if current == winutil.InputIssue.UNAVAILABLE and winutil.input_target() == target:
+            # 已有原始标识时允许一次短暂重查，不接受另一个控件。
+            current = web_focus.read(web_focus.request(target))
         if isinstance(current, winutil.InputIssue):
             return current
-        if current != self._web_id:
+        if require_writable and not current.writable:
+            return winutil.InputIssue.UNAVAILABLE
+        if current.runtime_id != self._web_id.runtime_id:
             return winutil.InputIssue.CHANGED
         return None
 
@@ -874,35 +915,45 @@ class Controller:
         reason = self._type_text(text, target, "smart_paste" if browser else mode, self._check_web)
         # 双向回退都要求 UIA 确认可写。重新走预检，且不递归进入路由。
         can_switch = browser and isinstance(self._web_id, web_focus.Focus) and self._web_id.writable
+        verify_switch = partial(self._check_web, require_writable=True)
         if (can_switch and reason == winutil.InputIssue.REJECTED and not self._long_text(text)
                 and app not in self._rejected_paste):
-            reason = self._type_text(text, target, "retry_paste", self._check_web)
+            reason = self._type_text(text, target, "retry_paste", verify_switch)
         if (isinstance(reason, winutil.EditReplacement)
                 or reason in (winutil.InputIssue.MANUAL, winutil.InputIssue.SHORTCUT)):
-            result = self._paste_once(text, target, reason)
+            result = self._paste_once(text, target, reason, require_writable=(
+                can_switch and not self._long_text(text)))
+            if result in (winutil.InputIssue.COPY_BUSY, winutil.InputIssue.CLIPBOARD_FORMAT,
+                          winutil.InputIssue.CLIPBOARD_CHANGED, winutil.InputIssue.NO_PASTE,
+                          winutil.InputIssue.RESTORE_PENDING):
+                log.info("临时粘贴未执行：%s", result.name)
             if app and result == winutil.InputIssue.REJECTED:
                 self._rejected_paste.add(app)
             if (can_switch and reason == winutil.InputIssue.SHORTCUT and self._long_text(text)
                     and result in (winutil.InputIssue.REJECTED, winutil.InputIssue.COPY_BUSY,
-                                   winutil.InputIssue.NO_PASTE)
+                                   winutil.InputIssue.CLIPBOARD_FORMAT, winutil.InputIssue.NO_PASTE)
                     and not self._protect_clipboard and getattr(self, "_temporary", None) is None
                     and not any(ord(ch) < 32 for ch in text)):
                 # 原剪贴板无法安全借用时，键盘失败也不得自动覆盖。
                 self._protect_clipboard = result != winutil.InputIssue.REJECTED
-                return self._type_text(text, target, "keyboard", self._check_web)
+                return self._type_text(text, target, "keyboard", verify_switch)
             return result
         return reason
 
-    def _paste_once(self, text, target, edit):
+    def _paste_once(self, text, target, edit, *, require_writable=False):
         if not self._restore_clipboard():
-            return winutil.InputIssue.CLIPBOARD_BUSY
+            return winutil.InputIssue.RESTORE_PENDING
         try:
             content = edit.buffer.value if isinstance(edit, winutil.EditReplacement) else text
             token = pasteboard.TemporaryText.install(content)
         except pasteboard.RestorePending as exc:
             self._temporary = exc.token
             self._expire_clipboard(exc.token)
-            return winutil.InputIssue.CLIPBOARD_BUSY
+            return winutil.InputIssue.RESTORE_PENDING
+        except pasteboard.UnsupportedFormat:
+            return winutil.InputIssue.CLIPBOARD_FORMAT
+        except pasteboard.ClipboardChanged:
+            return winutil.InputIssue.CLIPBOARD_CHANGED
         except pasteboard.ClipboardBusy:
             return winutil.InputIssue.COPY_BUSY
         except (OSError, UnicodeError):
@@ -916,7 +967,7 @@ class Controller:
                 return winutil.InputIssue.CHANGED
             if winutil.needs_admin_for_foreground():
                 return winutil.InputIssue.DENIED
-            issue = self._check_web(target)
+            issue = self._check_web(target, require_writable=require_writable)
             if issue:
                 return issue
             fresh = winutil.prepare_input(target, text, allow_paste=True)
@@ -925,7 +976,7 @@ class Controller:
             if winutil.input_target() != target:
                 return winutil.InputIssue.CHANGED
             if not token.current():
-                return winutil.InputIssue.CLIPBOARD_BUSY
+                return winutil.InputIssue.CLIPBOARD_CHANGED
             if edit == winutil.InputIssue.MANUAL:
                 if fresh is not None:
                     return fresh if isinstance(fresh, str) else winutil.InputIssue.CHANGED
@@ -964,8 +1015,9 @@ class Controller:
                 self._auto_paste_until = time.monotonic() + auto_delay / 1000
                 self.after(auto_delay, self._expire_clipboard, token)
             elif not manual:
-                self._protect_clipboard = not token.current()
                 self._expire_clipboard(token)
+                # 恢复加锁期间也可能发生外部复制。不能让自动补救再覆盖新内容或待恢复的快照。
+                self._protect_clipboard = self._temporary is token or token.superseded is True
 
     def _restore_clipboard(self):
         token = getattr(self, "_temporary", None)
@@ -1029,8 +1081,12 @@ class Controller:
         issue = check_web(target) if check_web else None
         if issue:
             return issue
-        use_paste = mode in ("paste", "retry_paste") or (mode in ("smart", "smart_paste") and Controller._long_text(text))
-        edit = winutil.prepare_input(target, text, allow_paste=use_paste)
+        use_paste = (mode in ("paste", "retry_paste")
+                     or (mode == "smart_paste" and Controller._long_text(text))
+                     or (mode == "smart" and ("\n" in text or "\r" in text)))
+        # 对控制台保留原有长文保护，即使普通单行长文现在直接走键盘。
+        guard_console = use_paste or (mode == "smart" and Controller._long_text(text))
+        edit = winutil.prepare_input(target, text, allow_paste=guard_console)
         if isinstance(edit, str):
             return edit
         if Controller._modifiers_down():

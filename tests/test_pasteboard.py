@@ -98,6 +98,7 @@ class PasteboardTests(unittest.TestCase):
             self.write(external)
             self.owner = token.hwnd  # 即使所有者相同，序号变化也不能覆盖。
             self.assertTrue(token.restore())
+            self.assertTrue(token.superseded)
             self.assertEqual(self.read(), external)
 
     def test_new_owner_or_non_text_prevents_overwrite(self):
@@ -197,6 +198,23 @@ class PasteboardTests(unittest.TestCase):
                 board.copy_final("定稿")
             snapshot.assert_not_called()
         self.user.EmptyClipboard.assert_called_once()
+
+    @patch("app.pasteboard.time.sleep")
+    def test_change_during_wait_and_format_are_distinct(self, sleep):
+        self.write("旧内容")
+        self.formats.append(15)
+        with self.assertRaises(board.UnsupportedFormat):
+            board.TemporaryText.install("定稿")
+        self.busy = True
+
+        def release(_):
+            self.sequence += 1
+            self.busy = False
+
+        sleep.side_effect = release
+        with self.assertRaises(board.ClipboardChanged):
+            board.copy_final("定稿")
+        self.user.EmptyClipboard.assert_not_called()
 
     def test_empty_clipboard_is_restored(self):
         self.owner = None

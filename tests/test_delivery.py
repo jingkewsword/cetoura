@@ -55,7 +55,7 @@ class DeliveryTests(unittest.TestCase):
     @patch("app.main.tray_mod.set_state")
     def test_unsent_results_are_not_copies(self, _):
         for issue in (winutil.InputIssue.UNCERTAIN, winutil.InputIssue.PASTE_TIMEOUT,
-                      winutil.InputIssue.CLIPBOARD_BUSY):
+                      winutil.InputIssue.RESTORE_PENDING):
             with self.subTest(issue=issue):
                 c = controller()
                 c._stats = stats = Mock()
@@ -582,7 +582,10 @@ class ModeTests(unittest.TestCase):
         self.keys = self.enterContext(patch("app.hotkeys.user32.SendInput", return_value=4))
 
     def test_legacy_modes_keep_manual_paste_and_smart_consent(self):
-        self.c.deliver("鲸" * 80)
+        for size in (5, 79, 80, 81, 480):
+            self.assertEqual(self.c.paste("鲸" * size, TARGET), winutil.InputIssue.KEYS_SENT)
+            self.send.assert_called_with("鲸" * size)
+        self.c.deliver("甲\n乙")
         self.assertIn("托盘", self.c.overlay.flash.call_args.args[0])
         self.install.assert_not_called()
         self.keys.assert_not_called()
@@ -727,6 +730,18 @@ class ModeTests(unittest.TestCase):
                 self.copy.assert_called_once_with("鲸" * 80)
         self.send.assert_not_called()
 
+    def test_zero_send_does_not_overwrite_pending_restore_or_external_copy(self):
+        for pending in (True, False):
+            c = controller()
+            c.cfg["delivery_mode"] = "smart_paste"
+            token = self.install.return_value
+            token.restore.return_value = not pending
+            token.superseded = not pending
+            self.keys.return_value = 0
+            c.deliver("鲸" * 81)
+            self.copy.assert_not_called()
+            self.send.assert_not_called()
+
     def test_keyboard_never_uses_clipboard_even_on_failure_or_copy_command(self):
         self.c.cfg["delivery_mode"] = "keyboard"
         self.send.side_effect = hotkeys.IncompleteInput(0, 200)
@@ -845,7 +860,7 @@ class ModeTests(unittest.TestCase):
         self.install.return_value.restore.assert_called_once()
         self.send.reset_mock()
         for changed in (Focus((1, 23), True), winutil.InputIssue.PASSWORD, winutil.InputIssue.UNAVAILABLE):
-            read.side_effect = [c._web_id, c._web_id, changed]
+            read.side_effect = [c._web_id, c._web_id, changed, changed]
             self.assertIn(c.paste(text, TARGET), (winutil.InputIssue.CHANGED, changed))
         read.side_effect = None
         self.assertEqual(c.paste("换\n行", TARGET), winutil.InputIssue.REJECTED)
@@ -889,3 +904,75 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(ov.stage, "copied")
         self.send.assert_not_called()
         self.keys.assert_not_called()
+
+    @patch("app.winutil.chromium", return_value=True)
+    @patch("app.winutil.app_name", return_value="orca.exe")
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read", return_value=Focus((1, 22), True))
+    def test_long_borrow_failures_and_fallback_bounds(self, read, *_):
+        for error, issue in ((pasteboard.ClipboardBusy, winutil.InputIssue.COPY_BUSY),
+                             (pasteboard.UnsupportedFormat, winutil.InputIssue.CLIPBOARD_FORMAT),
+                             (pasteboard.ClipboardChanged, winutil.InputIssue.CLIPBOARD_CHANGED)):
+            self.install.side_effect = error("private")
+            for text in ("鲸"*80, "鲸"*81, "鲸"*477, "甲\n乙"):
+                c = controller()
+                c._web_id = read.return_value
+                self.send.reset_mock()
+                with self.assertLogs("cetoura", level="INFO") as log:
+                    result = c.paste(text, TARGET)
+                self.assertIn(issue.name, log.output[0])
+                self.assertNotIn("private", log.output[0])
+                if error is pasteboard.ClipboardChanged or "\n" in text:
+                    self.assertEqual(result, issue)
+                    self.send.assert_not_called()
+                else:
+                    self.assertEqual(result, winutil.InputIssue.KEYS_SENT)
+                    self.send.assert_called_once_with(text)
+        self.keys.assert_not_called()
+        self.copy.assert_not_called()
+
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read")
+    def test_transient_focus_and_writable_evidence(self, read, _):
+        c = self.c
+        c._web_id = Focus((3,), True)
+        read.side_effect = [winutil.InputIssue.UNAVAILABLE, Focus((3,), False)]
+        self.assertEqual(c.paste("短句", TARGET), winutil.InputIssue.KEYS_SENT)
+        self.send.assert_called_once_with("短句")
+        read.side_effect = [Focus((3,), False)]
+        self.assertEqual(c._check_web(TARGET, require_writable=True), winutil.InputIssue.UNAVAILABLE)
+
+    @patch("app.main.time.monotonic", return_value=100)
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read", return_value=Focus((3,), True))
+    def test_missing_initial_identity_requires_explicit_same_target(self, read, request, clock):
+        from app.gpui_overlay import GpuiOverlay
+        c = self.c
+        c.cfg["beep"] = False
+        ov = c.overlay = GpuiOverlay(c.cfg, c.post)
+        c._web_id = winutil.InputIssue.UNAVAILABLE
+        c.deliver("定稿")
+
+        def click():
+            clock.return_value += 1
+            c.handle("overlay_click", (ov, ov.generation, "keyboard"))
+
+        self.focus.return_value = None
+        click()
+        request.assert_not_called()
+        self.focus.return_value = TARGET
+        click()
+        read.return_value = Focus((4,), True)
+        click()
+        read.return_value = winutil.InputIssue.PASSWORD
+        click()
+        self.send.assert_not_called()
+        read.return_value = Focus((3,), True)
+        click()
+        self.send.assert_not_called()
+        ident = ov.generation
+        click()
+        c.handle("overlay_click", (ov, ident, "keyboard"))
+        self.send.assert_called_once_with("定稿")
+        self.install.assert_not_called()
+        self.copy.assert_not_called()

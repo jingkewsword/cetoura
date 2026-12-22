@@ -35,8 +35,8 @@ def _locked(hwnd):
     else:
         raise ClipboardBusy("剪贴板忙")
     try:
-        if delay and (not sequence or sequence != user.GetClipboardSequenceNumber()):
-            raise OSError("等待时剪贴板已变")
+        if (delay and not sequence) or sequence != user.GetClipboardSequenceNumber():
+            raise ClipboardChanged("等待时剪贴板已变")
         yield
     finally:
         user.CloseClipboard()
@@ -62,9 +62,9 @@ def _snapshot() -> bytes | None:
         fmt = user.EnumClipboardFormats(fmt)
         # 恢复的纯文本也带排除标记，需允许下一次临时粘贴。
         if fmt not in TEXT_FORMATS and fmt != exclusion:
-            raise OSError("剪贴板有非文本内容")
+            raise UnsupportedFormat("剪贴板有非文本内容")
     if not user.IsClipboardFormatAvailable(UNICODE):
-        raise OSError("无法保留原格式")
+        raise UnsupportedFormat("无法保留原格式")
     handle = wt.HANDLE(user.GetClipboardData(UNICODE))
     size = kernel.GlobalSize(handle)
     if not 2 <= size <= 8 * 1024 * 1024:
@@ -127,6 +127,14 @@ class ClipboardBusy(OSError):
     pass
 
 
+class ClipboardChanged(OSError):
+    pass
+
+
+class UnsupportedFormat(OSError):
+    pass
+
+
 def copy_final(text: str):
     """持久复制，不要求旧内容为纯文本。只在持锁期间读回刚发布的数据。"""
     if not text or "\0" in text:
@@ -144,7 +152,7 @@ def copy_final(text: str):
         with _locked(hwnd):
             if (not sequence or user.GetClipboardOwner() != hwnd
                     or sequence != user.GetClipboardSequenceNumber()):
-                raise OSError("剪贴板已变")
+                raise ClipboardChanged("剪贴板已变")
             if _snapshot() != data:
                 raise OSError("读回定稿失败")
     finally:
@@ -165,6 +173,7 @@ class TemporaryText:
     sequence: int
     original: bytes | None = field(repr=False)
     wait_for: int | None = None
+    superseded: bool = False
 
     @classmethod
     def install(cls, text: str):
@@ -213,7 +222,8 @@ class TemporaryText:
             with _locked(self.hwnd):
                 if not self.sequence and user.GetClipboardOwner() == self.hwnd:
                     return False  # 无法核实序号时不覆盖
-                if self.current():
+                self.superseded = not self.current()
+                if not self.superseded:
                     try:
                         _write(self.original)
                     except OSError:
