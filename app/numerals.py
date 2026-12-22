@@ -19,9 +19,9 @@ _DIGIT = r"[零〇一二三四五六七八九0-9]"
 _DECIMAL = rf"{_DIGIT}{{1,2}}[点.]{_DIGIT}{{1,3}}"
 _END = r"(?![零〇一二三四五六七八九0-9十百千万亿点分时刻秒半]|[.][0-9]|开会|下课|再说)"
 _VERSION = re.compile(
-    r"(?:版本号?|千问|(?<![A-Za-z])(?:Qwen|Python|Rust|v))[ \t]*"
+    r"(?:版本号?|千问|(?<![A-Za-z])(?:Qwen|Python|Rust|CUDA|Node\.js|v))[ \t]*"
     r"(?:是|为|升级到|更新到|升到|改到|改为|换到|换成)?[ \t]*"
-    rf"(?P<value>{_DIGIT}+(?:点{_DIGIT}+){{1,3}}){_END}", re.I,
+    rf"(?P<value>(?:{_DIGIT}|十)+(?:点(?:{_DIGIT}|十)+){{1,3}}){_END}", re.I,
 )
 _SIZE = re.compile(
     rf"(?<![零〇一二三四五六七八九十百千万亿两点0-9A-Za-z_.几])"
@@ -67,7 +67,13 @@ def _version(match: re.Match[str]) -> str:
     if match["value"].count("点") > 1 and re.match(r"[ \t]*[Bb](?![a-zA-Z])", match.string[match.end():]):
         return match[0]
     prefix = match[0][:-len(match["value"])]
-    return prefix + _decimal(match["value"])
+    components = []
+    for raw in match["value"].split("点"):
+        value = _integer(raw) if "十" in raw else raw.translate(_DIGITS)
+        if value is None:
+            return match[0]
+        components.append(value)
+    return prefix + ".".join(components)
 
 
 _PLACES = {"千": 1000, "百": 100, "十": 10}

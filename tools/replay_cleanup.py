@@ -42,7 +42,7 @@ def render(parts, *, trial=False):
         # Fail closed: normalizing before protecting lines can erase the break.
         # Don't edit either half of a quoted passage as standalone speech.
         if any("\n" in m[0] or "\r" in m[0] for m in cleanup.QUOTES.finditer(raw)):
-            return raw
+            return cleanup.local_edit(postprocess.normalize(text, PROFILE), PROFILE)
         # Keep hard breaks and indentation; normalize only the line body.
         def clean_line(match):
             line = match[0]

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pypinyin import Style, lazy_pinyin
+from pypinyin.contrib.tone_convert import to_normal
 
 CJK_RE = r"[\u4e00-\u9fff]"
 
@@ -44,6 +45,7 @@ class Lexicon:
     def __post_init__(self) -> None:
         # 仅在本词库实例内复用常见短片段，重载词库时一起丢弃。
         self._short_pinyin = lru_cache(maxsize=512)(_pinyin)
+        self._reading = lru_cache(maxsize=512)(_reading)
 
     # -- 解析 ----------------------------------------------------------
     @classmethod
@@ -77,7 +79,7 @@ class Lexicon:
         sentence = _Sentence(out, self._short_pinyin)
         for e in self.entries:
             if e.reading and not e.is_mapping:
-                target = tuple(e.reading.replace(",", " ").split())
+                target = self._reading(e.reading)
                 if target:
                     sentence.replace(target, e.term, custom=True)
         if homophones:
@@ -97,6 +99,11 @@ class Lexicon:
                 if e.term.lower() in folded:
                     out = _replace_ascii(out, e.term)
         return out
+
+
+def _reading(value):
+    # pypinyin NORMAL returns lower-case syllables without tone, ü encoded as v.
+    return tuple(to_normal(x.casefold()) for x in re.split(r"[,，\s]+", value.strip()) if x)
 
 
 def _parse_line(line: str) -> Entry:
@@ -122,7 +129,7 @@ def merge_entries(data: bytes) -> dict[tuple[str, str], dict[str, str]]:
         if entry.wrong:
             key = ("mapping", entry.wrong)
         elif entry.reading:
-            key = ("reading", " ".join(entry.reading.replace(",", " ").split()))
+            key = ("reading", " ".join(_reading(entry.reading)))
         else:
             key = ("term", entry.term.casefold())
         groups.setdefault(key, {}).setdefault(entry.term, line)

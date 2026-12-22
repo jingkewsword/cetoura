@@ -1,10 +1,9 @@
-"""Snapshot of 7bd52a2, including known mistakes, on synthetic examples only."""
+"""Boundary regression cases, including remaining ambiguities, on synthetic examples only."""
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
-from app import llm, segments, text_spans
+from app import llm, segments
 from app.online_asr import RecognitionError
 from tools.dictation_boundaries import CASES, replay, signal, stream_text
 
@@ -12,11 +11,10 @@ from tools.dictation_boundaries import CASES, replay, signal, stream_text
 # Observed differences from the intended reading. Revisit rather than perpetuate
 # these exceptions when comparing a new baseline.
 COMMON = {
-    "period-miss": "把画布调整到。两倍大小。",
     "within-part": "选哪个？模型来画图？",
 }
 OBSERVED = {
-    "local": {**COMMON, "two-questions": "选哪个模型都装好了吗？"},
+    "local": dict(COMMON),
     "no-context": {
         **COMMON, "question": "选哪个？模型来画图？", "question-ascii": "能不能? 先把图放大？",
     },
@@ -77,13 +75,8 @@ class BoundaryTests(unittest.TestCase):
         restart = next(case for case in CASES if case.name == "restart")
         self.assertEqual(replay(restart, "local", repeats=False)[1], restart.parts[0])
 
-    def test_historical_quote_strategies(self):
-        # Compare the old strict preprocessing and the edit-modes quote splitter
-        # using only local functions. No editor or remote call is needed.
+    def test_multiline_quote_is_not_a_correction(self):
         source = "引文“定在明天，不对，后天。\n按原话记。”"
-        changed = "引文“定在后天。\n按原话记。”"
         options = dict(task="strict", fillers=True, corrections=True)
-        self.assertEqual(llm.light_edit(source), changed)
-        with patch.object(llm, "QUOTES", text_spans.QUOTES):
-            self.assertEqual(llm._smart_source(source, options), changed)
+        self.assertEqual(llm.light_edit(source), source)
         self.assertEqual(llm._smart_source(source, options), source)

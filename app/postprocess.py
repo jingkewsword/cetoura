@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 
 from .lexicon import Lexicon
+from .text_spans import QUOTES
 from .numerals import normalize_numbers
 
 CJK = r"\u4e00-\u9fff\u3000-\u303f\uff00-\uffef"
@@ -22,7 +23,19 @@ def has_content(text: str) -> bool:
 
 
 def normalize(text: str, cfg: dict, lexicon: Lexicon | None = None) -> str:
-    text = (text or "").strip()
+    # Protect quotes and inline code from all rules, including the dictionary.
+    parts = QUOTES.split((text or "").strip())
+    for i in range(0, len(parts), 2):
+        lines = re.split(r"([\r\n]+)", parts[i])
+        for j in range(0, len(lines), 2):
+            line = lines[j]
+            body = line.lstrip(" \t") if j else line
+            lines[j] = line[:len(line)-len(body)] + _normalize(body, cfg, lexicon)
+        parts[i] = "".join(lines)
+    return "".join(parts)
+
+
+def _normalize(text, cfg, lexicon):
     if cfg.get("normalize_cjk_spaces", True):
         text = re.sub(rf"(?<=[{CJK}])\s+(?=[{CJK}])", "", text)
         text = re.sub(rf"\s+(?=[，。！？；：、）】》」』])", "", text)

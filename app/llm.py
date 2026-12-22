@@ -136,7 +136,7 @@ _CORRECTION = re.compile(
 def light_edit(source: str) -> str:
     """仅删除匹配到的停顿、重复起句和明确改口，保留其余字符。"""
     text = clean_pauses(source, repeats=True)
-    return _CORRECTION.sub(r"\1", text)
+    return _correct_unquoted(text)
 
 
 def _smart_prompt(options: dict) -> str:
@@ -172,14 +172,18 @@ _IDENTIFIER = re.compile(
 )
 
 
+def _correct_unquoted(text):
+    parts = QUOTES.split(text)
+    for i in range(0, len(parts), 2):
+        parts[i] = _CORRECTION.sub(r"\1", parts[i])
+    return "".join(parts)
+
+
 def _smart_source(text, options):
     if options["task"] == "strict" and options["fillers"]:
         text = clean_pauses(text, repeats=True)
     if options["task"] in ("strict", "polish") and options["corrections"]:
-        parts = QUOTES.split(text)
-        for i in range(0, len(parts), 2):
-            parts[i] = _CORRECTION.sub(r"\1", parts[i])
-        text = "".join(parts)
+        text = _correct_unquoted(text)
     return text
 
 

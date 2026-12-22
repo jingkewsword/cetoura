@@ -40,6 +40,8 @@ def _unfinished(left: str, right: str) -> bool:
     if _MODIFIER.search(left):
         # “测试的。结果怎么样”与“测试的。结果他没来”中的“结果”用法不同。
         return bool(_SUBJECT.match(right)) or (left.endswith("本地的") and right == "整理算法")
+    if left.endswith(("调整到", "缩放到", "放大到", "缩小到")):
+        return bool(re.match(r"[一二两三四五六七八九十0-9]+倍", right))
     if left.endswith("有没有办法"):
         return right.startswith(("做一个", "用这个", "通过", "先把", "先用"))
     if left in ("而且", "并且", "以及", "因为", "所以", "但是", "如果", "假如", "至少", "起码"):
@@ -146,6 +148,12 @@ def _deduplicate(chunk: str) -> str:
     return _RESTART.sub(r"\1", chunk)
 
 
+def can_remove_period(text: str, start: int, end: int) -> bool:
+    """Require local evidence at the exact boundary a service wants to delete."""
+    match = _GAP.match(text, start)
+    return bool(match and match.end() == end and _close_gap(match) == "")
+
+
 def clean_repeats(text: str) -> str:
     """单独清理口吃、重复起句和成段重复的识别结果。"""
     parts = QUOTES.split(text)
@@ -168,6 +176,10 @@ def clean_pauses(text: str, *, repeats: bool = False) -> str:
     return "".join(parts)
 
 
+_NEXT_QUESTION = re.compile(r"^[^，,。！？!?；;\n]*(?:好吗|好么|了吗|着吗|了没)[？?]")
+_NEW_CLAUSE = re.compile(r"^(?:模型|引擎|工具|方法|接口|方案|语言|版本)(?:还[有在]|已经|也要|能不能|有点|有些)")
+
+
 def join_segments(parts: tuple[str, ...]) -> str:
     """只检查引擎切段时额外产生的标点，不在整篇文字里猜问句边界。"""
     if len(parts) < 2:
@@ -179,6 +191,8 @@ def join_segments(parts: tuple[str, ...]) -> str:
             continue
         # 引用、复述和明显的独立反应都保留。不要在同一识别段内删除问号。
         if any(c in before + after for c in '“”‘’「」『』"`\r\n'):
+            continue
+        if left.endswith(("？", "?")) and (_NEXT_QUESTION.match(right) or _NEW_CLAUSE.match(right)):
             continue
         prefix = _BREAK.split(left[:-1])[-1].strip()
         tail = _BREAK.split(right, 1)[0].strip()

@@ -2,10 +2,10 @@
 from difflib import SequenceMatcher
 import re
 
-from .pauses import clean_pauses, clean_repeats
+from .pauses import can_remove_period, clean_pauses, clean_repeats
+from .text_spans import QUOTES
 
 MODES = ("off", "raw", "local", "preview", "api")
-QUOTES = re.compile(r'(“[^”]*”|‘[^’]*’|"[^"]*"|「[^」]*」|『[^』]*』|`[^`]*`)')
 FORMAT_KEYS = ("normalize_numbers", "normalize_cjk_spaces", "trim_period")
 SMART_TASKS = ("polish", "format", "strict", "points")
 SMART_DEFAULTS = dict(task="polish", voice=True, fillers=True, corrections=False, protect=True, custom="")
@@ -87,6 +87,10 @@ def checked_edit(source, proposal):
     """接口只能删停顿、填充音和已知重复。其余改动一律丢弃。"""
     if not proposal or len(proposal) >= len(source) or len(source) > 4096:
         return source
+    # Deleting a delimiter can merge identifiers or reverse a short reply.
+    tokens = r"[A-Za-z0-9]+(?:[._+-][A-Za-z0-9]+)*"
+    if re.findall(tokens, source) != re.findall(tokens, proposal):
+        return source
     # 引文、代码和独立答复逐字保留。先分离引文，再校验相邻文本。
     before, after = QUOTES.split(source), QUOTES.split(proposal)
     if before[1::2] != after[1::2]:
@@ -112,6 +116,8 @@ def checked_edit(source, proposal):
                     return source
             if "啊" in gap and not (start and raw[:start].endswith(("把", "需要", "改成", "换成"))):
                 return source
-            if "。" in gap and (not start or raw[start-1] in "吧呢吗呀啊了哦哈么嘛呗啦哇诶哟"):
+            if raw[:start].endswith(("不", "别", "没", "不要", "不能", "不用")):
+                return source
+            if "。" in gap and not can_remove_period(raw, start, end):
                 return source
     return proposal
