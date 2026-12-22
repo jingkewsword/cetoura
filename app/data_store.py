@@ -81,7 +81,7 @@ def manage(c, values, answer):
     key = values.get("key")
     if key == "draft":
         if answer is None:
-            raise Question("清除当前定稿和上一段整理缓存，不改系统剪贴板。", "清除缓存", c.session)
+            raise Question("清除当前定稿、待重试录音和上一段整理缓存，不改系统剪贴板。", "清除缓存", c.session)
         if answer != c.session:
             raise ValueError("听写已变化，请重新确认。")
         forget(c)
@@ -122,9 +122,9 @@ def manage(c, values, answer):
 
 def forget(c):
     c.last_dictation = c.pending_text = c._last_partial = c.last_output = ""
-    c._review_raw = c._llm_failure = None
+    c._review_raw = c._llm_failure = c._retry_audio = None
     c._last_output_until = c._last_target = c._last_web_id = c._confirm_target = None
-    if getattr(c.overlay, "stage", None) in ("review_failure", "review_keys", "recovery", "copied", "keys", "copy_only", "paste_only"):
+    if getattr(c.overlay, "stage", None) in ("audio_retry", "review_failure", "review_keys", "recovery", "copied", "keys", "copy_only", "paste_only"):
         c.overlay.hide_now()
     from . import tray
     tray.refresh_menu(c.tray)

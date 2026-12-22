@@ -33,6 +33,7 @@ enum Stage {
     Keys,
     ReviewFailure,
     ReviewKeys,
+    AudioRetry,
     CopyOnly,
     PasteOnly,
 }
@@ -140,7 +141,9 @@ impl Pill {
             &[style.to_run(text.len())],
             None,
         );
-        let controls = if matches!(stage, Stage::ReviewFailure | Stage::ReviewKeys) {
+        let controls = if stage == Stage::AudioRetry {
+            180.
+        } else if matches!(stage, Stage::ReviewFailure | Stage::ReviewKeys) {
             232.
         } else if stage == Stage::CopyOnly {
             158.
@@ -443,13 +446,22 @@ impl Render for Pill {
                                 el.child(action_button("copy", "复制", self.id))
                             })
                     })
-                    .when(!recovery && !review, |el| {
-                        el.child(button(
-                            true,
-                            matches!(self.stage, Stage::Final | Stage::Confirm | Stage::Listening),
-                            self.id,
-                        ))
-                    }),
+                    .when(self.stage == Stage::AudioRetry, |el| {
+                        el.child(action_button("retry_audio", "重试识别", self.id))
+                    })
+                    .when(
+                        !recovery && !review && self.stage != Stage::AudioRetry,
+                        |el| {
+                            el.child(button(
+                                true,
+                                matches!(
+                                    self.stage,
+                                    Stage::Final | Stage::Confirm | Stage::Listening
+                                ),
+                                self.id,
+                            ))
+                        },
+                    ),
             )
     }
 }

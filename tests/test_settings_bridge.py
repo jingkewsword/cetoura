@@ -64,6 +64,29 @@ class SettingsBridgeTests(unittest.TestCase):
             self.assertFalse(draft.pop("copy_on_failure"))
             self.assertFalse(prepare(saved, draft, self.devices)[0]["copy_on_failure"])
 
+    def test_login_and_preload_apply_are_independent(self):
+        from app import login_start
+        exe = self.folder / "cetoura-0.0.7-123abcd.exe"
+        exe.touch()
+        folder = self.folder / "Startup"
+        folder.mkdir()
+        real = login_start.state
+        change = login_start.change
+        with patch.object(login_start, "state", side_effect=lambda *args: real(exe, folder)), \
+                patch.object(login_start,"change", side_effect=lambda before, value: change(before,value,exe,folder)):
+            self.assertFalse(self.bridge._snapshot()["login_start"])
+            self.assertTrue(self.data["preload_local"])
+            values = dict(self.data, login_start=True, preload_local=False)
+            cfg, _ = prepare(self.cfg, values, self.devices)
+            self.assertNotIn("login_start", cfg)
+            self.assertFalse(cfg["preload_local"])
+            self.assertFalse((folder / "Cetoura.lnk").exists())
+            self.bridge._apply(values)
+            self.assertTrue(real(exe,folder)[2])
+            self.assertTrue(self.bridge._snapshot()["login_start"])
+            self.bridge._apply(dict(values, login_start=False))
+            self.assertFalse((folder / "Cetoura.lnk").exists())
+
     def test_draft_isolated_per_profile(self):
         self.assertNotIn("private", str(self.data))
         self.assertEqual(self.data["cleanup"], "local")

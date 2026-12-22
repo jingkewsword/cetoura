@@ -189,6 +189,14 @@ pub struct Settings {
     pub history_mb: i32,
     #[serde(default = "default_copy_on_failure")]
     pub runtime_log: bool,
+    #[serde(default)]
+    pub login_start: bool,
+    #[serde(default, skip_serializing)]
+    pub login_available: bool,
+    #[serde(default, skip_serializing)]
+    pub login_note: String,
+    #[serde(default = "default_copy_on_failure")]
+    pub preload_local: bool,
     #[serde(default, skip_serializing)]
     pub overview: Vec<String>,
     pub portable_available: bool,

@@ -175,6 +175,28 @@ impl Editor {
         div()
             .child(section("唤醒热键").child(panel().child(keys)))
             .child(section("录音").child(recording))
+            .child(
+                section("启动").child(
+                    panel()
+                        .when(self.draft.login_available, |el| {
+                            el.child(self.switch(
+                                "登录 Windows 后启动鲸尾",
+                                "仅当前用户。点应用或确定后更新启动文件夹中的快捷方式。",
+                                |s| &mut s.login_start,
+                                cx,
+                            ))
+                        })
+                        .child(hint(self.draft.login_note.clone()).py(px(8.)))
+                        .when(self.draft.active().kind == "local", |el| {
+                            el.child(divider()).child(self.switch(
+                                "启动时预加载本地听写模型",
+                                "手动启动和登录启动均适用。关闭后首次按键直接录音，同时准备模型。",
+                                |s| &mut s.preload_local,
+                                cx,
+                            ))
+                        }),
+                ),
+            )
             .child(section("听写完成后").child(output))
     }
 

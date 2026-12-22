@@ -137,7 +137,7 @@ class AsrEngine:
         if self._retiring is not None:
             return "CUDA 进程尚未确认退出，暂用 " + cpu
         if not self.loaded:
-            return "正在加载本地模型…"
+            return "正在加载本地模型…" if self.cfg.get("preload_local", True) else "首次听写时加载本地模型"
         if self.game_mode and selection(self.cfg) in FOLDERS:
             parked = self._standby
             status = ""

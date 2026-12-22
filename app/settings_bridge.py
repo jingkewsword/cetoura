@@ -12,14 +12,14 @@ import sys
 import threading
 import time
 
-from . import data_store, history, __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
+from . import login_start, data_store, history, __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .dict_merge import DictionaryMerge
 from . import config, dictation_stats, download, dsh, envfile, privacy, timing, try_voice
 from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
 log = logging.getLogger("cetoura")
-FLAGS = ("runtime_log", "paste", "copy_on_failure", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
+FLAGS = ("preload_local", "runtime_log", "paste", "copy_on_failure", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
          "overlay_enabled", "partial_enabled", "stream_preview", "cuda_standby", "homophones",
          "save_audio", "save_transcript", "log_timing", "dictation_stats")
 LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 50000), "history_mb": (16, 102400)}
@@ -57,14 +57,14 @@ def snapshot(cfg, status, devices=None, archive_status=""):
                 stream_available=not effective.get("_model_blocked") and asr.streaming_ready(effective["model_dir"]),
                 qwen_hotwords=cfg.get("qwen_hotwords") or "",
                 initial_page="", **profiles,
-                **{k: bool(cfg.get(k, k in ("runtime_log", "copy_on_failure"))) for k in FLAGS if k not in cleanup.FORMAT_KEYS},
+                **{k: bool(cfg.get(k, k in ("preload_local", "runtime_log", "copy_on_failure"))) for k in FLAGS if k not in cleanup.FORMAT_KEYS},
                 **{k: cfg.get(k, config.DEFAULTS[k]) for k in LIMITS})
 
 
 def prepare(cfg, values, devices):
     if isinstance(values, dict):
         values = dict(values)
-        for key in ("history_mb", "runtime_log"):
+        for key in ("preload_local", "history_mb", "runtime_log"):
             values.setdefault(key, cfg.get(key, config.DEFAULTS[key]))
     if isinstance(values, dict) and "copy_on_failure" not in values:
         values = dict(values, copy_on_failure=cfg.get("copy_on_failure", True))
@@ -153,6 +153,7 @@ class NativeSettings:
     def __init__(self, controller):
         self.controller = controller
         self.history = history.History()
+        self.login = None
         from .meters import Meters
         self.meters = Meters()
         self.process = None
@@ -176,14 +177,21 @@ class NativeSettings:
         elif getattr(c, "needs_setup", False) is True:
             status = "缺少本地模型，请选择目录或配置在线听写。"
         else:
-            status = c.engine.final_status
+            loading = getattr(c, "_loading", None)
+            if not c.engine.loaded and loading and loading.is_alive():
+                status = "正在准备本地模型"
+            else:
+                status = c.engine.final_status
         if override := paths.development_models():
             status += f" · 开发读取 {override}"
         return dict(status=status, archive_status=settings_actions.archive_status(c.archive))
 
     def _snapshot(self):
         c = self.controller
+        self.login = login_start.state()
         return dict(snapshot(c.cfg, devices=self.devices, **self._status()),
+                    login_start=bool(self.login[2]), login_available=self.login[2] is not None,
+                    login_note=self.login[3],
                     overview=dictation_stats.overview(),
                     archive_path=str(c.archive.base_dir),
                     archive_shared=c.archive.base_dir.parent == paths.user_dir())
@@ -264,7 +272,9 @@ class NativeSettings:
                 plan = None
             elif isinstance(answer, DictionaryMerge):
                 plan = answer
-        c.apply_settings(cfg, merge=plan, asr_keys=keys)
+        desired = values.get("login_start", bool(self.login and self.login[2]))
+        with login_start.change(self.login if self.login and self.login[2] is not None else None, desired):
+            c.apply_settings(cfg, merge=plan, asr_keys=keys)
         self.words = self.review = None
         return dict(ok=True, message="已应用", settings=self._snapshot())
 

@@ -110,6 +110,9 @@ class Controller:
     _last_web_id = None
     _last_retry = float("-inf")
     _confirm_target = None
+    _preparing = False
+    _loading = None
+    _retry_audio = None
     _llm_failure = None
     _review_raw = None
     LAST_OUTPUT_SECONDS = 180
@@ -219,6 +222,13 @@ class Controller:
         if cmd == "overlay_click":
             overlay, generation, action = payload
             if overlay is self.overlay and generation == overlay.generation:
+                if overlay.stage == "audio_retry":
+                    if action == "retry_audio":
+                        self.retry_local()
+                    elif action == "cancel":
+                        self.drop_retry()
+                        overlay.hide_now()
+                    return
                 if overlay.stage in ("review_failure", "review_keys") and action == "review":
                     if self.state == "idle" and self._review_raw and self._has_last_output():
                         if self.workbench.busy:
@@ -242,6 +252,26 @@ class Controller:
                     self.cancel_recording()
                 elif action == "confirm" and overlay.stage in ("listening", "confirm"):
                     self.confirm_action()
+            return
+        if cmd == "retry_audio":
+            self.retry_local()
+            return
+        if cmd == "local_failed":
+            session, samples = payload
+            if self.state == "decoding" and session == self.session:
+                self._sample.finish("decode_error")
+                self._settle("failed")
+                self._finishing = None
+                target, focus = self.paste_target, self._focus_request
+                self._clear_capture()
+                deadline = time.monotonic() + 180
+                self._retry_audio = (deadline, samples, target, focus, self.cfg)
+                self.after(180000, self.drop_retry, deadline)
+                tray_mod.refresh_menu(self.tray)
+                if isinstance(self.overlay, GpuiOverlay):
+                    self.overlay.audio_retry()
+                else:
+                    self.overlay.flash("本地识别失败，3 分钟内可从托盘重试")
             return
         if cmd in ("settings_request", "settings_exit", "settings_done", "settings_progress"):
             other = getattr(self, "workbench", None)
@@ -376,6 +406,52 @@ class Controller:
                 self.stop_recording()
 
     # -- 录音流程 ------------------------------------------------------
+    def drop_retry(self, deadline=None):
+        if self._retry_audio and (deadline is None or deadline == self._retry_audio[0]):
+            self._retry_audio = None
+            tray_mod.refresh_menu(self.tray)
+
+    def retry_local(self):
+        if self.state != "idle" or not self._retry_audio:
+            return
+        deadline, samples, target, focus, cfg = self._retry_audio
+        self.drop_retry()
+        if time.monotonic() >= deadline or cfg is not self.cfg or online_asr.remote(self.cfg):
+            self.overlay.flash("录音已过期或方案已变化")
+            return
+        self.session += 1
+        self.state = "decoding"
+        self.paste_target, self._focus_request = target, focus
+        self.overlay.show_busy()
+        session = self.session
+        live = LiveTranscript(partial(self._ready_segment, session))
+        self._finishing = live
+        self._begin_load()
+        live.feed(samples)
+        threading.Thread(target=self._decode_worker, args=(samples, live, session), daemon=True).start()
+
+    def _model_pending(self):
+        if online_asr.remote(self.cfg):
+            return False
+        worker = self.engine.gpu
+        return not self.engine.loaded or (worker is not None and worker.state == "loading")
+
+    def _ready_segment(self, session, samples, stats=None):
+        # 只在分段工作线程等待。GPU 自带启动超时；取消后不再提交片段。
+        while self._loading and self._loading.is_alive():
+            if session != self.session:
+                return ""
+            self._loading.join(.1)
+        if not self.engine.loaded:
+            raise ModelMissing("本地模型加载失败，录音尚可重试")
+        worker = self.engine.gpu
+        while worker is not None and worker.state == "loading":
+            if session != self.session or worker.started.wait(.1):
+                break
+        if session != self.session:
+            return ""
+        return self.engine.decode_segment(samples, **({"stats": stats} if stats else {}))
+
     def start_recording(self) -> None:
         if self.state != "idle":
             return
@@ -410,12 +486,11 @@ class Controller:
                 preview = self.engine.new_preview() if show_partial else None
                 decode = None
                 if not online_asr.remote(self.cfg):
-                    decode = self.engine.decode_segment
-                    if stats:
-                        decode = partial(self.engine.decode_segment, stats=stats)
+                    decode = partial(self._ready_segment, session, stats=stats)
                 self._live = LiveTranscript(decode, preview, preview_text)
                 poll_local = show_partial and preview is None
             self.recorder.start(self._live.feed)
+            self.drop_retry()
         except (ModelMissing, online_asr.RecognitionError) as exc:
             self._sample.finish("start_error")
             if self._live:
@@ -437,6 +512,11 @@ class Controller:
         self.pending_text = ""
         self._last_partial = ""
         self.overlay.start_listening()
+        self._preparing = self._model_pending()
+        if self._preparing:
+            self.overlay.set_text("正在录音 · 模型加载中")
+            if not self.engine.loaded:
+                self._begin_load()
         tray_mod.set_state(self.tray, True)
         if poll_local:
             self.after(120, self.partial_tick, self.session)
@@ -479,6 +559,8 @@ class Controller:
             tray_mod.refresh_menu(self.tray)
             return
         self.overlay.show_busy()
+        if self._model_pending():
+            self.overlay.set_text("已录完 · 正在准备识别", state="busy")
         self._finishing = live
         threading.Thread(target=self._decode_worker, args=(samples, live, self.session, self._sample),
                          daemon=True).start()
@@ -560,6 +642,8 @@ class Controller:
                 except Exception:
                     if not current():
                         return
+                    if not self.engine.loaded:
+                        raise
                     log.exception("后台定稿出错，使用完整录音重新分段")
                     raw = retry()
             else:
@@ -634,6 +718,10 @@ class Controller:
                 self.post("final", (session, (original, text, record) if isinstance(record, str) else (original, text)))
         except Exception as exc:
             if current():
+                if not online_asr.remote(self.cfg) and not self.engine.loaded:
+                    log.warning("本机模型准备未完成：%s", type(exc).__name__)
+                    self.post("local_failed", (session, samples))
+                    return
                 sample.mark("attempted")
                 log.warning("识别失败：%s", type(exc).__name__)
                 detail = str(exc) if isinstance(exc, (online_asr.RecognitionError, ModelMissing)) else "请检查模型或服务配置"
@@ -857,13 +945,17 @@ class Controller:
     def level_tick(self, session) -> None:
         if self.state != "recording" or session != self.session:
             return
+        if self._preparing and not self._model_pending():
+            self._preparing = False
+            if not self._last_partial:
+                self.overlay.set_text("正在听…")
         maximum = max(5, min(self.cfg["max_seconds"], 600))
         # 给设备停止和计时器留出余量，完整提交最后一帧。
         if online_asr.active(self.cfg)["kind"] == "qwen":
             maximum = min(maximum, online_asr.FLASH_MAX_SECONDS - 1)
         if self.recorder.seconds() >= maximum:
             self.stop_recording()
-            if self.state == "decoding":
+            if self.state == "decoding" and not self._preparing:
                 self.overlay.set_text(f"已到 {maximum} 秒，正在识别…", state="busy")
             return
         snap = self.recorder.snapshot(4800)
@@ -1224,6 +1316,7 @@ class Controller:
         reload_model = any(previous.get(k) != effective.get(k) for k in
                            ("_model_blocked", "model_dir", "model_file", "tokens_file", "language", "num_threads", "vad_model", "engine",
                             "qwen_final", "qwen_hotwords", "stream_preview", "partial_enabled"))
+        reload_model |= (not online_asr.remote(new_cfg) and self.cfg.get("preload_local", True) != new_cfg.get("preload_local", True))
         switch_backend = any(self.cfg.get(k) != new_cfg.get(k)
                              for k in ("final_backend", "cuda_standby"))
         # Changing only text cleanup must not unload the resident speech model.
@@ -1239,6 +1332,7 @@ class Controller:
             except (OSError, ValueError):
                 self.post("notice", "配置已保存，旧密钥未能从 .env 清除")
         self.lexicon_path, self.lexicon = target, lexicon
+        self.drop_retry()
         self.cfg = new_cfg
         from .data_store import configure_log
         if _logging_started:
@@ -1256,8 +1350,11 @@ class Controller:
         if self.needs_setup:
             self.engine.close()
         elif reload_model or (not online_asr.remote(self.cfg) and not self.engine.loaded):
-            self.reload_model()
-        elif switch_backend:
+            if self._should_preload():
+                self.reload_model()
+            elif reload_model:
+                self.engine.close()
+        elif switch_backend and self.engine.loaded:
             self.engine.switch_backend()
         if self.tray and (reload_model or switch_backend):
             self.game.watch.refresh()
@@ -1266,6 +1363,18 @@ class Controller:
     def reload_dict(self) -> None:
         self.lexicon = postprocess.load_lexicon(self.lexicon_path)
         log.info("词库已重载：%d 条", len(self.lexicon.entries))
+
+    def _should_preload(self):
+        if online_asr.remote(self.cfg):
+            return (not online_asr.streaming(self.cfg) and self.cfg.get("partial_enabled")
+                    and self.cfg.get("overlay_enabled", True) and online_asr.local_files(self.cfg))
+        return self.cfg.get("preload_local", True) is True
+
+    def _begin_load(self):
+        if self._loading is not None and self._loading.is_alive():
+            return
+        self._loading = threading.Thread(target=self._safe_load, daemon=True)
+        self._loading.start()
 
     def _safe_load(self) -> None:
         if online_asr.streaming(self.cfg):
@@ -1276,6 +1385,8 @@ class Controller:
             return
         try:
             self.engine.load()
+            if self.state != "idle":
+                return
             if self.engine.cfg.get("qwen_final") and self.engine._final is None and self.engine.gpu is None:
                 self.post("notice", "千问模型加载失败，暂用快速模型")
             if self.cfg.get("partial_enabled") and self.cfg.get("stream_preview") and not self.engine.streaming:
@@ -1284,14 +1395,15 @@ class Controller:
                      "Qwen3-ASR" if self.engine._final else self.cfg["engine"], self.engine.streaming)
         except Exception as exc:  # noqa: BLE001
             log.exception("重新加载模型失败")
-            self.post("notice", str(exc))
+            if self.state == "idle":
+                self.post("notice", str(exc))
 
     def reload_model(self) -> None:
         self.engine.close()
         self.game.watch.refresh()
         if not online_asr.streaming(self.cfg):
             self.overlay.flash("重新加载模型…")
-        threading.Thread(target=self._safe_load, daemon=True).start()
+        self._begin_load()
 
     def open_dict(self) -> None:
         self.open_settings("manage_words")
@@ -1341,6 +1453,7 @@ class Controller:
 
     # -- 退出 ----------------------------------------------------------
     def quit(self) -> None:
+        self.drop_retry()
         self.game.watch.stop()
         self._sample.finish("quit")
         remaining = self._auto_paste_until - time.monotonic()
@@ -1412,8 +1525,8 @@ class Controller:
             self.after(60, self.open_settings, "quick_first")
         elif self.needs_setup:
             self.after(60, self.open_settings, "engine")
-        if not self.needs_setup:
-            threading.Thread(target=self._safe_load, daemon=True).start()
+        if not self.needs_setup and self._should_preload():
+            self._begin_load()
         self.after(40, self.poll)
         log.info("启动完成，设置目录 %s，录音归档 %s", paths.settings_dir(), self.archive.base_dir)
         log.info("权限：%s", winutil.describe())
