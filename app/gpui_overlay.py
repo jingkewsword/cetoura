@@ -76,7 +76,7 @@ class GpuiOverlay:
                 self.post("overlay_exit", self)
 
     def _show(self, stage, text, *, start=False):
-        if not self.cfg.get("overlay_enabled", True) and stage not in ("confirm", "flash", "recovery", "copied", "keys"):
+        if not self.cfg.get("overlay_enabled", True) and stage not in ("confirm", "flash", "recovery", "copied", "keys", "copy_only", "paste_only"):
             self.hide_now()
             return
         if start or self.stage != stage or stage == "flash":
@@ -101,8 +101,19 @@ class GpuiOverlay:
     def show_confirm(self, text):
         self._show("confirm", text)
 
-    def recovery(self, text, *, copied=False, keyboard=False, brief=False):
+    def working(self, action):
+        self.generation += 1
+        self.stage = "working"
+        self._send("show", id=self.generation, stage="busy",
+                   text="正在复制…" if action == "copy" else "正在核对目标…", start=False)
+
+    def recovery(self, text, *, copied=False, keyboard=False, brief=False, blocked=False, multiline=False):
         stage = "keys" if keyboard else "copied" if copied else "recovery"
+        if blocked or multiline:
+            if keyboard:
+                self.flash(text)
+                return
+            stage = "copy_only" if blocked else "paste_only"
         self._show(stage, text, start=True)
         self.hide_after(4 if brief else 14)
 
@@ -114,7 +125,7 @@ class GpuiOverlay:
         self._send("hide", ms=max(0, round(seconds * 1000)))
 
     def hide_now(self):
-        fade = self.stage in ("recovery", "copied", "keys")
+        fade = self.stage in ("recovery", "copied", "keys", "copy_only", "paste_only")
         self.stage = None
         self.generation += 1
         self.hide_after(.08 if fade else 0)

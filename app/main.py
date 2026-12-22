@@ -214,7 +214,11 @@ class Controller:
         if cmd == "overlay_click":
             overlay, generation, action = payload
             if overlay is self.overlay and generation == overlay.generation:
-                if overlay.stage in ("recovery", "copied", "keys"):
+                if overlay.stage in ("recovery", "copied", "keys", "copy_only", "paste_only"):
+                    if action != "cancel" and isinstance(overlay, GpuiOverlay):
+                        if action != "copy" and time.monotonic() - self._last_retry < .65:
+                            return
+                        overlay.working(action)
                     self._recover(action)
                 elif overlay.stage in ("flash", "final"):
                     overlay.hide_now()
@@ -695,7 +699,12 @@ class Controller:
                 message = "临时复制，30 秒内粘贴"
             if not brief and (reason or not copied) and self.cfg.get("beep", True):
                 recovery_sound.play()
-            self.overlay.recovery(message, copied=bool(copied), brief=brief,
+            blocked = (not self._last_target or self._last_web_id in (
+                winutil.InputIssue.PASSWORD, winutil.InputIssue.BLOCKED, winutil.InputIssue.READ_ONLY)
+                or reason in (winutil.InputIssue.PASSWORD, winutil.InputIssue.INVALID,
+                              winutil.InputIssue.DENIED, winutil.InputIssue.READ_ONLY))
+            self.overlay.recovery(message, copied=bool(copied), brief=brief, blocked=blocked,
+                                  multiline=any(ord(ch) < 32 for ch in self.last_output),
                                   keyboard=self.cfg.get("delivery_mode") == "keyboard")
         else:
             if reason == winutil.InputIssue.CHOOSE:
@@ -712,6 +721,9 @@ class Controller:
             return
         if self.state != "idle" or not self._has_last_output():
             self.overlay.flash("定稿已过期")
+            return
+        if action in ("copy", "paste") and self.cfg.get("delivery_mode") == "keyboard":
+            self.overlay.flash("模拟键盘模式不使用剪贴板")
             return
         if action == "copy" and self.can_copy_last():
             self._confirm_target = None
@@ -762,7 +774,7 @@ class Controller:
             return True
         label = "键盘" if action == "keyboard" else "整段粘贴"
         self._confirm_target = (action, current.runtime_id, now + 14)
-        self.overlay.recovery(f"核对当前框，再点{label}",
+        self.overlay.recovery(f"核对当前框，再点{label}", multiline=any(ord(ch)<32 for ch in self.last_output),
                               keyboard=self.cfg.get("delivery_mode") == "keyboard")
         return False
 

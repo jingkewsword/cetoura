@@ -31,6 +31,8 @@ enum Stage {
     Recovery,
     Copied,
     Keys,
+    CopyOnly,
+    PasteOnly,
 }
 
 fn event(ms: u64) -> (Stage, &'static str) {
@@ -88,7 +90,7 @@ struct Pill {
     text: String,
     level: f32,
     verify: bool,
-    rendered: u8,
+    rendered: u16,
     id: Option<u64>,
     hide: Option<Instant>,
     input_level: f32,
@@ -136,7 +138,7 @@ impl Pill {
             &[style.to_run(text.len())],
             None,
         );
-        let controls = if stage == Stage::Copied {
+        let controls = if stage == Stage::CopyOnly { 158. } else if stage == Stage::PasteOnly { 220. } else if stage == Stage::Copied {
             300.
         } else if stage == Stage::Recovery {
             272.
@@ -328,7 +330,7 @@ fn action_button(action: &'static str, label: &'static str, id: Option<u64>) -> 
     div()
         .flex_none()
         .rounded_full()
-        .bg(rgb(0x303c50))
+        .bg(rgb(if action == "copy" { 0x205cb1 } else { 0x303c50 }))
         .px(px(9.))
         .py(px(5.))
         .font_family(FONT)
@@ -349,7 +351,7 @@ impl Render for Pill {
         if !self.text.is_empty() {
             self.rendered |= 1 << self.stage as u8;
         }
-        let recovery = matches!(self.stage, Stage::Recovery | Stage::Copied | Stage::Keys);
+        let recovery = matches!(self.stage, Stage::Recovery | Stage::Copied | Stage::Keys | Stage::CopyOnly | Stage::PasteOnly);
         let listening = self.stage == Stage::Listening;
         let dim = self.stage == Stage::Busy || self.text == SCRIPT[0].1;
         let bars = (0..4).map(|i| {
@@ -407,7 +409,7 @@ impl Render for Pill {
                         )
                     })
                     .when(recovery, |el| {
-                        el.child(action_button("keyboard", "键盘", self.id)).when(
+                        el.when(!matches!(self.stage, Stage::CopyOnly | Stage::PasteOnly), |el| el.child(action_button("keyboard", "键盘", self.id))).when(
                             self.stage != Stage::Keys,
                             |el| {
                                 let label = if self.stage == Stage::Copied {
@@ -415,7 +417,7 @@ impl Render for Pill {
                                 } else {
                                     "复制"
                                 };
-                                el.child(action_button("paste", "整段粘贴", self.id))
+                                el.when(self.stage != Stage::CopyOnly, |el| el.child(action_button("paste", "整段粘贴", self.id)))
                                     .child(action_button("copy", label, self.id))
                             },
                         )
