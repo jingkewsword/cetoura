@@ -354,7 +354,7 @@ class Controller:
             self.open_review()
         elif cmd == "copy_last" and self.state == "idle":
             if self.cfg.get("delivery_mode") == "keyboard":
-                self.overlay.flash("模拟键盘模式不使用剪贴板")
+                self.overlay.flash("逐字输入模式不使用剪贴板")
             elif not self.can_copy_last():
                 self._expire_last_output(self._last_output_until)
                 self.overlay.flash("没有可复制的定稿（仅保留 3 分钟）")
@@ -871,7 +871,7 @@ class Controller:
             self.overlay.flash("定稿已过期")
             return
         if action in ("copy", "paste") and self.cfg.get("delivery_mode") == "keyboard":
-            self.overlay.flash("模拟键盘模式不使用剪贴板")
+            self.overlay.flash("逐字输入模式不使用剪贴板")
             return
         if action == "copy" and self.can_copy_last():
             self._confirm_target = None
@@ -920,7 +920,7 @@ class Controller:
                 return False
             self._last_web_id = current
             return True
-        label = "键盘" if action == "keyboard" else "整段粘贴"
+        label = "逐字输入" if action == "keyboard" else "整段粘贴"
         self._confirm_target = (action, current.runtime_id, now + 14)
         self.overlay.recovery(f"核对当前框，再点{label}", multiline=any(ord(ch)<32 for ch in self.last_output),
                               keyboard=self.cfg.get("delivery_mode") == "keyboard")

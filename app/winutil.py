@@ -30,7 +30,7 @@ SW_SHOWNORMAL = 1
 
 
 class InputIssue(StrEnum):
-    KEYS_SENT = "键盘已发，请核对原框"
+    KEYS_SENT = "逐字输入已发送，请核对原框"
     CHOOSE = "选择长文输入方式"
     CANCELLED = "已取消上屏"
     MANUAL = "手动粘贴"

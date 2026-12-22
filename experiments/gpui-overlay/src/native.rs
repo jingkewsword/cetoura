@@ -93,7 +93,7 @@ impl Placement {
 
 fn position(area: RECT, scale: f32) -> RECT {
     let px = |n: f32| (n * scale).round() as i32;
-    let width = px(540.).min(area.right - area.left);
+    let width = px(600.).min(area.right - area.left);
     let height = px(82.);
     let left = area.left + (area.right - area.left - width) / 2;
     let top = area.top.max(area.bottom - height - px(56.));
@@ -211,5 +211,5 @@ fn centers_on_negative_origin_scaled_work_area() {
         },
         1.5,
     );
-    assert_eq!((r.left, r.top, r.right, r.bottom), (-1365, 753, -555, 876));
+    assert_eq!((r.left, r.top, r.right, r.bottom), (-1410, 753, -510, 876));
 }

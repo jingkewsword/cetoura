@@ -150,11 +150,11 @@ impl Pill {
         } else if stage == Stage::PasteOnly {
             220.
         } else if stage == Stage::Copied {
-            300.
+            328.
         } else if stage == Stage::Recovery {
-            272.
+            300.
         } else if stage == Stage::Keys {
-            140.
+            168.
         } else if stage == Stage::Listening {
             138.
         } else {
@@ -426,7 +426,7 @@ impl Render for Pill {
                     .when(recovery, |el| {
                         el.when(
                             !matches!(self.stage, Stage::CopyOnly | Stage::PasteOnly),
-                            |el| el.child(action_button("keyboard", "键盘", self.id)),
+                            |el| el.child(action_button("keyboard", "逐字输入", self.id)),
                         )
                         .when(self.stage != Stage::Keys, |el| {
                             let label = if self.stage == Stage::Copied {
