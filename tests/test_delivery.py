@@ -13,6 +13,7 @@ import numpy as np
 from app import config, dictation_stats, hotkeys, online_asr, pasteboard, paths, winutil
 from app.main import Controller
 from app.web_focus import Focus
+from app import web_focus
 from app import settings_profiles
 
 TARGET = (1, 2, 3, 4)
@@ -612,6 +613,83 @@ class ModeTests(unittest.TestCase):
         self.install = self.enterContext(patch("app.pasteboard.TemporaryText.install"))
         self.install.return_value.wait_for = None
         self.keys = self.enterContext(patch("app.hotkeys.user32.SendInput", return_value=4))
+
+    @patch("app.web_focus.input_target", return_value=TARGET)
+    @patch("app.web_focus.time.sleep")
+    @patch("app.web_focus._identity")
+    def test_capture_keeps_original_identity(self, identity, sleep, target):
+        unknown = Focus((3,), False, True)
+        for second, expected in ((Focus((3,), True, True), Focus((3,), True, True)),
+                                 (Focus((4,), True), winutil.InputIssue.CHANGED),
+                                 (winutil.InputIssue.UNAVAILABLE, unknown),
+                                 (winutil.InputIssue.PASSWORD, winutil.InputIssue.PASSWORD)):
+            identity.side_effect = [unknown, second]
+            self.assertEqual(web_focus._capture(None, TARGET, float("inf")), expected)
+        self.assertEqual(sleep.call_count, 4)
+
+    @patch("app.winutil.chromium", return_value=True)
+    @patch("app.winutil.app_name", return_value="synthetic")
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read", return_value=Focus((3,), True, True))
+    def test_custom_editor_rechecks_short_and_long(self, read, *_):
+        c = self.c
+        c._web_id = Focus((3,), False, True)
+        c.deliver("短句")
+        self.send.assert_called_once_with("短句")
+        c._web_id = Focus((3,), True, True)
+        c.paste_target = TARGET
+        c.deliver("长" * 81)
+        self.keys.assert_called_once()
+        self.install.assert_called_once()
+        self.send.assert_called_once()
+        self.copy.assert_not_called()
+        self.assertEqual(c.overlay.hide_now.call_count, 2)
+
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read", return_value=Focus((3,), False, True))
+    def test_unknown_custom_requires_same_explicit_target(self, read, *_):
+        from app.gpui_overlay import GpuiOverlay
+        c = self.c
+        c.cfg.update(beep=False, copy_on_failure=True)
+        ov = c.overlay = GpuiOverlay(c.cfg, c.post)
+        c._web_id = read.return_value
+        c.deliver("定稿")
+        self.copy.assert_called_once_with("定稿")
+        self.assertEqual(ov.stage, "copied")
+        def click():
+            c.handle("overlay_click", (ov, ov.generation, "keyboard"))
+        click()
+        read.return_value = Focus((4,), True)
+        click()
+        self.send.assert_not_called()
+        read.return_value = Focus((3,), False, True)
+        click()
+        self.send.assert_not_called()
+        old = ov.generation
+        click()
+        c.handle("overlay_click", (ov, old, "keyboard"))
+        self.send.assert_called_once_with("定稿")
+        self.assertIsNone(c._authorized_id)
+        self.assertIsNone(ov.stage)
+
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read")
+    def test_unknown_custom_opt_out_and_protected_controls(self, read, *_):
+        for mode, enabled in (("keyboard", True), ("smart", False)):
+            c = self.c
+            c.cfg.update(delivery_mode=mode, copy_on_failure=enabled)
+            c._web_id = read.return_value = Focus((3,), False, True)
+            c.paste_target = TARGET
+            c.deliver("定稿")
+        c.cfg.update(delivery_mode="smart", copy_on_failure=True)
+        for issue in (winutil.InputIssue.PASSWORD, winutil.InputIssue.DISABLED,
+                      winutil.InputIssue.READ_ONLY, winutil.InputIssue.BLOCKED):
+            c._web_id = issue
+            c.paste_target = TARGET
+            c.deliver("定稿")
+        self.copy.assert_not_called()
+        self.send.assert_not_called()
+        self.install.assert_not_called()
 
     def test_legacy_modes_keep_manual_paste_and_smart_consent(self):
         for size in (5, 79, 80, 81, 480):

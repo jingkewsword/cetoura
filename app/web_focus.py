@@ -32,6 +32,19 @@ def _get(obj, slot, kind=ct.c_int):
 class Focus:
     runtime_id: tuple[int, ...]
     writable: bool
+    custom: bool = False
+
+    @property
+    def uncertain(self):
+        return self.custom and not self.writable
+
+
+def category(identity):
+    if isinstance(identity, InputIssue):
+        return identity.name
+    if identity.uncertain:
+        return "unknown_type"
+    return "custom_writable" if identity.custom else "editor"
 
 
 def _writable(element):
@@ -55,9 +68,15 @@ def _identity(client):
     try:
         if _get(element, 35):  # CurrentIsPassword
             return InputIssue.PASSWORD
-        if not _get(element, 26) or not _get(element, 28):  # keyboard focus, enabled
+        if not _get(element, 28):
+            return InputIssue.DISABLED
+        if not _get(element, 26):
             return InputIssue.UNAVAILABLE
-        if _get(element, 21) not in (50004, 50030):  # Edit, Document
+        kind = _get(element, 21)
+        # 自绘编辑区可能暴露为 Text、Custom、Group 或 Pane。其他已知控件
+        # （例如按钮、滑块）即使有 ValuePattern 也不是文本输入目标。
+        custom = kind not in (50004, 50030)
+        if custom and kind not in (50020, 50025, 50026, 50033):
             return InputIssue.BLOCKED
         writable = _writable(element)
         if writable is False:
@@ -76,11 +95,29 @@ def _identity(client):
                 value = ct.c_int()
                 _arrays.SafeArrayGetElement(array, ct.byref(ct.c_long(i)), ct.byref(value))
                 result.append(value.value)
-            return Focus(tuple(result), writable is True)
+            return Focus(tuple(result), writable is True, custom)
         finally:
             _arrays.SafeArrayDestroy(array)
     finally:
         _method(element, 2)(element)
+
+
+def _capture(client, target, deadline):
+    first = _identity(client)
+    # 仅在起录工作线程短查一次。没有第一份身份时不能把后来的焦点当作原框。
+    if isinstance(first, Focus) and first.uncertain and time.monotonic() + .04 < deadline:
+        time.sleep(.04)
+        if input_target() != target:
+            return InputIssue.CHANGED
+        try:
+            second = _identity(client)
+        except (OSError, ValueError):
+            return first
+        if isinstance(second, Focus):
+            return second if second.runtime_id == first.runtime_id else InputIssue.CHANGED
+        if second != InputIssue.UNAVAILABLE:
+            return second
+    return first
 
 
 def _run():
@@ -89,17 +126,22 @@ def _run():
     client = _ptr()
     try:
         while True:
-            reply, target, deadline = _requests.get()
+            reply, target, deadline, initial = _requests.get()
             try:
-                if time.monotonic() > deadline or input_target() != target:
+                if input_target() != target:
+                    reply.put(InputIssue.CHANGED)
+                    continue
+                if time.monotonic() > deadline:
                     reply.put(InputIssue.UNAVAILABLE)
                     continue
                 if not client:
                     cls = uuid.UUID("ff48dba4-60ef-4201-aa87-54103eef594e").bytes_le
                     iid = uuid.UUID("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee").bytes_le
                     _ole.CoCreateInstance(cls, None, 1, iid, ct.byref(client))
-                identity = _identity(client)
-                if input_target() != target or time.monotonic() > deadline:
+                identity = _capture(client, target, deadline) if initial else _identity(client)
+                if input_target() != target:
+                    identity = InputIssue.CHANGED
+                elif time.monotonic() > deadline and isinstance(identity, Focus):
                     identity = InputIssue.UNAVAILABLE
                 reply.put(identity)
             except (OSError, ValueError):
@@ -110,14 +152,14 @@ def _run():
         _ole.CoUninitialize()
 
 
-def request(target):
+def request(target, *, initial=False):
     global _worker
     if _worker is None:
         _worker = threading.Thread(target=_run, daemon=True)
         _worker.start()
     reply = queue.Queue()
     try:
-        _requests.put_nowait((reply, target, time.monotonic() + .5))
+        _requests.put_nowait((reply, target, time.monotonic() + .5, initial))
     except queue.Full:
         reply.put(InputIssue.UNAVAILABLE)
     return reply

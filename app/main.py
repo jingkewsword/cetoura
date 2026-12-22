@@ -109,6 +109,8 @@ class Controller:
     _last_target = None
     _last_web_id = None
     _confirm_target = None
+    _authorized_id = None
+    _needs_confirmation = False
     _receipt = 0
     _copy_status = ""
     _risk = False
@@ -295,7 +297,7 @@ class Controller:
                 when, target = payload
                 if self.state == "idle":
                     self.paste_target = target
-                    self._focus_request = web_focus.request(target) if winutil.chromium(target) else None
+                    self._focus_request = web_focus.request(target, initial=True) if winutil.chromium(target) else None
                     self._web_id = None
                 payload = when
             self._handle_key(cmd, payload)
@@ -771,11 +773,15 @@ class Controller:
             tray_mod.refresh_menu(self.tray)
 
     def deliver(self, text: str) -> None:
+        capture_start = time.monotonic()
         if self._focus_request is not None:
             self._web_id = web_focus.read(self._focus_request)
             self._focus_request = None
         if text:
             self._delivery_id += 1
+            self._needs_confirmation = False
+            if self._web_id is not None:
+                self._event("focus", "capture", web_focus.category(self._web_id), capture_start)
             self._risk = False
             self._confirm_repeat = None
             self._receipt = 0
@@ -796,6 +802,7 @@ class Controller:
         self._risk = reason in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.SENT_UNCONFIRMED,
                                 winutil.InputIssue.PARTIAL, winutil.InputIssue.UNCERTAIN,
                                 winutil.InputIssue.PASTE_TIMEOUT)
+        self._needs_confirmation = reason == winutil.InputIssue.UNCLASSIFIED
         copied = self._auto_copy(reason, text)
         if getattr(self, "_record", None):
             status = ("已核实输入" if not reason else str(reason))
@@ -836,6 +843,7 @@ class Controller:
                 and self.cfg.get("copy_on_failure", True) is True
                 and reason in (winutil.InputIssue.CHANGED, winutil.InputIssue.MISSING,
                                winutil.InputIssue.BLOCKED, winutil.InputIssue.DENIED,
+                               winutil.InputIssue.UNCLASSIFIED,
                                winutil.InputIssue.MODIFIERS, winutil.InputIssue.REJECTED,
                                winutil.InputIssue.READ_ONLY, winutil.InputIssue.LIMIT,
                                winutil.InputIssue.NUMERIC, winutil.InputIssue.SPECIAL)
@@ -863,9 +871,10 @@ class Controller:
                 self.overlay.flash(message)
                 return
             blocked = (getattr(self, "_blocked_retry", False) or not self._last_target or self._last_web_id in (
-                winutil.InputIssue.PASSWORD, winutil.InputIssue.BLOCKED, winutil.InputIssue.READ_ONLY)
+                winutil.InputIssue.PASSWORD, winutil.InputIssue.BLOCKED, winutil.InputIssue.READ_ONLY,
+                winutil.InputIssue.DISABLED, winutil.InputIssue.CHANGED)
                 or reason in (winutil.InputIssue.PASSWORD, winutil.InputIssue.INVALID,
-                              winutil.InputIssue.DENIED, winutil.InputIssue.READ_ONLY))
+                              winutil.InputIssue.DENIED, winutil.InputIssue.READ_ONLY, winutil.InputIssue.DISABLED))
             self._blocked_retry = blocked
             self.overlay.recovery(message, copied=bool(copied), blocked=blocked,
                                   multiline=any(ord(ch) < 32 for ch in self.last_output),
@@ -904,7 +913,7 @@ class Controller:
                     label = "逐字输入" if action == "keyboard" else "整段粘贴"
                     self._feedback(f"可能重复，再点{label}")
                     return
-            if self._last_web_id == winutil.InputIssue.UNAVAILABLE:
+            if self._needs_confirmation or self._last_web_id == winutil.InputIssue.UNAVAILABLE:
                 if not self._confirm_web_retry(action, now):
                     return
             self._web_id = self._last_web_id
@@ -912,14 +921,16 @@ class Controller:
                 result = self.paste(self.last_output, self._last_target,
                                     "retry_paste" if action == "paste" else "keyboard")
             finally:
-                self._web_id = None
+                self._web_id = self._authorized_id = None
+            if result == winutil.InputIssue.UNCLASSIFIED:
+                self._needs_confirmation = True
             if result:
                 self._feedback(result)
             else:
                 self.overlay.flash("已输入")
 
     def _confirm_web_retry(self, action, now):
-        # 首次没有可靠的网页控件标识。禁止自动改投，用户在原窗口内确认一次新证据。
+        # 无起录标识时只接受显式选定；已有标识绝不改投。
         pending, self._confirm_target = self._confirm_target, None
         target = self._last_target
         if not target or winutil.input_target() != target:
@@ -928,11 +939,14 @@ class Controller:
         if winutil.needs_admin_for_foreground():
             self._feedback(winutil.InputIssue.DENIED)
             return False
-        current = web_focus.read(web_focus.request(target))
+        current = self._read_focus(target)
         if isinstance(current, winutil.InputIssue):
             self._feedback(current)
             return False
         if winutil.input_target() != target:
+            self._feedback(winutil.InputIssue.CHANGED)
+            return False
+        if isinstance(self._last_web_id, web_focus.Focus) and current.runtime_id != self._last_web_id.runtime_id:
             self._feedback(winutil.InputIssue.CHANGED)
             return False
         if pending and pending[0] == action and now < pending[2]:
@@ -940,6 +954,8 @@ class Controller:
                 self._feedback(winutil.InputIssue.CHANGED)
                 return False
             self._last_web_id = current
+            self._authorized_id = current.runtime_id if current.uncertain else None
+            self._needs_confirmation = current.uncertain
             return True
         label = "逐字输入" if action == "keyboard" else "整段粘贴"
         self._confirm_target = (action, current.runtime_id, now + 14)
@@ -1073,6 +1089,12 @@ class Controller:
         threading.Thread(target=work, daemon=True).start()
 
     # -- 上屏 ----------------------------------------------------------
+    def _read_focus(self, target):
+        start = time.monotonic()
+        current = web_focus.read(web_focus.request(target))
+        self._event("focus", "recheck", web_focus.category(current), start)
+        return current
+
     def _check_web(self, target, *, require_writable=False):
         if self._web_id is None:
             return None
@@ -1080,16 +1102,21 @@ class Controller:
             return self._web_id
         if winutil.input_target() != target:
             return winutil.InputIssue.CHANGED
-        current = web_focus.read(web_focus.request(target))
+        current = self._read_focus(target)
         if current == winutil.InputIssue.UNAVAILABLE and winutil.input_target() == target:
             # 已有原始标识时允许一次短暂重查，不接受另一个控件。
-            current = web_focus.read(web_focus.request(target))
+            current = self._read_focus(target)
         if isinstance(current, winutil.InputIssue):
             return current
+        if current.runtime_id != self._web_id.runtime_id or winutil.input_target() != target:
+            self._protect_clipboard = True
+            return winutil.InputIssue.CHANGED
+        if current.uncertain and self._authorized_id != current.runtime_id:
+            return winutil.InputIssue.UNCLASSIFIED
         if require_writable and not current.writable:
             return winutil.InputIssue.UNAVAILABLE
-        if current.runtime_id != self._web_id.runtime_id:
-            return winutil.InputIssue.CHANGED
+        if current.writable:
+            self._web_id = current
         return None
 
     def _event(self, path, stage, status, start):

@@ -48,6 +48,8 @@ class InputIssue(StrEnum):
     NO_PASTE = "未能临时复制，未粘贴"
     COPY_BUSY = "剪贴板占用，复制失败"
     BLOCKED = "无法编辑"
+    UNCLASSIFIED = "请确认输入位置"
+    DISABLED = "控件已禁用"
     READ_ONLY = "只读输入框"
     SPECIAL = "包含特殊字符"
     NUMERIC = "输入框仅限数字"
