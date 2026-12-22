@@ -113,7 +113,7 @@ def prepare(cfg, values, devices):
 
 
 def executable():
-    root = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+    root = paths.program_dir()
     return root / "cetoura-settings.exe"
 
 
