@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from . import cleanup, paths
+from . import cleanup, paths, __version__
 
 
 MAX_BYTES = 1024 * 1024
@@ -38,7 +38,7 @@ OUTCOMES = ("sent", "copied", "cancelled", "empty", "silent", "short", "start_er
 
 
 def path():
-    return paths.base_dir() / "logs" / "timing.jsonl"
+    return paths.settings_dir() / "logs" / "timing.jsonl"
 
 
 def _files():
@@ -190,7 +190,7 @@ class Sample:
             times["end"] = time.monotonic()
         ms = {name: round(1000 * (times[b] - times[a]), 2)
               for name, (a, b) in STAGES.items() if a in times and b in times and times[b] >= times[a]}
-        self.sink.submit(self, dict(at=self.at, id=uuid.uuid4().hex, kind=self.kind, edit=self.edit,
+        self.sink.submit(self, dict(version=__version__, at=self.at, id=uuid.uuid4().hex, kind=self.kind, edit=self.edit,
                                     outcome=outcome if outcome in OUTCOMES else "other",
                                     fallback="retry" in times, ms=ms))
 

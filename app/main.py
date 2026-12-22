@@ -43,18 +43,20 @@ _MUTEX = None
 
 
 # --------------------------------------------------------------------------
+_logging_started = False
+
+
 def setup_logging() -> None:
+    global _logging_started
+    _logging_started = True
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
-    logging.basicConfig(
-        filename=str(paths.log_path()),
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-        encoding="utf-8",
-    )
+    from .data_store import configure_log
+    configure_log(cfg_mod.load())
+    logging.getLogger().setLevel(logging.INFO)
     if sys.stdout is None:
         return
     handler = logging.StreamHandler(sys.stdout)
@@ -128,6 +130,7 @@ class Controller:
         self.q: queue.Queue = queue.Queue()
         self.overlay = self._make_overlay()
         self.native_settings = NativeSettings(self)
+        self.workbench = NativeSettings(self)
         self.lexicon_path = paths.prepare_dict(self.cfg["dict_location"])
         self.lexicon = postprocess.load_lexicon(self.lexicon_path)
         self.archive = Archive.for_settings(self.cfg)
@@ -216,7 +219,7 @@ class Controller:
             if overlay is self.overlay and generation == overlay.generation:
                 if overlay.stage in ("recovery", "copied", "keys", "copy_only", "paste_only"):
                     if action != "cancel" and isinstance(overlay, GpuiOverlay):
-                        if action != "copy" and time.monotonic() - self._last_retry < .65:
+                        if action != "copy" and not self._confirm_target and time.monotonic() - self._last_retry < .65:
                             return
                         overlay.working(action)
                     self._recover(action)
@@ -228,9 +231,14 @@ class Controller:
                     self.confirm_action()
             return
         if cmd in ("settings_request", "settings_exit", "settings_done", "settings_progress"):
-            self.native_settings.handle(cmd, *payload)
+            other = getattr(self, "workbench", None)
+            host = other if other and other.process is payload[0] else self.native_settings
+            host.handle(cmd, *payload)
             return
         if cmd in ("press", "toggle") and self.state == "idle":
+            if getattr(getattr(self, "workbench", None), "busy", False):
+                self.overlay.flash("正在处理历史录音")
+                return
             settings = getattr(self, "native_settings", None)
             if settings and (settings.in_quick is True or isinstance(settings.trial_cancel, threading.Event)):
                 return
@@ -287,13 +295,16 @@ class Controller:
                 self._clear_capture()
                 self.overlay.flash(value)
             else:
-                original, text = value
+                original, text, *ids = value
+                self._record = ids[0] if ids else None
                 self._sample.mark("received")
                 self.on_final(text)
                 if text:
                     self.last_dictation = original
         elif cmd == "error":
             self.overlay.flash(payload or "出错了")
+        elif cmd == "history":
+            self.workbench.open("history")
         elif cmd == "review":
             self.open_review()
         elif cmd == "copy_last" and self.state == "idle":
@@ -355,6 +366,8 @@ class Controller:
             return
         try:
             # 冷启动也先收音。加载与推理在后台进行，不能让第一次按键等模型。
+            if getattr(self, "native_settings", None):
+                self.native_settings.meters.stop()
             self.recorder.cfg = self.cfg
             self.session += 1
             session = self.session
@@ -564,6 +577,7 @@ class Controller:
                 try:
                     smart = cleanup.smart_options(profile.get("smart", {}))
                     if smart["task"] != "points" and current():
+                        text = cleanup.before_model(text, profile)
                         editor = PostEditor(dict(self.cfg, llm_enabled=True, llm_task=smart["task"], smart=smart))
                         text = editor.edit(text)
                 except Exception:
@@ -575,8 +589,9 @@ class Controller:
             if not current():
                 return
             sample.mark("processed")
+            record = None
             if text and (self.cfg.get("save_audio") or self.cfg.get("save_transcript")):
-                self.archive.save(samples, text, {
+                record = self.archive.save(samples, text, {
                     "asr_kind": profile["kind"],
                     "local_retry": local_retry,
                     "trigger": self.last_trigger,
@@ -592,7 +607,9 @@ class Controller:
                 })
             if current():
                 sample.mark("queued")
-                self.post("final", (session, (original, text)))
+                if isinstance(getattr(getattr(self, "archive", None), "warning", None), str):
+                    self.post("notice", self.archive.warning)
+                self.post("final", (session, (original, text, record) if isinstance(record, str) else (original, text)))
         except Exception as exc:
             if current():
                 sample.mark("attempted")
@@ -604,7 +621,7 @@ class Controller:
         if not self.last_dictation:
             self.overlay.flash("请先完成一段听写")
             return
-        self.open_settings("review")
+        self.workbench.open("review")
 
     def on_final(self, text: str) -> None:
         if not text:
@@ -649,6 +666,7 @@ class Controller:
             self._last_output_until = time.monotonic() + self.LAST_OUTPUT_SECONDS
             self.after(self.LAST_OUTPUT_SECONDS * 1000, self._expire_last_output, self._last_output_until)
         self._protect_clipboard = False
+        self._blocked_retry = False
         self._sample.mark("write")
         try:
             reason = self.paste(text, self.paste_target)
@@ -657,6 +675,12 @@ class Controller:
             self._sample.finish("write_error")
             raise
         copied = self._auto_copy(reason, text)
+        if getattr(self, "_record", None):
+            status = ("已核实输入" if not reason else str(reason))
+            if copied is not None:
+                status += " · 已复制" if copied else " · 复制失败"
+            self.archive.outcome(self._record, status)
+            self._record = None
         if isinstance(reason, winutil.InputIssue) and copied is not True:
             self._sample.finish("write_error")
             self._settle("failed")
@@ -697,12 +721,16 @@ class Controller:
                 message = "已发粘贴，请核对原框"
             elif reason == "已临时复制，请在 30 秒内粘贴":
                 message = "临时复制，30 秒内粘贴"
-            if not brief and (reason or not copied) and self.cfg.get("beep", True):
+            if not brief and reason != winutil.InputIssue.SENT_UNCONFIRMED and (reason or not copied) and self.cfg.get("beep", True):
                 recovery_sound.play()
-            blocked = (not self._last_target or self._last_web_id in (
+            if reason == winutil.InputIssue.INVALID:
+                self.overlay.flash(message)
+                return
+            blocked = (getattr(self, "_blocked_retry", False) or not self._last_target or self._last_web_id in (
                 winutil.InputIssue.PASSWORD, winutil.InputIssue.BLOCKED, winutil.InputIssue.READ_ONLY)
                 or reason in (winutil.InputIssue.PASSWORD, winutil.InputIssue.INVALID,
                               winutil.InputIssue.DENIED, winutil.InputIssue.READ_ONLY))
+            self._blocked_retry = blocked
             self.overlay.recovery(message, copied=bool(copied), brief=brief, blocked=blocked,
                                   multiline=any(ord(ch) < 32 for ch in self.last_output),
                                   keyboard=self.cfg.get("delivery_mode") == "keyboard")
@@ -732,7 +760,7 @@ class Controller:
             if action == "paste" and self.cfg.get("delivery_mode") == "keyboard":
                 return
             now = time.monotonic()
-            if now - self._last_retry < .65:
+            if not self._confirm_target and now - self._last_retry < .65:
                 return
             self._last_retry = now
             if self._last_web_id == winutil.InputIssue.UNAVAILABLE:
@@ -857,7 +885,7 @@ class Controller:
             lines.append(f"时间：{time.strftime('%Y-%m-%d %H:%M:%S')}")
             lines.append(f"设置目录：{paths.settings_dir()}")
             lines.append(f"录音归档：{self.archive.base_dir}")
-            lines.append(f"日志与诊断目录：{paths.base_dir()}")
+            lines.append(f"日志与诊断目录：{paths.log_path().parent}")
             lines.append(f"权限：{winutil.describe()}")
             lines.append(f"热键：{self.cfg.get('hotkey')} ({self.cfg.get('mode')})"
                          f" → {getattr(self, 'hotkey_status', '?')}")
@@ -886,7 +914,7 @@ class Controller:
                 lines.append(f"调试归档：{count} 条 / {mb:.1f} MB")
             except Exception:
                 pass
-            out = paths.base_dir() / f"diag-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+            out = paths.log_path().parent / f"diag-{time.strftime('%Y%m%d-%H%M%S')}.txt"
             out.write_text("\n".join(lines) + "\n", encoding="utf-8")
             log.info("诊断报告已写入 %s", out)
             try:
@@ -1178,6 +1206,9 @@ class Controller:
                 self.post("notice", "配置已保存，旧密钥未能从 .env 清除")
         self.lexicon_path, self.lexicon = target, lexicon
         self.cfg = new_cfg
+        from .data_store import configure_log
+        if _logging_started:
+            configure_log(new_cfg)
         self.timings.enable(new_cfg.get("log_timing"))
         self._sample = timing.OFF
         self.engine.cfg = effective
@@ -1283,6 +1314,8 @@ class Controller:
             time.sleep(remaining)
         if not self._restore_clipboard():
             self._temporary.close()
+        if getattr(self, "workbench", None):
+            self.workbench.close()
         if self.native_settings:
             self.native_settings.close()
         self.session += 1
@@ -1383,7 +1416,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         cfg = online_asr.local_config(cfg_mod.load())
-        print(f"日志与诊断目录 : {paths.base_dir()}")
+        print(f"日志与诊断目录 : {paths.log_path().parent}")
         print(f"配置文件 : {paths.config_path()}")
         print(f"个人词库 : {paths.dict_path(cfg['dict_location'])}")
         print(f"录音归档 : {Archive.for_settings(cfg).base_dir}")

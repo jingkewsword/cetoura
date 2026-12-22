@@ -290,7 +290,7 @@ class UserSettingsTests(unittest.TestCase):
         self.assertEqual(Path(loaded["model_dir"]), second / "models")
         self.assertEqual(Path(loaded["vad_model"]), second / "models" / "silero_vad.onnx")
         self.assertEqual(paths.base_dir(), second)
-        self.assertEqual(paths.log_path(), second / "logs" / "app.log")
+        self.assertEqual(paths.log_path(), self.user / "logs" / "app.log")
 
     def test_in_place_upgrade_copies_legacy_pair_once_without_moving_dictionary(self):
         old = dict(debug_capture=True, dict_location="portable", hotkey="f9",

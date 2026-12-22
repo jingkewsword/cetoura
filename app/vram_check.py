@@ -58,7 +58,7 @@ def run(c):
         log.info("显存自检：已取得设备读数，正在关闭观察")
         item(icon)
         c.poll()
-        path = paths.base_dir() / "logs" / "vram.jsonl"
+        path = paths.settings_dir() / "logs" / "vram.jsonl"
         stamp = path.stat().st_mtime_ns
         time.sleep(NORMAL + 2)
         if item.checked or path.stat().st_mtime_ns != stamp or not worker.ready:

@@ -26,6 +26,7 @@ def build(controller) -> object:
         pystray.MenuItem("开始 / 停止听写", lambda: controller.post("toggle", "tray"), default=True),
         pystray.MenuItem("复制上一段定稿", lambda: controller.post("copy_last"),
                          enabled=lambda _: controller.can_copy_last()),
+        pystray.MenuItem("听写历史…", lambda: controller.post("history")),
         pystray.MenuItem("整理上一段…", lambda: controller.post("review")),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("管理个人词库", lambda: controller.post("open_dict")),

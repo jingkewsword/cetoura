@@ -53,7 +53,7 @@ class PressureTests(unittest.TestCase):
         self.assertEqual(len(files), 2)
         for f in files:
             row = json.loads(f.read_text("utf-8"))
-            self.assertEqual(set(row), {"time", "free_mib", "total_mib", "reason"})
+            self.assertEqual(set(row), {"version", "time", "free_mib", "total_mib", "reason"})
             self.assertIn(row["free_mib"], (2, 3))
 
 

@@ -84,7 +84,7 @@ class TimingTests(unittest.TestCase):
         row, = self.rows()
         self.assertEqual(row["outcome"], "sent")
         self.assertFalse(row["fallback"])
-        self.assertEqual(set(row), {"id", "at", "kind", "edit", "outcome", "ms", "fallback"})
+        self.assertEqual(set(row), {"version", "id", "at", "kind", "edit", "outcome", "ms", "fallback"})
         self.assertEqual(set(row["ms"]), (set(timing.STAGES) - {"fallback", "confirmation"}) | {"close"})
         for value in ("模拟文本", "云棉", "secret", "private", "right ctrl", "name"):
             self.assertNotIn(value, str(row))

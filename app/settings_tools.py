@@ -140,12 +140,13 @@ class WordBook:
 
 
 class Review:
-    def __init__(self, controller):
-        self.source = controller.last_dictation
+    def __init__(self, controller, source=None):
+        self.source = source or controller.last_dictation
         if not self.source:
             raise ValueError("请先完成一段听写。")
         self.cfg = controller.cfg
         profile = online_asr.active(self.cfg)
+        self.profile = profile
         self.smart = profile.get("smart") if profile.get("edit_mode") in ("preview", "api") else None
         self.task = "smart" if self.smart else preset_key(self.cfg.get("llm_task"))
         self.editor = None
@@ -182,7 +183,11 @@ class Review:
     def generate(self):
         if self.editor is None:
             raise ValueError("请先选择可用的整理档位。")
-        result = self.editor.edit(self.source)
+        from . import cleanup
+        source = cleanup.before_model(self.source, self.profile) if self.task == "smart" else self.source
+        result = self.editor.edit(source)
+        if result == source and self.task == "smart":
+            result = self.source
         message = "预览可编辑，原输入框保持不变。"
         if (self.task in MODEL_TASKS or self.task == "smart") and result == self.source:
             message = "没有获得可用的改动，已保留原文。"

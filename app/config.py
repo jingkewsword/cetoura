@@ -65,6 +65,8 @@ DEFAULTS: dict = {
     "save_audio": False,
     "save_transcript": False,
     "debug_keep": 100,
+    "history_mb": 4096,
+    "runtime_log": True,
     "log_timing": False,
     "dictation_stats": False,
     # LLM 后处理（默认关闭）

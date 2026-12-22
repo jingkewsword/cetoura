@@ -12,17 +12,17 @@ import sys
 import threading
 import time
 
-from . import __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
+from . import data_store, history, __version__, asr, cleanup, gpu, hotkeys, online_asr, paths, settings_actions, settings_profiles, winutil
 from .dict_merge import DictionaryMerge
 from . import config, dictation_stats, download, dsh, envfile, privacy, timing, try_voice
 from .settings_tools import Question, Review, WordBook, resource
 from .llm import PRESETS, preset_key
 
 log = logging.getLogger("cetoura")
-FLAGS = ("paste", "copy_on_failure", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
+FLAGS = ("runtime_log", "paste", "copy_on_failure", "trim_period", "llm_enabled", "normalize_numbers", "normalize_cjk_spaces",
          "overlay_enabled", "partial_enabled", "stream_preview", "cuda_standby", "homophones",
          "save_audio", "save_transcript", "log_timing", "dictation_stats")
-LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 500)}
+LIMITS = {"max_seconds": (5, 600), "num_threads": (1, 16), "debug_keep": (10, 50000), "history_mb": (16, 102400)}
 PROBE_TIMEOUT = 10
 DELIVERY_MODES = ("smart", "keyboard", "paste", "smart_paste")
 
@@ -57,11 +57,15 @@ def snapshot(cfg, status, devices=None, archive_status=""):
                 stream_available=not effective.get("_model_blocked") and asr.streaming_ready(effective["model_dir"]),
                 qwen_hotwords=cfg.get("qwen_hotwords") or "",
                 initial_page="", **profiles,
-                **{k: bool(cfg.get(k, k == "copy_on_failure")) for k in FLAGS if k not in cleanup.FORMAT_KEYS},
-                **{k: cfg[k] for k in LIMITS})
+                **{k: bool(cfg.get(k, k in ("runtime_log", "copy_on_failure"))) for k in FLAGS if k not in cleanup.FORMAT_KEYS},
+                **{k: cfg.get(k, config.DEFAULTS[k]) for k in LIMITS})
 
 
 def prepare(cfg, values, devices):
+    if isinstance(values, dict):
+        values = dict(values)
+        for key in ("history_mb", "runtime_log"):
+            values.setdefault(key, cfg.get(key, config.DEFAULTS[key]))
     if isinstance(values, dict) and "copy_on_failure" not in values:
         values = dict(values, copy_on_failure=cfg.get("copy_on_failure", True))
     # 旧版设置窗口仍用协议 3，但回传的草稿不含待机开关。
@@ -148,6 +152,9 @@ class _Probe:
 class NativeSettings:
     def __init__(self, controller):
         self.controller = controller
+        self.history = history.History()
+        from .meters import Meters
+        self.meters = Meters()
         self.process = None
         self.devices = []
         self.busy = False
@@ -177,6 +184,7 @@ class NativeSettings:
     def _snapshot(self):
         c = self.controller
         return dict(snapshot(c.cfg, devices=self.devices, **self._status()),
+                    overview=dictation_stats.overview(),
                     archive_path=str(c.archive.base_dir),
                     archive_shared=c.archive.base_dir.parent == paths.user_dir())
 
@@ -294,7 +302,7 @@ class NativeSettings:
             return dict(ok=True, message=message, settings=self._snapshot())
         if action == "clear_records":
             message = privacy.clear_records(c.archive, answer)
-            c.last_dictation = c.pending_text = c._last_partial = ""
+            data_store.forget(c)
             self.review = None
             return dict(ok=True, message=message, patch=self._status())
         if action == "clear_keys":
@@ -317,6 +325,50 @@ class NativeSettings:
 
     def _tool(self, action, values, background, progress, answer):
         c = self.controller
+        if action == "history":
+            if c.state != "idle":
+                raise ValueError("请先结束听写。")
+            return self.history.action(self, values, background, answer)
+        if action == "data":
+            if values.get("key"):
+                if c.state != "idle":
+                    raise ValueError("请先结束听写。")
+                data_store.manage(c, values, answer)
+                if values.get("key") in ("draft", "archive") and not values.get("open"):
+                    self.review = None
+                    if getattr(c, "workbench", None):
+                        c.workbench.close()
+            return "已刷新", dict(inventory=data_store.inventory(c), overview=dictation_stats.overview())
+        if action == "hotwords_import":
+            words = values.get("words", "")
+            import re
+            merged = list(dict.fromkeys(w.strip() for w in re.split("[,，、]", words) if w.strip()))
+            skipped = 0
+            for entry in c.lexicon.entries:
+                term = entry.term
+                if entry.wrong or re.search("[,，、]", term):
+                    skipped += 1
+                    continue
+                try:
+                    online_asr.stream_vocabulary(dict(kind="qwen_stream", online_hotwords_enabled=True,
+                                                      online_hotwords=term))
+                except ValueError:
+                    skipped += 1
+                    continue
+                if term not in merged:
+                    merged.append(term)
+            combined = ",".join(merged)
+            online_asr.stream_vocabulary(dict(kind="qwen_stream", online_hotwords_enabled=True,
+                                              online_hotwords=combined))
+            if answer is None:
+                raise Question(f"合并去重后 {len(merged)} 词，跳过纠错规则或超限词 {skipped} 条。仅填入草稿，应用并启用后随音频发送给百炼。\n{combined[:300]}",
+                               "填入草稿", combined)
+            if answer != combined:
+                raise ValueError("词库已变，请重新确认。")
+            return "请核对完整热词后应用", dict(imported_words=combined)
+        if action == "diagnose":
+            c.post("diag")
+            return "正在生成诊断", {}
         if action == "stats_report":
             summary, calls = dictation_stats.report(values)
             return "", {"stats_summary": summary, "stats_calls": calls}
@@ -344,6 +396,7 @@ class NativeSettings:
                           + online_asr.endpoint(prepared[0]))
                 raise Question(f"确认后用「{name}」录音 5 秒。不上屏、不归档、不调用文字整理。\n{notice}",
                                "开始试说", (prepared, device))
+            self.meters.stop()
             prepared, device = answer
             cancel = self.trial_cancel = threading.Event()
             return background(lambda: try_voice.run(prepared, device, cancel, progress))
@@ -489,6 +542,14 @@ class NativeSettings:
                 reply.update(ok=False, question="填入草稿")
         if event != "settings_done":
             if isinstance(data, dict) and data.get("protocol") == 3:
+                if data.get("action") == "levels":
+                    indices = data.get("settings", {}).get("indices", [])
+                    if self.controller.state != "idle" or self.busy or self.trial_cancel:
+                        indices = []
+                    ids = [self.devices[i][1] for i in indices if type(i) is int and 0 <= i < len(self.devices)]
+                    levels = self.meters.request(ids)
+                    self._send(proc, dict(ok=True, message="", patch=dict(levels=levels, indices=indices)))
+                    return
                 if data.get("action") in ("quick_open", "quick_close"):
                     self.in_quick = data["action"] == "quick_open"
                     return
@@ -574,6 +635,7 @@ class NativeSettings:
             log.warning("设置窗口已关闭")
 
     def close(self):
+        self.meters.stop()
         self.in_quick = False
         if self.trial_cancel:
             self.trial_cancel.set()

@@ -71,6 +71,13 @@ def local_edit(text, profile):
     return clean_repeats(text) if profile.get("clean_repeats") else text
 
 
+def before_model(text, profile):
+    if profile.get("smart", {}).get("task") == "format":
+        return text
+    return local_edit(text, dict(profile, clean_pauses=profile.get("prefer_pauses", False) and profile.get("smart", {}).get("fillers", True),
+                                 clean_repeats=profile.get("prefer_repeats", False)))
+
+
 def trim_ending(text):
     """只去掉整段末尾的单个中文句号，保留英文缩写、引文和省略号。"""
     return text[:-1].rstrip() if text.endswith("。") and not text.endswith("。。") else text

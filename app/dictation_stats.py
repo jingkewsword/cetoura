@@ -190,6 +190,24 @@ def _usage(label, row):
     return f"{detail} · 约 ¥{fee:.8f}", fee
 
 
+def overview():
+    today = date.today()
+    try:
+        data, _ = _read()
+    except (ValueError, OSError):
+        return ["统计暂不可用"]
+    counts = {}
+    for day, labels in data.items():
+        counts[date.fromisoformat(day)] = sum(r.get("success", 0) + r.get("failed", 0) + r.get("cancelled", 0)
+                                            for r in labels.values())
+    lines = []
+    for span, title in (("today", "今日"), ("week", "本周"), ("month", "本月"), ("all", "累计")):
+        start, end = _period(dict(span=span), today)
+        lines.append(f"{title}  {sum(n for d, n in counts.items() if start <= d <= end)} 次")
+    lines.append("近七日  " + " → ".join(str(counts.get(today-timedelta(days=i), 0)) for i in reversed(range(7))))
+    return lines
+
+
 def report(values, today=None):
     start, end = _period(values, today or date.today())
     with _LOCK:

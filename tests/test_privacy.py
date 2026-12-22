@@ -19,7 +19,7 @@ class PrivacyTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.user = self.root / "settings"
         self.program = self.root / "program"
-        self.log = self.program / "logs" / "app.log"
+        self.log = self.user / "logs" / "app.log"
         self.key = "CETOURA_ASR_" + "A" * 32
         self.llm = "CETOURA_LLM_" + "1" * 32
         self.enterContext(patch.object(paths, "base_dir", return_value=self.program))
@@ -79,7 +79,7 @@ class PrivacyTests(unittest.TestCase):
         self.assertEqual(json.loads(archive.export_manifest().read_text(encoding="utf-8"))["text"], "仅文字")
         self.assertEqual(len(list(self.directory.glob("*.wav"))), 1)
         archive.cfg["debug_keep"] = 99999
-        self.assertEqual(archive._keep(), 500)
+        self.assertEqual(archive._keep(), 50000)
 
     def test_clear_only_confirmed_records_and_current_log(self):
         self.archive.cfg = dict(debug_capture=True)

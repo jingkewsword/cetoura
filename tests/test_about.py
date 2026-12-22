@@ -13,14 +13,18 @@ class AboutTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             resource(".env")
 
-    def test_tray_routes_use_one_gpui_window(self):
+    def test_review_and_history_share_separate_workbench(self):
         c = Controller.__new__(Controller)
         c.last_dictation = "模拟听写"
         c.native_settings = bridge = NativeSettings(c)
+        c.workbench = Mock()
         bridge.process = Mock()
         bridge.process.poll.return_value = None
         with patch("app.settings_bridge._activate") as activate, patch.object(bridge, "_send") as send:
-            for event, page in (("open_dict", "manage_words"), ("about", "about"), ("review", "review")):
+            for event, page in (("open_dict", "manage_words"), ("about", "about")):
                 c.handle(event, None)
                 self.assertEqual(send.call_args.args[1]["navigate"], page)
-            self.assertEqual(activate.call_count, 3)
+            self.assertEqual(activate.call_count, 2)
+            for page in ("history", "review"):
+                c.handle(page, None)
+                c.workbench.open.assert_called_with(page)

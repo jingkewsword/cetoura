@@ -98,7 +98,7 @@ def clear_records(archive, answer=None) -> str:
     if directory != paths.settings_dir() / "debug-sessions":
         raise ValueError("归档位置已变更，请重新打开设置。")
     # 不调用会创建日志目录的 log_path()，也不搜索旧版本或其他安装目录。
-    log = paths.base_dir() / "logs" / "app.log"
+    log = paths.settings_dir() / "logs" / "app.log"
     ensure_safe(log)
     stamp = file_stamp(log)
     # 运行日志在确认期间可能追加诊断行，只核对文件身份。

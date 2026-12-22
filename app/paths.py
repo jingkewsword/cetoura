@@ -83,7 +83,7 @@ def prepare_dict(location: str) -> Path:
 
 
 def log_path() -> Path:
-    d = base_dir() / "logs"
+    d = settings_dir() / "logs"
     d.mkdir(parents=True, exist_ok=True)
     return d / "app.log"
 

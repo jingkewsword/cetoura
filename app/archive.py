@@ -43,7 +43,7 @@ class Archive:
     def _keep(self) -> int:
         try:
             keep = self.cfg.get("debug_keep", 100)
-            return 100 if isinstance(keep, bool) else max(1, min(500, int(keep)))
+            return 100 if isinstance(keep, bool) else max(1, min(50000, int(keep)))
         except (TypeError, ValueError, OverflowError):
             return 100
 
@@ -70,6 +70,7 @@ class Archive:
             ms += 1
 
     def save(self, samples: np.ndarray, text: str, meta: dict | None = None) -> None:
+        self.warning = None
         legacy = self.cfg.get("debug_capture") is True
         audio = self.cfg.get("save_audio", legacy) is True and samples.size > 0
         transcript = self.cfg.get("save_transcript", legacy) is True and bool(text)
@@ -96,14 +97,54 @@ class Archive:
                                    rms=round(float(np.sqrt(np.mean(np.square(samples)))), 5))
                 with (self.base_dir / f"{stem}.json").open("x", encoding="utf-8") as stream:
                     json.dump(payload, stream, ensure_ascii=False, indent=2)
-            self._rotate(previous)
+            self._rotate(previous, stem)
+            return stem
         except Exception as exc:
             log.warning("归档写入或轮转失败：%s", type(exc).__name__)
 
-    def _rotate(self, files: dict[Path, FileStamp]) -> None:
+    def outcome(self, stem, status):
+        if not stem:
+            return
+        path = self.base_dir / (stem + ".json")
+        try:
+            ensure_safe(path)
+            stamp = file_stamp(path)
+            if stamp:
+                row = json.loads(path.read_bytes())
+                if row.get("record_id") == stem:
+                    row["delivery"] = status
+                    replace_file(path, json.dumps(row, ensure_ascii=False).encode(), stamp)
+        except (ValueError, OSError, AttributeError):
+            log.warning("历史状态更新失败")
+
+    def _rotate(self, files: dict[Path, FileStamp], stem: str) -> None:
         stems = sorted({p.stem for p in files if _record(p)})
         # 本次新增占用一条，即使系统时间回拨也保留刚保存的记录。
-        expired = set(stems[:max(0, len(stems) + 1 - self._keep())])
+        # 未设置容量的老配置沿用原条数。仅新增时轮转，绝不因启动或保存设置而删除。
+        sizes = dict.fromkeys(stems, 0)
+        for path, stamp in files.items():
+            if path.stem in sizes:
+                sizes[path.stem] += stamp.size
+        total = sum(sizes.values())
+        for ext in (".wav", ".json"):
+            stamp = file_stamp(self.base_dir / (stem + ext))
+            if stamp:
+                total += stamp.size
+        limit = int(self.cfg.get("history_mb", 4096)) * 1048576
+        # 老库已超出新容量时只撤销本次新增。用户可提高限额或手动清理后继续。
+        if sum(sizes.values()) > limit or total - sum(sizes.values()) > limit:
+            for ext in (".wav", ".json"):
+                path = self.base_dir / (stem + ext)
+                if stamp := file_stamp(path):
+                    self._remove(path, stamp)
+            self.warning = "历史容量不足，本次未保存。请提高上限或清理历史。"
+            raise ValueError("容量不足")
+        expired = set()
+        for old in stems:
+            if len(stems) + 1 - len(expired) <= self._keep() and total <= limit:
+                break
+            expired.add(old)
+            total -= sizes[old]
         # 已导出的清单是单独的快照，只有显式清理记录才删除。
         for path, stamp in files.items():
             if path.stem in expired:

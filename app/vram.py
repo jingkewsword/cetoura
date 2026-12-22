@@ -78,8 +78,9 @@ class Pressure:
 
 
 def _record(memory, reason):
-    path = paths.base_dir() / "logs" / "vram.jsonl"
-    row = dict(time=datetime.now().astimezone().isoformat(timespec="seconds"),
+    path = paths.settings_dir() / "logs" / "vram.jsonl"
+    from . import __version__
+    row = dict(version=__version__, time=datetime.now().astimezone().isoformat(timespec="seconds"),
                free_mib=memory[0] // MIB if memory else None,
                total_mib=memory[1] // MIB if memory else None, reason=reason)
     data = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
