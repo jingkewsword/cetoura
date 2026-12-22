@@ -825,7 +825,7 @@ impl Editor {
                         let mut offset = measured.offset();
                         offset.y = top - bounds.top();
                         measured.set_offset(offset);
-                        window.on_next_frame(|window,_|window.refresh());
+                        window.on_next_frame(|window, _| window.refresh());
                     }
                 }
                 // Anchor jumps and reflow only have their final offset after layout.

@@ -48,8 +48,15 @@ impl Editor {
         if self.tools.page.is_none() {
             let scroll = &self.settings_scroll;
             let anchor = chapter(visible_anchor(scroll));
-            self.restore_anchor = ANCHORS.iter().position(|entry|entry.0 == anchor)
-                .and_then(|i|scroll.bounds_for_item(i).map(|b|(i,b.top()+scroll.offset().y)));
+            self.restore_anchor =
+                ANCHORS
+                    .iter()
+                    .position(|entry| entry.0 == anchor)
+                    .and_then(|i| {
+                        scroll
+                            .bounds_for_item(i)
+                            .map(|b| (i, b.top() + scroll.offset().y))
+                    });
         }
         self.draft.select(id);
         self.smart_prompt = None;

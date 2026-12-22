@@ -35,9 +35,14 @@ impl Editor {
                 "选择麦克风"
             });
         div()
-            .on_children_prepainted(move |bounds,window,_| {
-                let view=scroll.bounds();
-                visible.set(window.is_visible() && bounds.iter().any(|b|b.bottom()>view.top() && b.top()<view.bottom()));
+            .on_children_prepainted(move |bounds, window, _| {
+                let view = scroll.bounds();
+                visible.set(
+                    window.is_visible()
+                        && bounds
+                            .iter()
+                            .any(|b| b.bottom() > view.top() && b.top() < view.bottom()),
+                );
             })
             .child(row(
                 "麦克风",
