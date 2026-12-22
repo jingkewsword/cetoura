@@ -1,6 +1,6 @@
 # cetoura
 
-**0.0.8 开发版** · [增量开发](docs/development.md) · [上版试用与升级](docs/trial-0.0.7.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
+**0.0.8 开发版** · [本机控制台](docs/development.md#本机控制台) · [增量开发](docs/development.md) · [上版试用与升级](docs/trial-0.0.7.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
 
 [设置设计讨论稿](docs/settings-design.md)逐页说明何时生效、哪些数据会联网或写入文件，以及对应的代码入口。[离线交互版](docs/settings-design.html)可单独下载后用浏览器打开，切换听写方案、文字清理和留存方式，比较数据去向。
 

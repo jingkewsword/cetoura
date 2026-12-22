@@ -127,6 +127,9 @@ if ($LocalCudaRuntime) {
 }
 Copy-Item -LiteralPath $SettingsExe -Destination (Join-Path $out "cetoura-settings.exe")
 Copy-Item -LiteralPath $OverlayExe -Destination (Join-Path $out "cetoura-gpui-overlay.exe")
+$cli = Get-Content -LiteralPath "$PSScriptRoot/app/control.py" -Raw -Encoding utf8
+$cli.Replace('HOST = None  # build.ps1 substitutes the sibling executable name', "HOST = '$appName.exe'") |
+    Set-Content -LiteralPath (Join-Path $out "cetoura-cli.py") -Encoding utf8NoBOM
 if ($Trial) {
     $cfg = [ordered]@{
         hotkey = 'right alt'
@@ -145,6 +148,7 @@ if ($Trial) {
 }
 Copy-Item (Join-Path $PSScriptRoot "使用说明.txt") (Join-Path $out "使用说明.txt") -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\models.md') -Destination $out
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\development.md') -Destination $out
 $privateFiles = Get-ChildItem -LiteralPath $out -Recurse -Force | Where-Object {
     $_.Name -in @('dict.txt', 'dict.example.txt', 'debug-sessions', 'logs', 'manifest.jsonl') -or
     $_.Name -like '.env*' -or $_.Name -like 'diag-*.txt' -or $_.Name -like '*.wav' -or

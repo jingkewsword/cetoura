@@ -87,11 +87,20 @@ def single_instance() -> bool:
 
 
 def read_wav(path: Path) -> np.ndarray:
-    with wave.open(str(path), "rb") as fp:
+    with Path(path).open("rb") as stream:
+        return decode_wav(stream)
+
+
+def decode_wav(stream, *, bounded=False):
+    with wave.open(stream, "rb") as fp:
         if fp.getnchannels() != 1 or fp.getsampwidth() != 2:
             raise SystemExit("只支持 16-bit 单声道 wav")
         rate = fp.getframerate()
+        if bounded and not (8000 <= rate <= 48000 and 0 < fp.getnframes() <= 600 * rate):
+            raise ValueError("invalid duration or rate")
         data = np.frombuffer(fp.readframes(fp.getnframes()), dtype=np.int16)
+        if bounded and len(data) != fp.getnframes():
+            raise ValueError("truncated WAV")
     samples = data.astype(np.float32) / 32768.0
     if rate != audio.SAMPLE_RATE:
         n = int(len(samples) * audio.SAMPLE_RATE / rate)
@@ -1431,7 +1440,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     dpi_aware()
-    Controller(demo=args.demo).run()
+    controller = Controller(demo=args.demo)
+    if not args.demo:
+        from .control import serve
+        threading.Thread(target=serve, args=(controller.post,), daemon=True, name="local-control").start()
+    controller.run()
     return 0
 
 

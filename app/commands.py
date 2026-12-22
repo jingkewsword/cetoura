@@ -11,7 +11,19 @@ log = logging.getLogger("cetoura")
 
 
 class Commands:
+    _cli_job = None
+
     def handle(self, cmd: str, payload) -> None:
+        if cmd == "cli":
+            from .control_host import dispatch
+            dispatch(self, *payload)
+            return
+        if cmd == "cli_done":
+            job, reply, result = payload
+            if self._cli_job is job:
+                self._cli_job = None
+                reply.put(result)
+            return
         if cmd == "overlay_exit":
             if payload is self.overlay:
                 log.warning("GPUI 浮窗已断开，切换到兼容浮窗")
@@ -84,6 +96,12 @@ class Commands:
             host = other if other and other.process is payload[0] else self.native_settings
             host.handle(cmd, *payload)
             return
+        if self._cli_job is not None:
+            if cmd in ("press", "toggle"):
+                self._cli_job.set()  # File work yields between segments.
+            elif cmd in ("game_toggle", "reload_model", "settings", "history", "review", "open_dict", "about"):
+                self.overlay.flash("本地任务处理中，请稍后再试")
+                return
         if cmd in ("press", "toggle") and self.state == "idle":
             if getattr(getattr(self, "workbench", None), "busy", False):
                 self.overlay.flash("正在处理历史录音")
