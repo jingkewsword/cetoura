@@ -31,7 +31,9 @@ from . import winutil
 from .archive import Archive
 from .asr import AsrEngine, ModelMissing
 from .segments import LiveTranscript
-from .pauses import join_segments
+from .commands import Commands
+from .model_lifecycle import ModelLifecycle
+from .text_pipeline import prepare_text
 from .llm import PostEditor
 from .gpui_overlay import GpuiOverlay
 from .game_mode import GameMode
@@ -99,7 +101,8 @@ def read_wav(path: Path) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------
-class Controller:
+class Controller(Commands, ModelLifecycle):
+    lexicon = None
     _sample = timing.OFF
     _stats = None
     _auto_paste_until = 0.0
@@ -210,206 +213,6 @@ class Controller:
             pass
         self.after(40, self.poll)
 
-    def handle(self, cmd: str, payload) -> None:
-        if cmd == "overlay_exit":
-            if payload is self.overlay:
-                log.warning("GPUI 浮窗已断开，切换到兼容浮窗")
-                payload.destroy()
-                self.overlay = self._fallback_overlay()
-                self.set_overlay_callbacks()
-                if self.state == "recording":
-                    self.overlay.start_listening()
-                    self.overlay.set_text(self._last_partial)
-                elif self.state == "decoding":
-                    self.overlay.show_busy()
-                elif self.state == "awaiting_confirm":
-                    self.overlay.show_confirm(self.pending_text)
-            return
-        if cmd == "overlay_click":
-            overlay, generation, action = payload
-            if overlay is self.overlay and generation == overlay.generation:
-                if overlay.stage == "audio_retry":
-                    if action == "retry_audio":
-                        self.retry_local()
-                    elif action == "cancel":
-                        self.drop_retry()
-                        overlay.hide_now()
-                    return
-                if overlay.stage in ("review_failure", "review_keys") and action == "review":
-                    if self.state == "idle" and self._review_raw and self._has_last_output():
-                        if self.workbench.busy:
-                            self.overlay.review_failure("工作台忙，请稍后重试", self.can_copy_last())
-                            return
-                        self.workbench.recovery_source = self._review_raw
-                        if self.workbench.open("retry_review"):
-                            overlay.hide_now()
-                        else:
-                            overlay.flash("工作台未打开，原稿仍可找回")
-                    return
-                if overlay.stage in ("review_failure", "review_keys", "recovery", "copied", "keys", "copy_only", "paste_only"):
-                    if action != "cancel" and isinstance(overlay, GpuiOverlay):
-                        self._event(action, "click", "accepted", time.monotonic())
-                        overlay.working(action)
-                    self._recover(action)
-                elif overlay.stage in ("flash", "final"):
-                    overlay.hide_now()
-                elif action == "cancel":
-                    self.cancel_recording()
-                elif action == "confirm" and overlay.stage in ("listening", "confirm"):
-                    self.confirm_action()
-            return
-        if cmd == "retry_audio":
-            self.retry_local()
-            return
-        if cmd == "local_failed":
-            session, samples = payload
-            if self.state == "decoding" and session == self.session:
-                self._sample.finish("decode_error")
-                self._settle("failed")
-                self._finishing = None
-                target, focus = self.paste_target, self._focus_request
-                self._clear_capture()
-                deadline = time.monotonic() + 180
-                self._retry_audio = (deadline, samples, target, focus, self.cfg)
-                self.after(180000, self.drop_retry, deadline)
-                tray_mod.refresh_menu(self.tray)
-                if isinstance(self.overlay, GpuiOverlay):
-                    self.overlay.audio_retry()
-                else:
-                    self.overlay.flash("本地识别失败，3 分钟内可从托盘重试")
-            return
-        if cmd in ("settings_request", "settings_exit", "settings_done", "settings_progress"):
-            other = getattr(self, "workbench", None)
-            host = other if other and other.process is payload[0] else self.native_settings
-            host.handle(cmd, *payload)
-            return
-        if cmd in ("press", "toggle") and self.state == "idle":
-            if getattr(getattr(self, "workbench", None), "busy", False):
-                self.overlay.flash("正在处理历史录音")
-                return
-            settings = getattr(self, "native_settings", None)
-            if settings and (settings.in_quick is True or isinstance(settings.trial_cancel, threading.Event)):
-                return
-        if cmd in ("press", "release"):
-            if self.capturing_key:
-                return
-            if cmd == "press":
-                when, target = payload
-                if self.state == "idle":
-                    self.paste_target = target
-                    self._focus_request = web_focus.request(target, initial=True) if winutil.chromium(target) else None
-                    self._web_id = None
-                payload = when
-            self._handle_key(cmd, payload)
-            return
-        if cmd == "vram_toggle" and not self.stopping:
-            self.game.watch.toggle()
-        elif cmd == "vram_status":
-            if payload is self.game.watch.session:
-                self.tray.update_menu()
-        elif cmd == "game_toggle":
-            self.game.toggle()
-        elif cmd == "game_changed":
-            self.game.changed(*payload)
-        elif cmd == "game_ready":
-            self.game.ready(payload)
-        elif cmd == "toggle":
-            if self.state == "idle":
-                self.last_trigger = payload or "unknown"
-                self.paste_target = None
-                self._focus_request = self._web_id = None
-            log.info("事件 %s（来源：%s）", cmd, self.last_trigger)
-            (self.stop_recording() if self.state == "recording" else self.start_recording())
-        elif cmd == "cancel":
-            self.cancel_recording()
-        elif cmd == "confirm":
-            self.confirm_action()
-        elif cmd == "partial":
-            session, text = payload
-            if self.state == "recording" and session == self.session:
-                self._last_partial = text
-                self.overlay.set_text(text)
-        elif cmd in ("final", "decode_error", "decode_notice"):
-            session, value = payload
-            if session != self.session or self.state != "decoding":
-                return
-            if cmd == "decode_notice":
-                self.overlay.flash(value)
-                return
-            self._finishing = None
-            if cmd == "decode_error":
-                self._settle("failed")
-                self._sample.finish("decode_error")
-                self._clear_capture()
-                self.overlay.flash(value)
-            else:
-                original, text, *ids = value
-                self._record = ids[0] if ids else None
-                failed, self._llm_failure = self._llm_failure, None
-                self._review_raw = failed[1] if failed and failed[0] == self.session else None
-                self._sample.mark("received")
-                self.on_final(text)
-                if text:
-                    self.last_dictation = original
-        elif cmd == "error":
-            self.overlay.flash(payload or "出错了")
-        elif cmd == "history":
-            self.workbench.open("history")
-        elif cmd == "review":
-            self.open_review()
-        elif cmd == "copy_last" and self.state == "idle":
-            if self.cfg.get("delivery_mode") == "keyboard":
-                self.overlay.flash("逐字输入模式不使用剪贴板")
-            elif not self.can_copy_last():
-                self._expire_last_output(self._last_output_until)
-                self.overlay.flash("没有可复制的定稿（仅保留 3 分钟）")
-            else:
-                self._recover("copy")
-        elif cmd == "notice":
-            self.overlay.flash(payload)
-        elif cmd == "settings":
-            self.open_settings()
-        elif cmd == "open_dict":
-            self.open_dict()
-        elif cmd == "open_log":
-            try:
-                os.startfile(str(paths.log_path()))
-            except Exception:  # noqa: BLE001
-                self.overlay.flash("打开日志失败，路径见设置页")
-        elif cmd == "reload_model":
-            if self.state == "idle":
-                self.reload_model()
-        elif cmd == "about":
-            self.open_settings("about")
-        elif cmd == "quit":
-            self.quit()
-        elif cmd == "diag":
-            self.write_diagnostics()
-        elif cmd == "elevate":
-            self.restart_as_admin()
-        elif cmd == "diag_done":
-            self.overlay.flash(f"诊断报告：{payload}")
-
-    def _handle_key(self, cmd: str, when: float) -> None:
-        # 使用轮询线程的时间戳，声卡启动、UI 阻塞不计入按键时长。
-        mode = self.cfg["mode"]
-        if cmd == "press":
-            self._press_time = None
-            if self.state == "idle":
-                self.last_trigger = "hotkey"
-                self.start_recording()
-                if self.state == "recording":
-                    self._press_time = when
-            elif self.state == "recording" and mode in ("toggle", "hybrid"):
-                self._sample.mark("request", when)
-                self.stop_recording()
-        elif self._press_time is not None:
-            duration = when - self._press_time
-            self._press_time = None
-            if mode == "hold" or (mode == "hybrid" and duration >= hotkeys.HOLD_SECONDS):
-                self._sample.mark("request", when)
-                self.stop_recording()
-
     # -- 录音流程 ------------------------------------------------------
     def drop_retry(self, deadline=None):
         if self._retry_audio and (deadline is None or deadline == self._retry_audio[0]):
@@ -434,28 +237,6 @@ class Controller:
         self._begin_load()
         live.feed(samples)
         threading.Thread(target=self._decode_worker, args=(samples, live, session), daemon=True).start()
-
-    def _model_pending(self):
-        if online_asr.remote(self.cfg):
-            return False
-        worker = self.engine.gpu
-        return not self.engine.loaded or (worker is not None and worker.state == "loading")
-
-    def _ready_segment(self, session, samples, stats=None):
-        # 只在分段工作线程等待。GPU 自带启动超时；取消后不再提交片段。
-        while self._loading and self._loading.is_alive():
-            if session != self.session:
-                return ""
-            self._loading.join(.1)
-        if not self.engine.loaded:
-            raise ModelMissing("本地模型加载失败，录音尚可重试")
-        worker = self.engine.gpu
-        while worker is not None and worker.state == "loading":
-            if session != self.session or worker.started.wait(.1):
-                break
-        if session != self.session:
-            return ""
-        return self.engine.decode_segment(samples, **({"stats": stats} if stats else {}))
 
     def start_recording(self) -> None:
         if self.state != "idle":
@@ -657,28 +438,12 @@ class Controller:
             sample.mark("recognized")
             if not current():
                 return
-            mode = cleanup.mode_for(profile)
-            fmt = dict(self.cfg, **{k: profile[k] for k in cleanup.FORMAT_KEYS if k in profile})
-            # 原文和手动预览均不改动本次上屏。旧版关闭清理时仍沿用单独的格式开关。
-            untouched = mode in ("raw", "preview") or (
-                mode == "api" and profile.get("smart", {}).get("task") == "format")
-            text = raw if untouched else postprocess.normalize(raw, fmt, self.lexicon)
-            if not postprocess.has_content(text):
-                text = ""
-            original = text
+            parts = live.parts if isinstance(live, LiveTranscript) and not online_asr.remote(self.cfg) else ()
+            original, text, mode, trim = prepare_text(raw, self.cfg, profile, self.lexicon, parts)
             if not current():
                 return
             model_failed = False
-            if text and mode == "local":
-                if (profile.get("clean_pauses") and profile.get("context", True)
-                        and isinstance(live, LiveTranscript) and not online_asr.remote(self.cfg)):
-                    parts = live.parts
-                    if len(parts) > 1 and " ".join(parts) == raw:
-                        joined = join_segments(parts)
-                        if joined != raw:
-                            text = postprocess.normalize(joined, fmt, self.lexicon)
-                text = cleanup.local_edit(text, profile)
-            elif text and mode == "api" and self.cfg.get("llm_provider") not in (None, "", "auto"):
+            if text and mode == "api" and self.cfg.get("llm_provider") not in (None, "", "auto"):
                 try:
                     smart = cleanup.smart_options(profile.get("smart", {}))
                     if smart["task"] != "points" and current():
@@ -692,7 +457,6 @@ class Controller:
                     text = original
                     log.warning("接口清理失败，使用原文")
             service_changed = mode == "api" and text != original
-            trim = not untouched and fmt.get("trim_period", False)
             if trim:
                 text = cleanup.trim_ending(text)
             if not current():
@@ -1457,47 +1221,6 @@ class Controller:
     def reload_dict(self) -> None:
         self.lexicon = postprocess.load_lexicon(self.lexicon_path)
         log.info("词库已重载：%d 条", len(self.lexicon.entries))
-
-    def _should_preload(self):
-        if online_asr.remote(self.cfg):
-            return (not online_asr.streaming(self.cfg) and self.cfg.get("partial_enabled")
-                    and self.cfg.get("overlay_enabled", True) and online_asr.local_files(self.cfg))
-        return self.cfg.get("preload_local", True) is True
-
-    def _begin_load(self):
-        if self._loading is not None and self._loading.is_alive():
-            return
-        self._loading = threading.Thread(target=self._safe_load, daemon=True)
-        self._loading.start()
-
-    def _safe_load(self) -> None:
-        if online_asr.streaming(self.cfg):
-            # 实时方案由服务端生成预览和定稿。只有回退时才需要加载本地模型。
-            return
-        if online_asr.remote(self.cfg) and (not self.cfg.get("partial_enabled") or
-                                            not online_asr.local_files(self.cfg)):
-            return
-        try:
-            self.engine.load()
-            if self.state != "idle":
-                return
-            if self.engine.cfg.get("qwen_final") and self.engine._final is None and self.engine.gpu is None:
-                self.post("notice", "千问模型加载失败，暂用快速模型")
-            if self.cfg.get("partial_enabled") and self.cfg.get("stream_preview") and not self.engine.streaming:
-                self.post("notice", "流式预览加载失败，暂用快速模型")
-            log.info("模型已重新加载，定稿 %s，流式预览 %s",
-                     "Qwen3-ASR" if self.engine._final else self.cfg["engine"], self.engine.streaming)
-        except Exception as exc:  # noqa: BLE001
-            log.exception("重新加载模型失败")
-            if self.state == "idle":
-                self.post("notice", str(exc))
-
-    def reload_model(self) -> None:
-        self.engine.close()
-        self.game.watch.refresh()
-        if not online_asr.streaming(self.cfg):
-            self.overlay.flash("重新加载模型…")
-        self._begin_load()
 
     def open_dict(self) -> None:
         self.open_settings("manage_words")
