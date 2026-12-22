@@ -33,7 +33,7 @@ STAGES = {
     "total": ("request", "end"),
     "session": ("start", "end"),
 }
-OUTCOMES = ("sent", "copied", "cancelled", "empty", "silent", "short", "start_error",
+OUTCOMES = ("sent", "dispatched", "copied", "cancelled", "empty", "silent", "short", "start_error",
             "decode_error", "write_error", "quit")
 
 

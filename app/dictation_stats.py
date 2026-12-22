@@ -23,7 +23,7 @@ LOCAL = {"fast": "SenseVoice", "cpu": "千问 CPU 0.6B", "cuda06": "千问 CUDA 
 MIXED = {"+".join(keys): " + ".join(LOCAL[k] for k in keys)
          for size in range(2, len(LOCAL)) for keys in combinations(sorted(LOCAL.keys() - {"none"}), size)}
 REGIONS = ("北京", "新加坡")
-METRICS = {"success", "failed", "cancelled", "samples", "success_samples", "chars",
+METRICS = {"dispatched", "success", "failed", "cancelled", "samples", "success_samples", "chars",
            "fallback", "calls", "uploaded", "unknown_upload", "input", "output",
            "metered", "seconds", "missing", "call_failed", "call_cancelled"}
 REMOTE = {f"{model}/{region}" for model in (*TOKENS, *SECONDS) for region in REGIONS} | {"兼容接口"}
@@ -198,7 +198,7 @@ def overview():
         return ["统计暂不可用"]
     counts = {}
     for day, labels in data.items():
-        counts[date.fromisoformat(day)] = sum(r.get("success", 0) + r.get("failed", 0) + r.get("cancelled", 0)
+        counts[date.fromisoformat(day)] = sum(r.get("dispatched", 0) + r.get("success", 0) + r.get("failed", 0) + r.get("cancelled", 0)
                                             for r in labels.values())
     lines = []
     for span, title in (("today", "今日"), ("week", "本周"), ("month", "本月"), ("all", "累计")):
@@ -231,14 +231,14 @@ def report(values, today=None):
         return f"{row['chars'] * 60 * SAMPLE_RATE / row['success_samples']:.1f} 字符/分钟"
 
     def detail(row):
-        count = row["success"] + row["failed"] + row["cancelled"]
-        return (f"{count} 次 · 成功 {row['success']} · 失败／未确认 {row['failed']} · 取消 {row['cancelled']} · "
+        count = row["dispatched"] + row["success"] + row["failed"] + row["cancelled"]
+        return (f"{count} 次 · 已发出 {row['dispatched']} · 成功 {row['success']} · 失败／未确认 {row['failed']} · 取消 {row['cancelled']} · "
                 f"含回退 {row['fallback']} · 录音 {_time(row['samples'])} · {row['chars']:,} 字符")
 
     summary = [period, detail(total), f"成功录音 {_time(total['success_samples'])} · {speed(total)}"]
     calls, fees = [], []
     for label, row in sorted(groups.items()):
-        if row["success"] + row["failed"] + row["cancelled"]:
+        if row["dispatched"] + row["success"] + row["failed"] + row["cancelled"]:
             name = LOCAL.get(label, MIXED.get(label, label))
             summary.extend([f"{name} · {speed(row)}", detail(row)])
         if row["calls"]:

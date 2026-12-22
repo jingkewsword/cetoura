@@ -33,6 +33,38 @@ def controller():
 
 
 class DeliveryTests(unittest.TestCase):
+    @patch("app.main.tray_mod.set_state")
+    def test_silent_dispatch_and_unknown_repeat(self, _):
+        c = controller()
+        c._stats = stats = Mock()
+        c._sample = sample = Mock()
+        c.paste = Mock(return_value=winutil.InputIssue.KEYS_SENT)
+        c.deliver("合成")
+        stats.finish.assert_called_once_with("dispatched", 0)
+        sample.finish.assert_called_once_with("dispatched")
+        c.overlay.hide_now.assert_called_once()
+        c.overlay.flash.assert_not_called()
+        c._feedback(winutil.InputIssue.PARTIAL)
+        with patch("app.main.time.monotonic", side_effect=[1, 1, 2, 2]):
+            c._recover("keyboard")
+            c.paste.assert_called_once()
+            c._recover("keyboard")
+            self.assertEqual(c.paste.call_count, 2)
+
+    @patch("app.main.log.info")
+    def test_anonymous_delivery_event(self, log):
+        c = controller()
+        c.cfg["log_timing"] = True
+        c.paste("私密正文", None)
+        self.assertIn("MISSING", str(log.call_args))
+        self.assertNotIn("私密正文", str(log.call_args))
+        for flag in ("log_timing", "runtime_log"):
+            log.reset_mock()
+            c.cfg.update(log_timing=True, runtime_log=True)
+            c.cfg[flag] = False
+            c.paste("私密正文", None)
+            log.assert_not_called()
+
     def test_local_pauses_preserve_original_and_never_call_service(self):
         c = controller()
         c.cfg.update(asr_active="local", normalize_numbers=True, llm_enabled=True,
@@ -667,10 +699,11 @@ class ModeTests(unittest.TestCase):
             token.reset_mock()
             with patch("app.main.time.monotonic", return_value=1) as clock:
                 c.deliver(text)
+                c.overlay.hide_now.assert_called_once()
                 c.confirm_action()
-                stats.finish.assert_called_once_with("failed", 0)
+                stats.finish.assert_called_once_with("dispatched", 0)
                 self.assertEqual(c.last_output, text)
-                self.assertIn("尚未确认", c.overlay.flash.call_args.args[0])
+                c.overlay.flash.assert_not_called()
                 self.install.assert_called_with(text)
                 self.keys.assert_called_once()
                 count, events, _ = self.keys.call_args.args

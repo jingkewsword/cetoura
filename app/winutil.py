@@ -30,19 +30,19 @@ SW_SHOWNORMAL = 1
 
 
 class InputIssue(StrEnum):
-    KEYS_SENT = "逐字输入已发送，请核对原框"
+    KEYS_SENT = "逐字输入已发出"
     CHOOSE = "选择长文输入方式"
     CANCELLED = "已取消上屏"
     MANUAL = "手动粘贴"
     SHORTCUT = "快捷键粘贴"
-    SENT_UNCONFIRMED = "已发送粘贴，尚未确认，请核对原框"
+    SENT_UNCONFIRMED = "粘贴已发出"
     CHANGED = "焦点已变，未输入"
     MISSING = "找不到输入框"
     MODIFIERS = "组合键未松开"
     DENIED = "权限不足"
     REJECTED = "系统未接收输入"
     INVALID = "含空字符，无法上屏或复制"
-    CLIPBOARD_FORMAT = "原格式无法保留，未粘贴"
+    CLIPBOARD_FORMAT = "保留原内容，复制后再粘贴"
     CLIPBOARD_CHANGED = "剪贴板已变，未粘贴"
     RESTORE_PENDING = "等候恢复，未粘贴"
     NO_PASTE = "未能临时复制，未粘贴"

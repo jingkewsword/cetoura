@@ -144,15 +144,13 @@ impl Pill {
         let controls = if stage == Stage::AudioRetry {
             180.
         } else if matches!(stage, Stage::ReviewFailure | Stage::ReviewKeys) {
-            232.
+            260.
         } else if stage == Stage::CopyOnly {
-            158.
+            186.
         } else if stage == Stage::PasteOnly {
-            220.
-        } else if stage == Stage::Copied {
+            248.
+        } else if matches!(stage, Stage::Copied | Stage::Recovery) {
             328.
-        } else if stage == Stage::Recovery {
-            300.
         } else if stage == Stage::Keys {
             168.
         } else if stage == Stage::Listening {
@@ -161,7 +159,12 @@ impl Pill {
             106.
         };
         let full = line.width.as_f32().ceil() + controls;
-        self.target = full.max(176.).min(self.surface.max_width());
+        // Keep the three recovery actions under the pointer as feedback changes.
+        self.target = if matches!(stage, Stage::Copied | Stage::Recovery) {
+            self.surface.max_width()
+        } else {
+            full.max(176.).min(self.surface.max_width())
+        };
         self.destination = (full - self.target).max(0.);
         if stage != self.stage || !text.starts_with(&self.text) {
             // Revisions and a sliding tail replace text at its current pixel position.
@@ -341,6 +344,9 @@ fn action_button(action: &'static str, label: &'static str, id: Option<u64>) -> 
     div()
         .flex_none()
         .rounded_full()
+        .when(action == "copy", |el| {
+            el.min_w(px(74.)).flex().justify_center()
+        })
         .bg(rgb(if action == "copy" { 0x205cb1 } else { 0x303c50 }))
         .px(px(9.))
         .py(px(5.))

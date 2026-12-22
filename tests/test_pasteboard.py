@@ -33,7 +33,7 @@ class PasteboardTests(unittest.TestCase):
         self.assertFalse(self.locked)
         if self.busy:
             return False
-        self.locked = hwnd.value
+        self.locked = hwnd.value or -1
         return True
 
     def close(self):
@@ -171,7 +171,7 @@ class PasteboardTests(unittest.TestCase):
         board.copy_final("定稿🐋")
         self.assertTrue(token.restore())
         self.assertEqual(self.read(), "定稿🐋")
-        with patch.object(board, "_snapshot", return_value=b"wrong"):
+        with patch.object(board, "_unicode", return_value=b"wrong"):
             with self.assertRaises(OSError):
                 board.copy_final("不可确认")
 
@@ -186,7 +186,7 @@ class PasteboardTests(unittest.TestCase):
         board.copy_final("重试")
         self.assertEqual(self.read(), "重试")
 
-    def test_copy_interrupted_between_publish_and_readback(self):
+    def test_sequence_change_after_locked_readback(self):
         def changed():
             self.close()
             self.sequence += 1
@@ -194,8 +194,7 @@ class PasteboardTests(unittest.TestCase):
 
         self.user.CloseClipboard.side_effect = changed
         with patch.object(board, "_snapshot") as snapshot:
-            with self.assertRaises(OSError):
-                board.copy_final("定稿")
+            self.assertEqual(board.copy_final("定稿"), self.sequence)
             snapshot.assert_not_called()
         self.user.EmptyClipboard.assert_called_once()
 
@@ -221,3 +220,52 @@ class PasteboardTests(unittest.TestCase):
         token = board.TemporaryText.install("临时内容")
         self.assertTrue(token.restore())
         self.assertIsNone(self.handle)
+
+
+    def test_receipt_does_not_overwrite_or_trust_rich_formats(self):
+        receipt = board.copy_final("合成🐋")
+        self.formats.extend([1, 7])
+        token = board.TemporaryText.install("合成🐋", receipt)
+        self.assertIsInstance(token, board.Persistent)
+        self.assertTrue(token.current())
+        self.formats.append(0xC123)
+        with self.assertRaises(board.UnsupportedFormat):
+            board.TemporaryText.install("合成🐋", receipt)
+        self.user.EmptyClipboard.assert_called_once()
+        self.write("external")
+        self.assertFalse(token.current())
+
+    def test_copy_owner_replaced_does_not_read_other_text(self):
+        def replace():
+            self.close()
+            self.owner = 77
+        self.user.CloseClipboard.side_effect = replace
+        with self.assertRaises(board.Replaced):
+            board.copy_final("合成")
+        self.user.GetClipboardData.assert_called_once_with(board.UNICODE)
+
+
+    def test_close_synthesis_does_not_cancel_temporary_restore(self):
+        self.write("旧内容")
+        def synthesize():
+            self.close()
+            self.sequence += 1
+        self.user.CloseClipboard.side_effect = synthesize
+        token = board.TemporaryText.install("新内容")
+        self.assertTrue(token.current())
+        self.assertTrue(token.restore())
+        self.assertEqual(self.read(), "旧内容")
+
+    def test_metadata_snapshot_preserves_dwords(self):
+        self.write("旧内容")
+        self.formats.extend([16, 0xc001, 0xc002])
+        self.user.RegisterClipboardFormatW.side_effect = {
+            "ExcludeClipboardContentFromMonitorProcessing": 0xc000,
+            "CanIncludeInClipboardHistory": 0xc001, "CanUploadToCloudClipboard": 0xc002,
+        }.__getitem__
+        meta = board._allocate(b"\0" * 4)
+        self.addCleanup(board.kernel.GlobalFree, meta)
+        self.user.GetClipboardData.side_effect = lambda fmt: self.handle.value if fmt == 13 else meta.value
+        with board._locked(7):
+            data = board._snapshot()
+        self.assertEqual(data.metadata, {n: b"\0" * 4 for n in (16, 0xc001, 0xc002)})

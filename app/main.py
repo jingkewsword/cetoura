@@ -108,8 +108,12 @@ class Controller:
     _protect_clipboard = False
     _last_target = None
     _last_web_id = None
-    _last_retry = float("-inf")
     _confirm_target = None
+    _receipt = 0
+    _copy_status = ""
+    _risk = False
+    _confirm_repeat = None
+    _delivery_id = 0
     _preparing = False
     _loading = None
     _retry_audio = None
@@ -242,8 +246,7 @@ class Controller:
                     return
                 if overlay.stage in ("review_failure", "review_keys", "recovery", "copied", "keys", "copy_only", "paste_only"):
                     if action != "cancel" and isinstance(overlay, GpuiOverlay):
-                        if action != "copy" and not self._confirm_target and time.monotonic() - self._last_retry < .65:
-                            return
+                        self._event(action, "click", "accepted", time.monotonic())
                         overlay.working(action)
                     self._recover(action)
                 elif overlay.stage in ("flash", "final"):
@@ -772,7 +775,10 @@ class Controller:
             self._web_id = web_focus.read(self._focus_request)
             self._focus_request = None
         if text:
-            self._last_retry = float("-inf")
+            self._delivery_id += 1
+            self._risk = False
+            self._confirm_repeat = None
+            self._receipt = 0
             self._confirm_target = None
             self._last_target, self._last_web_id = self.paste_target, self._web_id
             self.last_output = text
@@ -787,14 +793,20 @@ class Controller:
             self._settle("failed")
             self._sample.finish("write_error")
             raise
+        self._risk = reason in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.SENT_UNCONFIRMED,
+                                winutil.InputIssue.PARTIAL, winutil.InputIssue.UNCERTAIN,
+                                winutil.InputIssue.PASTE_TIMEOUT)
         copied = self._auto_copy(reason, text)
         if getattr(self, "_record", None):
             status = ("已核实输入" if not reason else str(reason))
             if copied is not None:
-                status += " · 已复制" if copied else " · 复制失败"
+                status += " · 已复制" if copied else " · " + (self._copy_status or "复制失败")
             self.archive.outcome(self._record, status)
             self._record = None
-        if isinstance(reason, winutil.InputIssue) and copied is not True:
+        if reason in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.SENT_UNCONFIRMED):
+            self._sample.finish("dispatched")
+            self._settle("dispatched")
+        elif isinstance(reason, winutil.InputIssue) and copied is not True:
             self._sample.finish("write_error")
             self._settle("failed")
         else:
@@ -803,8 +815,9 @@ class Controller:
         self._clear_capture()
         if self._review_raw and isinstance(self.overlay, GpuiOverlay):
             status = ("原稿已输入" if not reason else "原稿已复制" if copied else
-                      "请核对原框" if reason in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.PARTIAL,
-                         winutil.InputIssue.SENT_UNCONFIRMED, winutil.InputIssue.UNCERTAIN,
+                      "原稿已发出" if reason in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.SENT_UNCONFIRMED) else
+                      "请核对原框" if reason in (winutil.InputIssue.PARTIAL,
+                         winutil.InputIssue.UNCERTAIN,
                          winutil.InputIssue.PASTE_TIMEOUT) else "原稿未输入")
             self.overlay.review_failure("整理失败，" + status, self.can_copy_last())
             self._log_result("整理失败 · " + str(reason or "已输入"), text)
@@ -827,21 +840,24 @@ class Controller:
                                winutil.InputIssue.READ_ONLY, winutil.InputIssue.LIMIT,
                                winutil.InputIssue.NUMERIC, winutil.InputIssue.SPECIAL)
                 and not isinstance(self._last_web_id, winutil.InputIssue)):
-            return self._copy_text(text)
+            return self._copy_text(text, automatic=True)
         return None
 
     def _feedback(self, reason, copied=None):
         message = str(reason)
-        brief = reason == winutil.InputIssue.KEYS_SENT
+        if reason in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.SENT_UNCONFIRMED):
+            self._risk = True
+            self.overlay.hide_now()
+            return
+        if reason in (winutil.InputIssue.PARTIAL, winutil.InputIssue.UNCERTAIN, winutil.InputIssue.PASTE_TIMEOUT):
+            self._risk = True
         if copied is not None:
-            status = "已复制定稿" if copied else "复制失败，请重试"
+            status = "已复制定稿" if copied else self._copy_status or "复制失败，请重试"
             message = f"未输入，{status}" if reason else status
         if isinstance(self.overlay, GpuiOverlay):
-            if reason == winutil.InputIssue.SENT_UNCONFIRMED:
-                message = "已发粘贴，请核对原框"
-            elif reason == "已临时复制，请在 30 秒内粘贴":
+            if reason == "已临时复制，请在 30 秒内粘贴":
                 message = "临时复制，30 秒内粘贴"
-            if not brief and reason != winutil.InputIssue.SENT_UNCONFIRMED and (reason or not copied) and self.cfg.get("beep", True):
+            if (reason or not copied) and self.cfg.get("beep", True):
                 recovery_sound.play()
             if reason == winutil.InputIssue.INVALID:
                 self.overlay.flash(message)
@@ -851,7 +867,7 @@ class Controller:
                 or reason in (winutil.InputIssue.PASSWORD, winutil.InputIssue.INVALID,
                               winutil.InputIssue.DENIED, winutil.InputIssue.READ_ONLY))
             self._blocked_retry = blocked
-            self.overlay.recovery(message, copied=bool(copied), brief=brief, blocked=blocked,
+            self.overlay.recovery(message, copied=bool(copied), blocked=blocked,
                                   multiline=any(ord(ch) < 32 for ch in self.last_output),
                                   keyboard=self.cfg.get("delivery_mode") == "keyboard")
         else:
@@ -875,14 +891,19 @@ class Controller:
             return
         if action == "copy" and self.can_copy_last():
             self._confirm_target = None
+            self._confirm_repeat = None
             self._feedback("", self._copy_text(self.last_output))
         elif action in ("keyboard", "paste"):
             if action == "paste" and self.cfg.get("delivery_mode") == "keyboard":
                 return
             now = time.monotonic()
-            if not self._confirm_target and now - self._last_retry < .65:
-                return
-            self._last_retry = now
+            if self._risk and not self._confirm_target:
+                pending, self._confirm_repeat = self._confirm_repeat, None
+                if not pending or pending[0] != action or not .5 <= now - pending[1] <= 14:
+                    self._confirm_repeat = (action, now)
+                    label = "逐字输入" if action == "keyboard" else "整段粘贴"
+                    self._feedback(f"可能重复，再点{label}")
+                    return
             if self._last_web_id == winutil.InputIssue.UNAVAILABLE:
                 if not self._confirm_web_retry(action, now):
                     return
@@ -1071,14 +1092,30 @@ class Controller:
             return winutil.InputIssue.CHANGED
         return None
 
+    def _event(self, path, stage, status, start):
+        if self.cfg.get("runtime_log", True) and self.cfg.get("log_timing") is True:
+            log.info("delivery id=%d path=%s stage=%s status=%s ms=%d",
+                     self._delivery_id, path, stage, status, round((time.monotonic() - start) * 1000))
+
     def paste(self, text: str, target, mode=None) -> str | None:
+        start = time.monotonic()
+        result = self._route(text, target, mode)
+        self._event("auto" if mode is None else mode, "result",
+                    result.name if isinstance(result, winutil.InputIssue) else "manual" if result else "verified", start)
+        return result
+
+    def _route(self, text, target, mode):
         if "\0" in text:
             return winutil.InputIssue.INVALID
         mode = mode or self.cfg.get("delivery_mode", "smart")
         smart = mode in ("smart", "smart_paste")
         browser = smart and winutil.chromium(target)
         app = winutil.app_name(target) if browser else None
+        start = time.monotonic()
         reason = self._type_text(text, target, "smart_paste" if browser else mode, self._check_web)
+        if reason in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.REJECTED,
+                      winutil.InputIssue.PARTIAL, winutil.InputIssue.UNCERTAIN):
+            self._event("keyboard" if mode == "keyboard" else "auto_input", "send", reason.name, start)
         # 双向回退都要求 UIA 确认可写。重新走预检，且不递归进入路由。
         can_switch = browser and isinstance(self._web_id, web_focus.Focus) and self._web_id.writable
         verify_switch = partial(self._check_web, require_writable=True)
@@ -1087,8 +1124,11 @@ class Controller:
             reason = self._type_text(text, target, "retry_paste", verify_switch)
         if (isinstance(reason, winutil.EditReplacement)
                 or reason in (winutil.InputIssue.MANUAL, winutil.InputIssue.SHORTCUT)):
+            start = time.monotonic()
             result = self._paste_once(text, target, reason, require_writable=(
                 can_switch and not self._long_text(text)))
+            self._event("retry_paste" if mode == "retry_paste" else "paste", "clipboard",
+                        result.name if isinstance(result, winutil.InputIssue) else "manual" if result else "verified", start)
             if result in (winutil.InputIssue.COPY_BUSY, winutil.InputIssue.CLIPBOARD_FORMAT,
                           winutil.InputIssue.CLIPBOARD_CHANGED, winutil.InputIssue.NO_PASTE,
                           winutil.InputIssue.RESTORE_PENDING):
@@ -1102,7 +1142,11 @@ class Controller:
                     and not any(ord(ch) < 32 for ch in text)):
                 # 原剪贴板无法安全借用时，键盘失败也不得自动覆盖。
                 self._protect_clipboard = result != winutil.InputIssue.REJECTED
-                return self._type_text(text, target, "keyboard", verify_switch)
+                start = time.monotonic()
+                fallback = self._type_text(text, target, "keyboard", verify_switch)
+                self._event("keyboard", "fallback", fallback.name if isinstance(fallback, winutil.InputIssue)
+                            else "verified", start)
+                return fallback
             return result
         return reason
 
@@ -1111,7 +1155,10 @@ class Controller:
             return winutil.InputIssue.RESTORE_PENDING
         try:
             content = edit.buffer.value if isinstance(edit, winutil.EditReplacement) else text
-            token = pasteboard.TemporaryText.install(content)
+            if self._receipt and edit == winutil.InputIssue.SHORTCUT:
+                token = pasteboard.TemporaryText.install(content, self._receipt)
+            else:
+                token = pasteboard.TemporaryText.install(content)
         except pasteboard.RestorePending as exc:
             self._temporary = exc.token
             self._expire_clipboard(exc.token)
@@ -1124,7 +1171,10 @@ class Controller:
             return winutil.InputIssue.COPY_BUSY
         except (OSError, UnicodeError):
             return winutil.InputIssue.NO_PASTE
-        self._temporary = token
+        direct = isinstance(token, pasteboard.Persistent)
+        self._event("paste", "source", "persistent" if direct else "temporary", time.monotonic())
+        if not direct:
+            self._temporary = token
         manual = False
         auto_delay = 0
         try:
@@ -1177,10 +1227,10 @@ class Controller:
                 token.wait_for = fresh.hwnd
             return result
         finally:
-            if auto_delay:
+            if not direct and auto_delay:
                 self._auto_paste_until = time.monotonic() + auto_delay / 1000
                 self.after(auto_delay, self._expire_clipboard, token)
-            elif not manual:
+            elif not direct and not manual:
                 self._expire_clipboard(token)
                 # 恢复加锁期间也可能发生外部复制。不能让自动补救再覆盖新内容或待恢复的快照。
                 self._protect_clipboard = self._temporary is token or token.superseded is True
@@ -1192,8 +1242,11 @@ class Controller:
                 return False
             if token.wait_for and token.current() and not winutil.paste_finished(token.wait_for):
                 return False
+            start = time.monotonic()
             if not token.restore():
+                self._event("paste", "restore", "pending", start)
                 return False
+            self._event("paste", "restore", "superseded" if token.superseded is True else "restored", start)
         self._temporary = None
         return True
 
@@ -1207,17 +1260,31 @@ class Controller:
             self._temporary = None
             self.post("notice", "未能恢复剪贴板，请检查内容")
 
-    def _copy_text(self, text: str) -> bool:
+    def _copy_text(self, text: str, *, automatic=False) -> bool:
+        start = time.monotonic()
+        self._receipt = 0
+        self._copy_status = ""
+        path = "auto_copy" if automatic else "copy"
         if "\0" in text:  # 剪贴板在 NUL 处提前终止，不能将前缀当成全文。
             return False
         try:
-            pasteboard.copy_final(text)
+            self._receipt = pasteboard.copy_final(text)
+            self._event(path, "publish", "verified", start)
             # 新写入已验证，旧恢复任务不再拥有剪贴板。
             if getattr(self, "_temporary", None) is not None:
                 self._temporary.close()
                 self._temporary = None
             return True
         except Exception as exc:
+            if isinstance(exc, pasteboard.Replaced):
+                self._copy_status = "已复制，随后被替换"
+            elif isinstance(exc, pasteboard.Unverified):
+                self._copy_status = "已写入，未能核实"
+            elif isinstance(exc, pasteboard.ClipboardBusy):
+                self._copy_status = "剪贴板忙，请再复制"
+            elif isinstance(exc, pasteboard.ClipboardChanged):
+                self._copy_status = "剪贴板已变，未复制"
+            self._event(path, "publish", type(exc).__name__, start)
             log.warning("无法复制听写结果：%s", type(exc).__name__)
             return False
 
