@@ -53,8 +53,12 @@ def identity(pid):
         kernel.CloseHandle(process)
 
 
-def address():
-    user = hashlib.sha256(identity(os.getpid())[0].encode()).hexdigest()[:32]
+def address(server=None):
+    # Isolate installations before connecting, then independently check the peer.
+    key, image = identity(os.getpid())
+    target = (server or image) if getattr(sys, "frozen", False) else Path(__file__)
+    scope = key + "|" + os.path.normcase(str(target.resolve()))
+    user = hashlib.sha256(scope.encode()).hexdigest()[:32]
     return r"\\.\pipe\cetoura-" + user
 
 
@@ -148,7 +152,7 @@ def serve(post, name=None):
 
 
 def _exchange(action, body=b"", *, name=None, server=None, timeout=120):
-    handle = win.CreateFile(name or address(), win.GENERIC_READ | win.GENERIC_WRITE, 0, 0,
+    handle = win.CreateFile(name or address(server), win.GENERIC_READ | win.GENERIC_WRITE, 0, 0,
                             win.OPEN_EXISTING, win.FILE_FLAG_OVERLAPPED | 0x100000 | 0x10000, 0)
     with PipeConnection(handle) as conn:
         win.SetNamedPipeHandleState(handle, win.PIPE_READMODE_MESSAGE, None, None)
@@ -193,7 +197,7 @@ def main():
     args = parser.parse_args()
     if (args.action == "wav") != bool(args.file):
         parser.error("only wav takes a file")
-    host = Path(__file__).resolve().with_name(HOST) if HOST else Path(sys.executable)
+    host = Path(sys.executable).resolve().with_name(HOST) if HOST else Path(sys.executable)
     expected = host if HOST else identity(os.getpid())[1]
     data = b""
     if args.file:
@@ -208,7 +212,7 @@ def main():
     if args.action != "start":
         return request(args.action, data, server=expected, timeout=120 if args.action in ("load", "wav") else 8)
     try:
-        return request("status", server=expected)
+        return request("status", server=expected, timeout=8)
     except FileNotFoundError:
         mutex = kernel.OpenMutexW(0x100000, False, r"Global\cetoura.SingleInstance")
         if mutex or ct.get_last_error() != 2:
@@ -224,13 +228,17 @@ def main():
         if proc.poll() is not None:
             return 3, "startup failed"
         try:
-            return request("status", server=expected)
+            return request("status", server=expected, timeout=8)
         except FileNotFoundError:
             pass
     raise TimeoutError()
 
 
 if __name__ == "__main__":
+    # argparse may print and exit before main returns, including redirected help.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(encoding="utf-8")
     try:
         code, result = main()
     except FileNotFoundError:
@@ -240,6 +248,7 @@ if __name__ == "__main__":
     except (OSError, EOFError, ValueError):
         code, result = 6, "busy, incompatible endpoint or invalid request"
     stream = sys.stderr if code else sys.stdout
-    stream.reconfigure(encoding="utf-8")
+    if stream is None:
+        sys.exit(code)
     print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False), file=stream)
     sys.exit(code)

@@ -37,6 +37,32 @@ class ControlTests(unittest.TestCase):
         c.handle("cli", (dict(action=action, deadline=time.monotonic()+deadline), b"", out, done))
         return out.get_nowait()
 
+    def test_installation_scope_and_fail_closed_mutex(self):
+        from app import main
+        with patch.object(sys, "frozen", True, create=True):
+            a = Path("甲 目录/鲸尾.exe")
+            self.assertNotEqual(control.address(a), control.address(Path("乙/鲸尾.exe")))
+            self.assertEqual(control.address(a), control.address(a.absolute()))
+        for handle, err in ((0, 5), (123, 183)):
+            with patch.object(main.ctypes, "WinDLL") as dll, patch.object(main.ctypes, "get_last_error", return_value=err):
+                dll.return_value.CreateMutexW.return_value = handle
+                self.assertFalse(main.single_instance())
+
+    def test_forget_and_expiry_never_expose_review_source(self):
+        from app import data_store
+        c = fixture()
+        c.last_dictation, c.overlay, c.tray = "整理原文", Mock(), None
+        with patch("app.tray.refresh_menu"):
+            deadline = c._last_output_until
+            with patch("time.monotonic", return_value=deadline):
+                c._expire_last_output(deadline)
+                self.assertEqual(c.last_dictation, "整理原文")
+                self.assertEqual(self.call(c, "latest")[0], 4)
+            c.last_output, c._last_output_until = "新定稿", time.monotonic()+180
+            data_store.forget(c)
+            self.assertEqual((c.last_output, c.last_dictation), ("", ""))
+            self.assertEqual(self.call(c, "latest")[0], 4)
+
     def test_in_memory_only(self):
         c = fixture()
         self.assertEqual(self.call(c, "latest"), (0, "合成样本"))

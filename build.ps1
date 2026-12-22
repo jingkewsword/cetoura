@@ -65,23 +65,10 @@ if (-not $OverlayExe) {
 $OverlayExe = (Resolve-Path -LiteralPath $OverlayExe -ErrorAction Stop).Path
 
 Write-Host "[2/3] PyInstaller 打包（目录版）..."
-$iconPath = Join-Path $PSScriptRoot "assets\icon.ico"
-& $python -m PyInstaller --exclude-module tkinter `
-    --noconfirm --clean --onedir --noconsole `
-    --name $appName `
-    --icon $iconPath `
-    --collect-all sherpa_onnx `
-    --collect-all sounddevice `
-    --collect-all pystray `
-    --collect-all pypinyin `
-    --copy-metadata pystray `
-    --add-data "$PSScriptRoot\LICENSE;." `
-    --add-data "$PSScriptRoot\THIRD_PARTY.md;." `
-    --hidden-import pystray._win32 `
-    --hidden-import pyperclip `
-    --workpath "build" --specpath "build" --distpath "dist" `
-    --paths . `
-    "launcher.py"
+if ($appName -in @('cetoura-cli', 'cetoura-settings', 'cetoura-gpui-overlay')) {
+    throw "Name conflicts with a bundled component."
+}
+& $python -m PyInstaller --noconfirm --clean --workpath build --distpath dist tools/desktop.spec -- $appName
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[!] PyInstaller 失败（exit $LASTEXITCODE）" -ForegroundColor Red
@@ -127,9 +114,8 @@ if ($LocalCudaRuntime) {
 }
 Copy-Item -LiteralPath $SettingsExe -Destination (Join-Path $out "cetoura-settings.exe")
 Copy-Item -LiteralPath $OverlayExe -Destination (Join-Path $out "cetoura-gpui-overlay.exe")
-$cli = Get-Content -LiteralPath "$PSScriptRoot/app/control.py" -Raw -Encoding utf8
-$cli.Replace('HOST = None  # build.ps1 substitutes the sibling executable name', "HOST = '$appName.exe'") |
-    Set-Content -LiteralPath (Join-Path $out "cetoura-cli.py") -Encoding utf8NoBOM
+& (Join-Path $out 'cetoura-cli.exe') --help | Out-Null
+if ($LASTEXITCODE) { throw "CLI smoke test failed" }
 if ($Trial) {
     $cfg = [ordered]@{
         hotkey = 'right alt'

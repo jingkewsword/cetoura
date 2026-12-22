@@ -78,12 +78,17 @@ def dpi_aware() -> None:
 
 def single_instance() -> bool:
     global _MUTEX
-    try:
-        kernel32 = ctypes.windll.kernel32
-        _MUTEX = kernel32.CreateMutexW(None, False, "Global\\cetoura.SingleInstance")
-        return kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
-    except Exception:
-        return True
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    ctypes.set_last_error(0)
+    handle = kernel.CreateMutexW(None, False, r"Global\cetoura.SingleInstance")
+    if not handle:
+        return False
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+        return False
+    _MUTEX = handle
+    return True
 
 
 def read_wav(path: Path) -> np.ndarray:
