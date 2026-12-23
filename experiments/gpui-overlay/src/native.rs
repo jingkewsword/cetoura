@@ -21,6 +21,9 @@ unsafe extern "system" fn no_activate(
     id: usize,
     _: usize,
 ) -> LRESULT {
+    if msg == WM_NCHITTEST && unsafe { IsWindowEnabled(hwnd) } == 0 {
+        return HTTRANSPARENT as LRESULT;
+    }
     if msg == WM_MOUSEACTIVATE {
         return MA_NOACTIVATE as LRESULT;
     }
@@ -131,6 +134,12 @@ impl Surface {
     pub fn interactive(&self, enabled: bool) {
         unsafe {
             if (IsWindowEnabled(self.hwnd) != 0) != enabled {
+                // A disabled top-level HWND can still intercept hits meant for
+                // another process. Layered + transparent skips the entire surface.
+                let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
+                let pass = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+                let next = if enabled { style & !pass } else { style | pass };
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next as isize);
                 EnableWindow(self.hwnd, enabled.into());
             }
         }
