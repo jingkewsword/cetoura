@@ -16,7 +16,7 @@ import _winapi as win
 from multiprocessing.connection import PipeConnection
 
 HOST = None  # build.ps1 substitutes the sibling executable name
-VERSION = "cetoura-0.0.9/1"
+VERSION = "cetoura-0.0.10/1"
 ACTIONS = ("status", "quit", "load", "release", "wav", "latest", "format")
 LIMIT = 40 * 1024 * 1024
 kernel = ct.WinDLL("kernel32", use_last_error=True)

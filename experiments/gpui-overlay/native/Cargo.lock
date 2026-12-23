@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "cetoura-native"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "serde_json",
  "sha2",

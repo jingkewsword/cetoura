@@ -1,6 +1,11 @@
 # cetoura
 
-**0.0.9 开发版** · [本机控制台](docs/development.md#本机控制台) · [增量开发](docs/development.md) · [会议录音转写](docs/meeting.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
+**0.0.10 开发版** · [本机控制台](docs/development.md#本机控制台) · [增量开发](docs/development.md) · [会议录音转写](docs/meeting.md) · [独立 GPUI 演示](experiments/gpui-overlay/README.md)
+
+体验流程优化和扩展功能落地
+
+自绘输入区会检查当前插入点或选区的可写状态，不读取目标文字。无法确认时，请先核对原框，再按浮窗提示确认输入方式。主动复制成功后提示自动淡出，仍可在 3 分钟内从托盘找回定稿。若原框可能已收到内容，请先检查，避免重复输入。
+
 
 [设置设计讨论稿](docs/settings-design.md)逐页说明何时生效、哪些数据会联网或写入文件，以及对应的代码入口。[离线交互版](docs/settings-design.html)可单独下载后用浏览器打开，切换听写方案、文字清理和留存方式，比较数据去向。
 
