@@ -25,6 +25,6 @@ marker = "HOST = None  # build.ps1 substitutes the sibling executable name"
 assert source.count(marker) == 1
 entry.write_text(source.replace(marker, f"HOST = {name + '.exe'!r}"), encoding="utf8")
 cli = Analysis([str(entry)], excludes=["tkinter"])
-console = EXE(PYZ(cli.pure), cli.scripts, [], exclude_binaries=True, name="cetoura-cli",
+console = EXE(PYZ(cli.pure), cli.scripts, [], exclude_binaries=True, name="cetoura-cli-fallback",
               console=True, icon=icon)
 COLLECT(desktop, console, gui.binaries, gui.datas, cli.binaries, cli.datas, name=name)

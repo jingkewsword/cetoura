@@ -6,6 +6,7 @@
 |---|---|
 |Python| `python tools/dev.py python --check` 检查，去掉 `--check` 启动源码常驻 |
 |设置| `python tools/dev.py settings` |
+|Windows 原生 DLL 和 CLI| `python tools/dev.py native`，生成 release 组件，常驻源码启动时也会增量检查 DLL |
 |浮窗| `python tools/dev.py overlay` |
 |整包| `python tools/dev.py full -NoModels -Name cetoura-0.0.8-local` |
 
@@ -15,7 +16,7 @@
 
 ## 本机控制台
 
-成品用 Windows x64 控制台程序 `cetoura-cli.exe`，无需另装 Python。保留完整目录和文件名，主程序与控制台共用 `_internal`，控制台不导入 GUI 或识别模型。只有 start 会启动编译时指定的同目录主程序（默认 cetoura.exe，自定义构建对应 -Name 加 .exe）。若 0.0.7 或另一目录已占用单实例锁，start 拒绝，其他命令不会转去控制它。源码开发用同一虚拟环境的 `python app/control.py`，源码 start 需要前面两端已建好。
+成品用 Windows x64 控制台程序 `cetoura-cli.exe`，无需另装 Python。保留完整目录和文件名，主控制台由 Rust 编译，不启动 Python 或识别模型。图形主程序使用 `_internal`。如控制台组件缺失，可显式改用同目录 `cetoura-cli-fallback.exe`，由随包 Python 实现相同协议。命令超时后先查状态，不能直接换客户端重发。只有 start 会启动编译时指定的同目录主程序（默认 cetoura.exe，自定义构建对应 -Name 加 .exe）。若 0.0.7 或另一目录已占用单实例锁，start 拒绝，其他命令不会转去控制它。源码开发用同一虚拟环境的 `python app/control.py`，源码 start 需要前面两端已建好。
 
 在 PowerShell 7 的任意工作目录运行，将下方路径改为实际位置。
 
@@ -36,3 +37,11 @@ Get-Content -Raw -Encoding utf8 raw.txt | & $cli format > local.txt
 wav 仅向本机实例传入文件字节，限 40 MiB、600 秒、8–48 kHz 单声道 16 位 PCM，返回识别原稿。已有 --wav 是单独创建临时引擎的离线检查。format 接收最多 4096 字 UTF-8 文本，沿用当前格式、个人词库和本地规则偏好。两者不上屏、不走在线服务、不改最近结果、不归档。latest 只取内存中三分钟内允许复制的已提交定稿，不代表目标收到，不回查历史。逐字输入模式不可取。180 秒从进入投递时算，过期后即使「整理上一段」仍有原稿，latest 也返回 4。清除托盘定稿会同时清除这两份内存文本。输出文件由调用方自行保管。
 
 管道拒绝远程客户端，双方核对 Windows 用户、登录、会话和提升状态，客户端核对服务进程路径；同登录同权限的其他程序也能请求最近定稿，请仅在可信环境使用。消息仅允许固定动作和带期限的编号。录音、设置窗口、待处理录音等保护期间拒绝变更。release 和 quit 还需等待定稿恢复窗口结束。真人起录可中止文件任务，已开始的单片识别可能先完成。命令不会强杀托盘。
+
+## 原生组件与回退
+
+完整构建自动为本包的主程序名编译 Rust 控制台，并将 cetoura_native.dll 放入 _internal。DLL 仅由主程序从自身运行库加载，缺失、接口版本不符或缺少必要入口时使用原 Python 实现。已有操作失败时不会换实现重放。需回退时退出此副本，在独立副本中移开 DLL，再启动验证，勿修改正在使用的目录。--check 记录所选 Win32 组件，运行日志关闭时不记录。
+
+麦克风预览采用 16 kHz 单声道 float32，10 毫秒一块。条长表示最近信号的短时能量，短峰也会抬高显示。偏低、适中、偏高和满幅是数字采样提示，满幅不等于听感失真。无输入表示持续低于测量阈值，打不开或断流会显示不可用。关闭列表仅保留选中设备，离开、开始试音或正式录音时关闭预览。正式听写仍走原录音器。
+
+在线失败重试是方案开关，使用原有快速 CPU。相邻的本地定稿引擎为本地方案共享。词库及热词发送授权保持不变。

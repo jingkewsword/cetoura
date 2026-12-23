@@ -1395,6 +1395,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         cfg = online_asr.local_config(cfg_mod.load())
+        from . import native
+        log.info("Win32 组件 %s", "Rust" if native.lib else "Python")
         print(f"日志与诊断目录 : {paths.log_path().parent}")
         print(f"配置文件 : {paths.config_path()}")
         print(f"个人词库 : {paths.dict_path(cfg['dict_location'])}")

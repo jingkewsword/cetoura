@@ -65,8 +65,24 @@ if (-not $OverlayExe) {
 $OverlayExe = (Resolve-Path -LiteralPath $OverlayExe -ErrorAction Stop).Path
 
 Write-Host "[2/3] PyInstaller 打包（目录版）..."
-if ($appName -in @('cetoura-cli', 'cetoura-settings', 'cetoura-gpui-overlay')) {
+if ($appName -in @('cetoura-cli', 'cetoura-cli-fallback', 'cetoura-settings', 'cetoura-gpui-overlay')) {
     throw "Name conflicts with a bundled component."
+}
+$priorHostName = $env:CETOURA_HOST_NAME
+Push-Location -LiteralPath (Join-Path $PSScriptRoot 'experiments/gpui-overlay/native')
+try {
+    $env:CETOURA_HOST_NAME = "$appName.exe"
+    cargo build --release --locked
+    if ($LASTEXITCODE) { throw "Native build failed" }
+    $nativeDir = Join-Path ((cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).target_directory) 'release'
+    # Freeze a matching pair before running the slower GUI packager.
+    $stage = New-Item -ItemType Directory -Force -Path (Join-Path $PSScriptRoot "build/native-$appName")
+    foreach ($component in @('cetoura-cli.exe', 'cetoura_native.dll')) {
+        Copy-Item -LiteralPath (Join-Path $nativeDir $component) -Destination $stage.FullName
+    }
+} finally {
+    Pop-Location
+    $env:CETOURA_HOST_NAME = $priorHostName
 }
 & $python -m PyInstaller --noconfirm --clean --workpath build --distpath dist tools/desktop.spec -- $appName
 
@@ -114,6 +130,10 @@ if ($LocalCudaRuntime) {
 }
 Copy-Item -LiteralPath $SettingsExe -Destination (Join-Path $out "cetoura-settings.exe")
 Copy-Item -LiteralPath $OverlayExe -Destination (Join-Path $out "cetoura-gpui-overlay.exe")
+Copy-Item -LiteralPath (Join-Path $stage.FullName 'cetoura-cli.exe') -Destination $out
+Copy-Item -LiteralPath (Join-Path $stage.FullName 'cetoura_native.dll') -Destination (Join-Path $out '_internal')
+& (Join-Path $out 'cetoura-cli-fallback.exe') --help | Out-Null
+if ($LASTEXITCODE) { throw "Fallback CLI smoke test failed" }
 & (Join-Path $out 'cetoura-cli.exe') --help | Out-Null
 if ($LASTEXITCODE) { throw "CLI smoke test failed" }
 if ($Trial) {
