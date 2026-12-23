@@ -321,15 +321,19 @@ impl Editor {
     fn received(&mut self, reply: Reply, cx: &mut Context<Self>) {
         if let Some(levels) = reply.patch.levels {
             self.records.waiting = false;
-            self.records.bands = reply
+            let bands = reply
                 .patch
                 .indices
                 .iter()
                 .copied()
                 .zip(reply.patch.bands)
                 .collect();
-            self.records.levels = reply.patch.indices.into_iter().zip(levels).collect();
-            cx.notify();
+            let levels = reply.patch.indices.into_iter().zip(levels).collect();
+            if self.records.bands != bands || self.records.levels != levels {
+                self.records.bands = bands;
+                self.records.levels = levels;
+                cx.notify();
+            }
             return;
         }
         if let Some(page) = reply.navigate {

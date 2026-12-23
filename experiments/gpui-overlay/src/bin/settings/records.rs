@@ -64,7 +64,10 @@ impl Editor {
             4 => (0xdc4949, "满幅"),
             _ => (0x199b78, "电平"),
         };
-        div().flex().items_center().gap(px(8.))
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
             .child(
                 el.h(px(7.)).rounded_full().bg(rgb(LINE)).child(
                     div()
