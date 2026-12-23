@@ -28,6 +28,17 @@ class ProfileTests(unittest.TestCase):
         self.data["asr_profiles"].append(self.row)
         self.data.update(asr_active="new-one", cleanup="local", pauses=False, repeats=True)
 
+    def test_fallback_is_scoped_to_each_online_profile(self):
+        self.data["asr_profiles"].append(dict(self.row, id="new-two", name="另一方案", fallback=False))
+        cfg, keys = prepare(self.cfg, self.data)
+        envfile.upsert(keys)
+        values = snapshot(cfg)
+        saved = deepcopy(cfg["asr_profiles"][2])
+        values["asr_profiles"][1]["fallback"] = False
+        updated, _ = prepare(cfg, values)
+        self.assertFalse(updated["asr_profiles"][1]["fallback"])
+        self.assertEqual(updated["asr_profiles"][2], saved)
+
     def test_save_reopen_and_delete(self):
         self.data.update(provider="qwen", llm_workspace="ws-text", llm_key="dummy-text", cleanup="api")
         before = deepcopy(self.data)

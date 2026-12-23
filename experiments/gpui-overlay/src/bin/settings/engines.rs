@@ -387,10 +387,17 @@ impl Editor {
                 })
                 .child(self.switch(
                     "服务失败后用本地模型重试",
-                    "关闭后只提示错误。",
+                    "仅影响当前方案。关闭后只提示错误。",
                     |s| &mut s.active_mut().fallback,
                     cx,
                 ));
+            if self.draft.active().fallback {
+                form = form
+                    .child(divider())
+                    .child("本地定稿引擎 · 全局")
+                    .child(hint("更改引擎会影响所有本地听写和在线失败重试。"))
+                    .child(self.local_engine(window, cx));
+            }
             if kind == "qwen_stream" {
                 form = form
                     .child(divider())

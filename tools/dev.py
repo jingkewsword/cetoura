@@ -61,11 +61,21 @@ def check(side):
     return dest
 
 
+def build_native():
+    project = GUI / "native"
+    subprocess.run(["cargo", "build", "--locked", "--release"], cwd=project, check=True)
+    meta = subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=project)
+    return Path(json.loads(meta)["target_directory"]) / "release"
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["python", *BINS, "full"])
+    parser.add_argument("mode", choices=["python", "native", *BINS, "full"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     ns = parser.parse_args()
+    if ns.mode == "native":
+        print(build_native())
+        return 0
     if ns.mode in BINS:
         if ns.args:
             parser.error("single-bin builds take no arguments")
@@ -87,7 +97,11 @@ def main():
     # Keep development files and both UI executables outside the source root.
     STAGE.mkdir(parents=True, exist_ok=True)
     os.environ["APPDATA"] = str(STAGE / "roaming")
-    from app import paths
+    from app import native, paths
+    if not any(a in ns.args for a in ("--help", "-h", "--check", "--wav", "--list-devices")):
+        native.lib = native.load(build_native())
+        if not native.lib:
+            raise SystemExit("Native component missing or incompatible")
     paths.base_dir = lambda: STAGE
     from app import main as host
     return host.main(ns.args)

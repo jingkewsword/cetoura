@@ -200,21 +200,14 @@ impl Editor {
             .child(section("听写完成后").child(output))
     }
 
-    pub(super) fn recognize(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let folder = self.field("model_dir", "本地听写模型目录", false, window, cx);
-        let threads = self.field("num_threads", "2", false, window, cx);
-        let profile = panel().child(row(
-            "当前运行状态",
-            format!("{} · {}", self.saved.profile, self.draft.status),
-            self.command("refresh_status", "刷新状态", cx),
-        ));
+    pub(super) fn local_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let details = match self.draft.backend.as_str() {
             "cuda06" => "千问 0.6B 约需 2 GiB 显存。CUDA 不可用时改用 CPU。",
             "cuda17" => "千问 1.7B 约需 4.3 GiB 显存。CUDA 不可用时改用 CPU。",
             "cpu" => "使用千问 0.6B INT8。缺少千问模型时改用快速模型。",
             _ => "使用 SenseVoice 快速定稿，不使用千问热词。",
         };
-        let engine = group()
+        group()
             .child(self.choices(
                 "backend",
                 |s| &mut s.backend,
@@ -241,7 +234,17 @@ impl Editor {
                     .child(hint(
                         "仅本地千问 CPU 定稿使用，包括从 CUDA 回退时。用逗号分隔，最多 256 字节。",
                     ))
-            });
+            })
+    }
+
+    pub(super) fn recognize(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let folder = self.field("model_dir", "本地听写模型目录", false, window, cx);
+        let threads = self.field("num_threads", "2", false, window, cx);
+        let profile = panel().child(row(
+            "当前运行状态",
+            format!("{} · {}", self.saved.profile, self.draft.status),
+            self.command("refresh_status", "刷新状态", cx),
+        ));
         let model = panel()
             .child(
                 group()
@@ -283,10 +286,12 @@ impl Editor {
             ));
         div()
             .child(section("引擎状态 · 应用后更新").child(profile))
-            .when(
-                self.draft.active().kind == "local" || self.draft.active().fallback,
-                |el| el.child(section("本地定稿引擎 · 全局").child(panel().child(engine))),
-            )
+            .when(self.draft.active().kind == "local", |el| {
+                el.child(
+                    section("本地定稿引擎 · 全局")
+                        .child(panel().child(self.local_engine(window, cx))),
+                )
+            })
             .child(section("本地模型与识别选项 · 全局").child(model))
     }
 

@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub(super) struct Records {
     pub levels: HashMap<usize, i32>,
+    pub bands: HashMap<usize, i32>,
+    pub waiting: bool,
     monitoring: bool,
     pub meter_visible: std::rc::Rc<std::cell::Cell<bool>>,
     rows: Vec<Value>,
@@ -26,7 +28,7 @@ impl Editor {
             && self.tools.question.is_none()
             && self.pending.is_none()
             && self.records.meter_visible.get();
-        if !visible && !self.records.monitoring {
+        if self.records.waiting || (!visible && !self.records.monitoring) {
             return;
         }
         let indices = if !visible {
@@ -37,7 +39,7 @@ impl Editor {
             vec![self.draft.device as usize]
         };
         self.records.monitoring = visible;
-        let _ = tools::send("levels", json!({"indices":indices}));
+        self.records.waiting = tools::send("levels", json!({"indices":indices})).is_ok();
     }
 
     pub(super) fn meter(&self, id: usize) -> Div {
@@ -54,13 +56,25 @@ impl Editor {
                 "等待输入"
             });
         }
-        el.h(px(7.)).rounded_full().bg(rgb(LINE)).child(
-            div()
-                .h_full()
-                .rounded_full()
-                .bg(rgb(0x199b78))
-                .w(px(n as f32 * 0.9)),
-        )
+        let (color, label) = match self.records.bands.get(&id).copied().unwrap_or(-1) {
+            0 => (0xb8c7dc, "无输入"),
+            1 => (0x96b7da, "偏低"),
+            2 => (0x199b78, "适中"),
+            3 => (0xe6aa2e, "偏高"),
+            4 => (0xdc4949, "满幅"),
+            _ => (0x199b78, "电平"),
+        };
+        div().flex().items_center().gap(px(8.))
+            .child(
+                el.h(px(7.)).rounded_full().bg(rgb(LINE)).child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(rgb(color))
+                        .w(px(n.clamp(0, 100) as f32 * 0.9)),
+                ),
+            )
+            .child(div().w(px(44.)).text_size(px(12.)).child(label))
     }
 
     pub(super) fn record_response(&mut self, patch: &mut protocol::Patch) {

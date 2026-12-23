@@ -427,6 +427,7 @@ pub struct Patch {
     pub history_text: Option<String>,
     pub inventory: Option<Vec<serde_json::Value>>,
     pub levels: Option<Vec<i32>>,
+    pub bands: Vec<i32>,
     pub indices: Vec<usize>,
     pub overview: Option<Vec<String>>,
     pub imported_words: Option<String>,

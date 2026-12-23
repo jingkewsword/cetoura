@@ -585,7 +585,8 @@ class NativeSettings:
                     ids = [self.devices[i][1] for i in indices if type(i) is int and 0 <= i < len(self.devices)]
                     levels = self.meters.request(ids)
                     try:
-                        self._send(proc, dict(ok=True, message="", patch=dict(levels=levels, indices=indices)))
+                        self._send(proc, dict(ok=True, message="", patch=dict(levels=levels, indices=indices,
+                            bands=[self.meters.bands.get(d, -1) for d in ids])))
                     except (OSError, ValueError):
                         self.meters.stop()
                     return

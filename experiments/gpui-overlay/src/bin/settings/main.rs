@@ -320,6 +320,14 @@ impl Editor {
 
     fn received(&mut self, reply: Reply, cx: &mut Context<Self>) {
         if let Some(levels) = reply.patch.levels {
+            self.records.waiting = false;
+            self.records.bands = reply
+                .patch
+                .indices
+                .iter()
+                .copied()
+                .zip(reply.patch.bands)
+                .collect();
             self.records.levels = reply.patch.indices.into_iter().zip(levels).collect();
             cx.notify();
             return;
@@ -1096,7 +1104,7 @@ fn main() -> std::io::Result<()> {
                         cx.spawn(async move |this, cx| {
                             loop {
                                 cx.background_executor()
-                                    .timer(Duration::from_millis(170))
+                                    .timer(Duration::from_millis(32))
                                     .await;
                                 if this.update(cx, |s, _| s.poll_meters()).is_err() {
                                     break;
