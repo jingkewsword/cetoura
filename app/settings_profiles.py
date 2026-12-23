@@ -295,14 +295,21 @@ def prepare(cfg, values, *, validate=True):
     result.update(asr_profiles=profiles, asr_active=active["id"], smart_slots=_slots(values.get("smart_slots", [])))
     result = cleanup.activate_profile(result)
     if validate:
-        if active.get("folder") and not api.local_files(result):
-            raise ValueError("本地目录缺少模型文件或 tokens.txt。")
-        if active.get("key_ref") and active["key_ref"] not in keys and not api.credential(active):
-            raise ValueError("请重新填写听写 API Key。")
-        if smart and not result["llm_provider"]:
-            raise ValueError("请在「文字整理 → 配置服务」明确选择本机模型或在线服务。")
-        if check:
-            editor = llm.PostEditor(dict(result, llm_enabled=True, llm_task="format"))
-            if not editor.model or (editor.key_ref not in pending and not editor.available()):
-                raise ValueError("请检查整理服务的模型名称和 API Key。")
+        validate_active(result, active, keys, pending)
     return result, keys | pending
+
+
+def validate_active(result, active, keys=(), pending=()):
+    """设置应用和托盘选择已保存方案共用。"""
+    smart = cleanup.mode_for(active) in ("api", "preview")
+    check = result.get("llm_enabled") or smart
+    if active.get("folder") and not api.local_files(result):
+        raise ValueError("本地目录缺少模型文件或 tokens.txt。")
+    if active.get("key_ref") and active["key_ref"] not in keys and not api.credential(active):
+        raise ValueError("请重新填写听写 API Key。")
+    if smart and not result["llm_provider"]:
+        raise ValueError("请在「文字整理 → 配置服务」明确选择本机模型或在线服务。")
+    if check:
+        editor = llm.PostEditor(dict(result, llm_enabled=True, llm_task="format"))
+        if not editor.model or (editor.key_ref not in pending and not editor.available()):
+            raise ValueError("请检查整理服务的模型名称和 API Key。")

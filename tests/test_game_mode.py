@@ -231,27 +231,28 @@ class ManualGameModeTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "Windows tray")
     def test_real_menu_item_sends_toggle_and_tracks_checkmark(self):
-        with patch("pystray.Icon") as icon:
-            tray.build(self.c)
-            from pystray import Menu
-            items = icon.call_args.args[3].items
-            item, settings, about, gap, quit_item = items[-5:]
-            self.assertIs(gap, Menu.SEPARATOR)
-            self.assertEqual([settings.text, about.text, quit_item.text], ["设置…", "关于鲸尾", "退出"])
-            self.assertIn("游戏模式", item.text)
-            self.engine.cfg = dict(final_backend="cpu")
-            self.assertFalse(item.enabled)
-            self.assertIn("仅本地 CUDA", item.text)
-            self.engine.cfg = self.c.cfg
-            self.assertTrue(item.enabled)
-            self.assertFalse(item.checked)
-            item(self.c.tray)
-            self.c.poll()
-            self.wait(lambda: not self.c.game._switching)
-            self.assertTrue(item.checked)
-            self.assertIn("已暂停", item.text)
-            with patch.object(self.c, "open_settings") as open_settings:
-                settings(self.c.tray)
-                about(self.c.tray)
-                self.c.poll()
-                self.assertEqual([c.args for c in open_settings.call_args_list], [(), ("about",)])
+        from types import SimpleNamespace
+
+        c = self.c
+        c.capturing_key = c._partial_busy = False
+        c.last_dictation = c.last_output = ""
+        c._last_output_until = c._temporary = None
+        c.native_settings = c.workbench = SimpleNamespace(
+            process=None, busy=False, question=None, in_quick=False, trial_cancel=None, review=None)
+
+        def game_item():
+            models = next(row for row in tray.menu_for(c) if row.text == "本机模型")
+            return next(row for row in models.submenu if "游戏模式" in row.text)
+
+        self.engine.cfg = dict(final_backend="cpu")
+        self.assertFalse(game_item().enabled)
+        self.assertIn("仅本地 CUDA", game_item().text)
+        self.engine.cfg = c.cfg
+        item = game_item()
+        self.assertTrue(item.enabled)
+        self.assertFalse(item.checked)
+        item(c.tray)
+        c.poll()
+        self.wait(lambda: not c.game._switching)
+        self.assertTrue(game_item().checked)
+        self.assertIn("已暂停", game_item().text)

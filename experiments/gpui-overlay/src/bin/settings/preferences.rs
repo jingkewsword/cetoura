@@ -474,6 +474,7 @@ impl Editor {
             .child(divider())
             .child(self.clear_records_row(cx));
         let logs = panel().child(self.switch("记录运行日志","应用后生效。每份最多 1 MiB，保留三份旧文件。",|s|&mut s.runtime_log,cx)).child(self.command("diagnose","生成诊断报告",cx))
+            .child(self.command("open_log_file", "打开日志文件", cx))
             .child(path_row(
                 "运行日志",
                 &d.log_path,

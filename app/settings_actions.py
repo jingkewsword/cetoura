@@ -184,6 +184,13 @@ def run_action(controller, action, values, background, progress, answer=None, ca
         return "已更新档位说明。", {"prompt_preview": prompt_preview(values)}
     if action == "timing_summary":
         return background(lambda: (controller.timings.report(), {}))
+    if action == "open_log_file":
+        path = paths.log_path()
+        privacy.ensure_safe(path)
+        if not path.is_file():
+            raise ValueError("尚无运行日志，请先开启记录运行日志。")
+        os.startfile(str(path))
+        return "已打开运行日志。", {}
     if action in ("open_timing", "open_logs"):
         directory = timing.path().parent
         privacy.ensure_safe(directory)

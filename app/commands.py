@@ -28,6 +28,10 @@ class Commands:
                 self._cli_job = None
                 reply.put(result)
             return
+        if cmd == "tray_action":
+            from .tray_actions import dispatch
+            dispatch(self, payload)
+            return
         if cmd == "overlay_exit":
             if payload is self.overlay:
                 log.warning("GPUI 浮窗已断开，切换到兼容浮窗")
