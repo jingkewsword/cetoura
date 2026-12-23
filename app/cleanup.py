@@ -66,15 +66,17 @@ def select(profile, cleanup, pauses, repeats):
 
 
 def local_edit(text, profile):
+    """每次只传一段原话。说话人、时间轴和段落元数据由调用方保留。"""
     if profile.get("clean_pauses"):
         return clean_pauses(text, repeats=bool(profile.get("clean_repeats")))
     return clean_repeats(text) if profile.get("clean_repeats") else text
 
 
 def before_model(text, profile):
-    if profile.get("smart", {}).get("task") == "format":
+    smart = profile.get("smart", {})
+    if smart.get("task") == "format" or not smart.get("fillers", True):
         return text
-    return local_edit(text, dict(profile, clean_pauses=profile.get("prefer_pauses", False) and profile.get("smart", {}).get("fillers", True),
+    return local_edit(text, dict(clean_pauses=profile.get("prefer_pauses", False),
                                  clean_repeats=profile.get("prefer_repeats", False)))
 
 

@@ -7,7 +7,7 @@ from .text_spans import QUOTES
 _COMMA = r"[，,][ \t]*"
 _OPENING = re.compile(rf"(^|[。！？；!?;\n])([ \t]*)(?:嗯{_COMMA})?(?:呃+{_COMMA})+(?!嗯|啊|呃)(?=\w)")
 _GAP = re.compile(r"([，,。][ \t]*)((?:(?:嗯|啊|呃+)[，,。][ \t]*)*)")
-_BREAK = re.compile(r"[，,。！？；：!?;:\n…]")
+_BREAK = re.compile(r"[，,。！？；：!?;:\r\n…]")
 # 只有前文明显尚缺宾语或后文时，才处理没有两侧逗号的填充音。
 _INLINE = re.compile(
     rf"(我觉得|我想把|我们把|先把|需要把|然后把|准备把|改成|换成)"
@@ -90,11 +90,39 @@ def _connected(left: str, right: str, period: bool, filler: bool) -> bool:
     return False
 
 
+# 只处理句号附近两侧互相约束的搭配。“这些”也可独立作宾语，
+# “理解”后也可能另起一问，不能仅凭左边的词决定。
+_REFERENT = r"[这那](?:些|[个种项]|[几一二两三四五六七八九十\d]{1,3}[个种项])"
+_NOUN = re.compile(r"(?:信息|数据|材料|资料|内容|参数|记录|条件|要求|结果|问题|细节)")
+_TOPIC = re.compile(rf"(?:那|那么|还有|另外|我觉得|我认为|比如)?{_REFERENT}"
+                    r"(?:可选|默认|配置|高级|必填|必选|新增|自定义)?"
+                    r"(?:选项|参数|字段|功能|按钮|设置|步骤|条目|方案)")
+_COGNITION = re.compile(r"(?:没能?|难以|不能|不太能|很难|不容易|想要?|需要)(?:马上|立刻|直接|完全|一下子)?"
+                        r"(?:理解|明白|弄清楚?|看懂|听懂|搞清楚?)$")
+_INDIRECT = re.compile(rf"(?:[我你他她]们?的?)?{_REFERENT}[\u4e00-\u9fff]{{1,6}}"
+                       r"(?:是[做干指]?什么|有什么|怎么|如何|指的|到底是)")
+_ACTIONS = ("的判断", "的分析", "的处理", "的识别", "的理解", "的描述", "的解释")
+
+
+def _phrase_break(left: str, right: str, following: str) -> bool:
+    if right.startswith(_ACTIONS):
+        return len(left) >= 2 and not left.endswith(("了", "吗", "呢", "吧", "啊", "的"))
+    if left.endswith(("这些", "那些")):
+        # “我只选这些。数据？”可能是另一个问题。
+        return bool(_NOUN.fullmatch(right) and not following.startswith(("?", "？", "!", "！"))
+                    and not left[:-2].endswith(("就", "是", "只选", "只要", "只有", "只剩")))
+    if _TOPIC.fullmatch(left):
+        return right.startswith(("得有", "得加", "得给", "得配", "得写", "得标", "得附"))
+    verb = _COGNITION.search(left)
+    return bool(verb and not left[:verb.start()].endswith(("不", "别", "没")) and _INDIRECT.match(right))
+
+
 def _close_gap(match: re.Match) -> str:
     text = match.string
     # 限制检查范围，避免听写很长时反复扫描整段。
     left = _BREAK.split(text[max(0, match.start() - 12):match.start()])[-1].strip()
-    right = _BREAK.split(text[match.end():match.end() + 12], 1)[0].strip()
+    tail = text[match.end():match.end() + 16]
+    right = _BREAK.split(tail, 1)[0].strip()
     if not left or not right or not left[-1].isalnum() or not right[0].isalnum():
         return match[0]
     if right in ("不", "别", "没", "是", "对") or right.startswith(_THINK + ("嗯", "啊", "呃")):
@@ -109,6 +137,17 @@ def _close_gap(match: re.Match) -> str:
     if right in _REPLY and (match[2] or match[1][0] == "。"):
         return match[0]
     period = "。" in match[0]
+    if period:
+        # 说话人标签不是后半句。仅看当前行，时间段由调用者分开传入。
+        following = tail[len(right):].lstrip(" \t")
+        if following.startswith(("：", ":")):
+            return match[0]
+        if _phrase_break(left, right, following):
+            return ""
+        # 名词化的动作又以动词起句，只软化断点，不删掉前一种说法。
+        if (left.endswith(_ACTIONS) and len(right) > 3
+                and right.startswith(("去" + left[-2:], "来" + left[-2:]))):
+            return "，"
     if _connected(left, right, period, bool(match[2])):
         return ""
     # 句首的“嗯”可能是答复。分句之间只移除填充音，留下逗号。
@@ -135,11 +174,24 @@ _RESTART = re.compile(
     r"(能不能|可不可以|要不要|(?<![\w、])(?:是不是|我觉得|我认为|我想说|我的意思是|我想(?=[，,])|我们|咱们|然后|就是|因为|但是))"
     rf"(?:[，, \t]*\1)+(?=(?:{_COMMA})?(?!{_PARTICLES}(?!\w))\w)"
 )
+# 跨句号只折叠尚未成句的完全相同起句。问句、完整答复和独立强调保留。
+_BROKEN_START = re.compile(
+    r"(?:^|(?<=[，,。！？；!?;\r\n]))(我觉得|我认为|我想说|我的意思是|我们需要|我们应该|我希望)"
+    r"(?:。[ \t]*\1)+(?=先|再|应该|需要|可以|要把|把|这个|这样|这是|的是|我们|如果)"
+)
+# 两种否定的程度不同，保留两遍说法，只显出改口位置。
+_HESITATION = re.compile(r"(?<![不并没])不能(马上|立刻|直接|完全)(?=不太能\1(?:理解|明白|确认|判断|决定|接受|确定))")
+# 在清除句首犹豫音前检查“名词 + 犹豫 + 同类名词 + 用途”。保留两个名词。
+_RENAMING = re.compile(
+    rf"([\u4e00-\u9fff])([窗框栏页板图表])。[ \t]*呃+{_COMMA}"
+    r"(?=[小大新旧主副][\u4e00-\u9fff]{0,2}\2(?:来|用来)(?:显示|提示|展示|提醒|预览|说明|记录|标记|呈现))"
+)
 # 长段重复要求整段完全一致，不猜测相似句、数字、专名或改口。
 _DUPLICATE = re.compile(r"(?<!\w)([\u4e00-\u9fff]{8,64}?)(?:[，,。 \t]*\1)+(?=$|[，,。\r\n])")
 
 
 def _deduplicate(chunk: str) -> str:
+    chunk = _BROKEN_START.sub(r"\1", chunk)
     chunk = _DUPLICATE.sub(r"\1", chunk)
     chunk = _STUTTER.sub(r"\1", chunk)
     chunk = _PREFERENCE.sub(r"\g<before>我", chunk)
@@ -166,8 +218,10 @@ def clean_pauses(text: str, *, repeats: bool = False) -> str:
     """清理停顿，可选择同时移除重复。"""
     parts = QUOTES.split(text)
     for i in range(0, len(parts), 2):
-        chunk = _OPENING.sub(r"\1\2", parts[i])
+        chunk = _RENAMING.sub(r"\1\2，", parts[i])
+        chunk = _OPENING.sub(r"\1\2", chunk)
         chunk = _INLINE.sub(r"\1", chunk)
+        chunk = _HESITATION.sub(r"不能\1，", chunk)
         # 连句前先处理起句，免得“我觉得，我们，我们…”失去起句边界。
         if repeats:
             chunk = _deduplicate(chunk)
