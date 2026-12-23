@@ -14,6 +14,10 @@ class Commands:
     _cli_job = None
 
     def handle(self, cmd: str, payload) -> None:
+        if cmd == "open_meeting":
+            from .meeting_panel import open_window
+            open_window(self)
+            return
         if cmd == "cli":
             from .control_host import dispatch
             dispatch(self, *payload)

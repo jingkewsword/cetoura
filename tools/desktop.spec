@@ -15,7 +15,7 @@ for package in ("sherpa_onnx", "sounddevice", "pystray", "pypinyin"):
     binaries.extend(libs)
     hidden.extend(imports)
 gui = Analysis([str(root / "launcher.py")], pathex=[str(root)], binaries=binaries, datas=datas,
-               hiddenimports=hidden, excludes=["tkinter"])
+               hiddenimports=hidden)
 desktop = EXE(PYZ(gui.pure), gui.scripts, [], exclude_binaries=True, name=name,
               console=False, icon=icon)
 

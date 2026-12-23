@@ -1297,6 +1297,8 @@ class Controller(Commands, ModelLifecycle):
 
     # -- 退出 ----------------------------------------------------------
     def quit(self) -> None:
+        if getattr(self, "_meeting", None):
+            self._meeting.quit.set()
         self.drop_retry()
         self.game.watch.stop()
         self._sample.finish("quit")
