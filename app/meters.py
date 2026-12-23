@@ -38,7 +38,6 @@ class Preview:
         self.lib.meter_free(self.ptr)
 
 
-
 class Meters:
     def __init__(self):
         self.streams = {}
@@ -88,6 +87,16 @@ class Meters:
                 with self.lock:
                     now = time.monotonic()
                     if device not in self.wanted:
+                        continue
+                    # System default and its numbered row may refer to one exclusive endpoint.
+                    default = self.streams.get(None)
+                    if (device is not None and isinstance(default, Preview) and
+                            device == getattr(default.stream, "device", None)):
+                        if self.streams.get(device) is not None:
+                            self._close(device)
+                        self.streams[device] = None
+                        self.levels[device] = self.levels.get(None, -2)
+                        self.bands[device] = self.bands.get(None, -1)
                         continue
                     current = self.streams.get(device)
                     if isinstance(current, Preview):

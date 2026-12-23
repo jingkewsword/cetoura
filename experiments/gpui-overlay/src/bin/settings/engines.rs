@@ -395,7 +395,7 @@ impl Editor {
                 form = form
                     .child(divider())
                     .child("本地定稿引擎 · 全局")
-                    .child(hint("更改引擎会影响所有本地听写和在线失败重试。"))
+                    .child(hint("下方引擎供所有本地方案共用。在线失败重试固定使用快速 CPU。"))
                     .child(self.local_engine(window, cx));
             }
             if kind == "qwen_stream" {

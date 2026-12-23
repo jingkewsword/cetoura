@@ -148,7 +148,7 @@ impl Drop for Block {
     }
 }
 unsafe fn allocate(bytes: &[u8]) -> Option<Block> {
-    let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+    let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
     if h.is_null() {
         return None;
     }

@@ -9,9 +9,12 @@ def load(folder):
         dll = ct.CDLL(str(Path(folder).resolve() / "cetoura_native.dll"))
         if dll.cetoura_abi() != 8:
             return None
+        dll.meter_callback.restype = ct.c_int
+        dll.meter_free.restype = None
         dll.meter_new.restype = ct.c_void_p
         dll.meter_read.argtypes = dll.meter_free.argtypes = [ct.c_void_p]
         dll.meter_read.restype = ct.c_uint64
+        dll.editor_identity.argtypes = [ct.c_void_p, ct.POINTER(ct.c_int), ct.POINTER(ct.c_bool)]
         dll.current_target.argtypes = [ct.POINTER(ct.c_size_t)]
         dll.current_target.restype = ct.c_bool
         dll.edit_message.argtypes = [ct.c_void_p, ct.c_uint, ct.c_size_t, ct.c_ssize_t, ct.POINTER(ct.c_size_t)]

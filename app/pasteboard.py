@@ -125,7 +125,7 @@ def _unicode():
 
 
 def _allocate(data: bytes):
-    handle = wt.HANDLE(kernel.GlobalAlloc(2, len(data)))
+    handle = wt.HANDLE(kernel.GlobalAlloc(0x42, len(data)))
     if not handle:
         raise OSError("分配失败")
     try:

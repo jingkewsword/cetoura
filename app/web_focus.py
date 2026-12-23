@@ -6,6 +6,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
+from . import native
 from .winutil import InputIssue, input_target
 
 _ptr = ct.c_void_p
@@ -78,6 +79,14 @@ def _identity(client):
         custom = kind not in (50004, 50030)
         if custom and kind not in (50020, 50025, 50026, 50033):
             return InputIssue.BLOCKED
+        if native.lib:
+            ids, writable = (ct.c_int * 64)(), ct.c_bool()
+            count = native.lib.editor_identity(element, ids, ct.byref(writable))
+            if count < 0:
+                return InputIssue.READ_ONLY
+            if not 0 < count <= len(ids):
+                return InputIssue.UNAVAILABLE
+            return Focus(tuple(ids[:count]), writable.value, custom)
         writable = _writable(element)
         if writable is False:
             return InputIssue.READ_ONLY
