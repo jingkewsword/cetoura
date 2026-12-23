@@ -15,6 +15,9 @@ class Commands:
 
     def handle(self, cmd: str, payload) -> None:
         if cmd == "open_meeting":
+            from . import tray_actions
+            if not tray_actions.enabled(self, tray_actions.choice(self, cmd)):
+                return
             from .meeting_panel import open_window
             open_window(self)
             return

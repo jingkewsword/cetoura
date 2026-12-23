@@ -132,11 +132,40 @@ class Meeting(unittest.TestCase):
     def test_open_command_reuses_host(self):
         from app.commands import Commands
         c = SimpleNamespace()
-        with patch.object(ui, "Host") as host:
+        with patch.object(ui, "Host") as host, patch("app.tray_actions.enabled", return_value=True), \
+                patch("app.tray_actions.choice"):
             Commands.handle(c, "open_meeting", None)
             Commands.handle(c, "open_meeting", None)
             host.assert_called_once_with(c)
             self.assertEqual(host.return_value.show.set.call_count, 2)
+
+    def test_local_rules_stay_inside_one_timed_speaker(self):
+        texts = ["复核这些。", "数据，如果通过再发布。", "复核这些。数据，如果通过再发布。", "我觉得。我觉得先等等。"]
+        rows = [(i, None, None, str(i), t, t, str(i)) for i,t in enumerate(texts)]
+        with patch.object(m.cleanup, "local_edit", side_effect=AssertionError):
+            self.assertIs(m.formatted(rows, {}), rows)
+        pauses = m.formatted(rows, dict(clean_pauses=True))
+        repeats = m.formatted(rows, dict(clean_repeats=True))
+        self.assertEqual(pauses[:2], rows[:2])
+        self.assertEqual(pauses[2][5], "复核这些数据，如果通过再发布。")
+        self.assertEqual(repeats[2], rows[2])
+        self.assertEqual(repeats[3][5], "我觉得先等等。")
+        self.assertEqual(m.export(pauses, "原稿"), m.export(rows, "原稿"))
+        self.assertNotIn("00:00", m.export(pauses, "校对稿"))
+
+    def test_long_local_silence(self):
+        # More than one hour without a large in-memory fixture.
+        with wave.open(str(self.wav), "wb") as f:
+            f.setparams((1, 2, 8000, 0, "NONE", ""))
+            for _ in range(121):
+                f.writeframesraw(bytes(8000*30*2))
+        self.db = m.create(self.root, self.wav)
+        with patch.object(m, "AsrEngine") as engine:
+            engine.return_value.decode_segment.return_value = ""
+            self.run_job(False)
+            with m.project(self.db) as (con, info):
+                self.assertEqual(info["cursor"], 3630 * 8000)
+                self.assertEqual(m.lines(con)[-1][2], 3630000)
 
     def test_changed_reference(self):
         self.wav.write_bytes(b"changed")
@@ -168,6 +197,16 @@ class Meeting(unittest.TestCase):
             with patch.object(ui.simpledialog, "askstring", side_effect=["小李", "未确认。"]):
                 panel.edit()
             self.assertIn("小李", panel.render("校对稿"))
+            with patch("winsound.PlaySound") as play:
+                event = SimpleNamespace(x=1, y=1)
+                with patch.object(panel.table, "identify_column", return_value="#1"), \
+                        patch.object(panel.table, "identify_row", return_value="1"):
+                    panel.play(event)
+                for _ in range(50):
+                    if play.called:
+                        break
+                    time.sleep(.01)
+                self.assertTrue(play.call_args.args[0].startswith(b"RIFF"))
             panel.table.focus("1")
             with patch.object(ui.filedialog, "asksaveasfilename", return_value=str(self.root / "result.srt")):
                 panel.output("字幕")
@@ -175,6 +214,38 @@ class Meeting(unittest.TestCase):
             controller.cfg["asr_profiles"] = [self.p]
             panel.refresh()
             self.assertEqual(panel.provider.current(), 0)
+            controller.cfg["asr_profiles"] = [dict(self.p, kind="qwen_message", online_hotwords="私有",
+                                                   disfluency_removal_enabled=True)]
+            panel.refresh(m.create(self.root, self.wav))
+            panel.provider.current(1)
+            panel.words.set("会议")
+            with patch.object(ui.messagebox, "askyesno", return_value=False), patch.object(panel, "enqueue") as enqueue:
+                panel.start()
+                enqueue.assert_not_called()
+            with patch.object(ui.messagebox, "askyesno", return_value=True), patch.object(m, "transcribe") as asr:
+                panel.start()
+                for _ in range(100):
+                    panel.poll()
+                    if not panel.stops:
+                        break
+                    time.sleep(.01)
+                opts = asr.call_args.args[3]
+                self.assertTrue(opts["cloud"])
+                self.assertEqual(opts["words"], {})
+                self.assertNotIn("disfluency_removal_enabled", opts)
+                self.assertEqual(controller.cfg["asr_active"], "local")
+            with m.project(panel.current) as (con, info):
+                info.update(pending="expired", cursor=480000)
+                m.save(con, info)
+            with patch.object(ui.messagebox, "askyesno", side_effect=[False, True]):
+                panel.recover()
+                with m.project(panel.current) as (_, info):
+                    self.assertEqual(info["pending"], "expired")
+                panel.recover()
+                self.assertNotIn("pending", panel.info)
+                self.assertEqual(panel.info["cursor"], 480000)
+                self.assertFalse(panel.stops)
+            panel.refresh(self.db)
             self.assertNotIn("小李", panel.render("原稿"))
             with patch.object(ui.messagebox, "askyesno", return_value=True):
                 panel.remove()

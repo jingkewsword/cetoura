@@ -9,7 +9,7 @@ from contextlib import closing, contextmanager
 
 import numpy as np
 
-from . import online_asr
+from . import cleanup, online_asr
 from .asr import AsrEngine
 from .meeting_cloud import Filetrans, MeetingError
 from .segments import chunks
@@ -19,6 +19,8 @@ SCENES = {"访谈": "提问，回答，追问", "周会": "进展，风险，下
 
 
 def stamp(ms):
+    if ms is None:
+        return ""
     return f"{ms//3600000:02}:{ms//60000%60:02}:{ms//1000%60:02},{ms%1000:03}"
 
 
@@ -134,7 +136,10 @@ def transcribe(db, cfg, profile, options, stop, busy, report):
                 task = info["pending"]
                 report("查询百炼任务 " + task)
                 sentences, usage = remote.result(task, check)
-                rows = [(offset + s["begin_time"], offset + s["end_time"],
+                def absolute(value):
+                    return offset + value if isinstance(value, int) and value >= 0 else None
+
+                rows = [(absolute(s.get("begin_time")), absolute(s.get("end_time")),
                          f"段{len(info['tasks'])+1} · 发言人{s['speaker_id']+1}" if "speaker_id" in s else "",
                          s["text"]) for s in sentences]
                 info["tasks"].append([info.pop("pending"), usage])
@@ -171,6 +176,12 @@ def correct(con, idx, name, text):
     con.commit()
 
 
+def formatted(rows, profile):
+    if not (profile.get("clean_pauses") or profile.get("clean_repeats")):
+        return rows
+    return [(*row[:5], cleanup.local_edit(row[5], profile), row[6]) for row in rows]
+
+
 def export(rows, kind, highlights=()):
     out = []
     for idx, start, end, speaker, raw, edited, original in rows:
@@ -183,9 +194,12 @@ def export(rows, kind, highlights=()):
             continue
         label = (speaker + "  ") if speaker else ""
         if kind == "字幕":
+            if start is None or end is None:
+                raise MeetingError("缺少起止时间，无法完整导出字幕。请先导出文本。")
             out.append(f"{len(out)+1}\n{stamp(start)} --> {stamp(end)}\n{label}{text}\n")
         else:
-            out.append(f"[{stamp(start)}] {label}{text}")
+            prefix = f"[{stamp(start)}] " if start is not None else ""
+            out.append(f"{prefix}{label}{text}")
     return "\n".join(out)
 
 

@@ -193,6 +193,26 @@ class TrayTests(unittest.TestCase):
         c.apply_settings.assert_called_once()
         self.assertNotIn("https", str(tray.menu_for(c)))
 
+    def test_message_switch_and_stale_meeting(self):
+        c = self.c
+        profile = dict(id="msg", name="Message", kind="qwen_message", region="北京", workspace="",
+                       intermediate_result_enabled=True, disfluency_removal_enabled=False,
+                       key_ref="CETOURA_ASR_" + "A"*32)
+        c.cfg["asr_profiles"].append(profile)
+        with patch.object(online_asr, "credential", return_value="synthetic"):
+            self.select(self.find("切换", "Message"))
+        applied = c.apply_settings.call_args.args[0]
+        self.assertTrue(online_asr.streaming(applied))
+        self.assertEqual(online_asr.live_parameters(online_asr.active(applied)),
+                         dict(intermediate_result_enabled=True, disfluency_removal_enabled=False))
+        row = self.find("会议")
+        with patch("app.meeting_panel.open_window") as opened:
+            with patch.object(c.workbench, "busy", True):
+                self.select(row)
+            opened.assert_not_called()
+            self.select(self.find("会议"))
+            opened.assert_called_once_with(c)
+
     def test_save_error_and_invalid_profile_do_not_report_success(self):
         c = self.c
         c.apply_settings.side_effect = OSError("synthetic error")

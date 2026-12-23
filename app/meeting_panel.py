@@ -47,9 +47,11 @@ class Host:
 
         tick()
         root.mainloop()
+        del tick  # break the self-referencing callback while still on the Tcl thread
         # Release Tk references on their owning thread.
         root.report_callback_exception = None
         panel.raw = panel.label = panel.words = panel.people = panel.share = None
+        panel.pauses = panel.repeats = None
         panel.root = panel.table = panel.projects = panel.scene = panel.provider = None
 
 
@@ -85,6 +87,7 @@ class Panel:
         self.projects = ttk.Combobox(top, width=46, state="readonly")
         self.projects.pack(side="left", fill="x", expand=True)
         self.projects.bind("<<ComboboxSelected>>", lambda _: self.load(self.files[self.projects.current()]))
+        button(top, "刷新方案", lambda: self.refresh(self.current))
         button(top, "项目详情", self.detail)
         button(top, "删除项目", self.remove)
         config = bar()
@@ -105,6 +108,13 @@ class Panel:
         ttk.Entry(rules, textvariable=self.words, width=32).pack(side="left", expand=True, fill="x")
         button(rules, "本机摘录", lambda: self.notes(False))
         button(rules, "模型摘录…", lambda: self.notes(True))
+        formatting = bar()
+        self.pauses = tk.BooleanVar()
+        self.repeats = tk.BooleanVar()
+        ttk.Checkbutton(formatting, text="修复误断", variable=self.pauses).pack(side="left")
+        ttk.Checkbutton(formatting, text="收起重复起句", variable=self.repeats).pack(side="left")
+        button(formatting, "应用本机规则", self.apply_rules)
+        ttk.Label(formatting, text="逐句作用于校对稿和摘录，关闭两项可还原。").pack(side="left")
         self.label = tk.StringVar()
         ttk.Label(bar(), textvariable=self.label, wraplength=880).pack(anchor="w")
         area = ttk.Frame(root)
@@ -125,6 +135,7 @@ class Panel:
         actions = bar()
         button(actions, "校对 / 改名", self.edit)
         button(actions, "查看纪要", self.view)
+        button(actions, "处理失败任务", self.recover)
         for kind in ("原稿", "校对稿", "字幕", "纪要"):
             button(actions, "导出" + kind, lambda k=kind: self.output(k))
         ttk.Label(bar(), text="仅引用单声道 PCM WAV · 项目和文字明文保存在本机 · 关窗继续，退出鲸尾后手动续转").pack(anchor="w")
@@ -163,7 +174,10 @@ class Panel:
     def load(self, db):
         self.current = db
         with m.project(db) as (con, info):
-            self.rows = {str(row[0]): row for row in m.lines(con)}
+            rules = info.get("rules", {})
+            self.pauses.set(rules.get("clean_pauses", False))
+            self.repeats.set(rules.get("clean_repeats", False))
+            self.rows = {str(row[0]): row for row in m.formatted(m.lines(con), rules)}
         self.table.delete(*self.table.get_children())
         for key, (_, start, _, name, _, text, _) in self.rows.items():
             self.table.insert("", "end", iid=key, values=(m.stamp(start), name, text))
@@ -194,7 +208,7 @@ class Panel:
         if self.current:
             with m.project(self.current) as (_, info):
                 messagebox.showinfo("本机项目与远端任务", f"{self.current}\n{info['path']}\n"
-                                    + json.dumps([info.get("pending"), info["tasks"]], ensure_ascii=False),
+                                    + json.dumps([info.get("pending"), info["tasks"], info.get("abandoned", [])], ensure_ascii=False),
                                     parent=self.root)
 
     def remove(self):
@@ -204,6 +218,22 @@ class Panel:
             self.current.unlink()
             self.status.pop(self.current, None)
             self.refresh()
+
+    def recover(self):
+        self.ready()
+        with m.project(self.current) as (con, info):
+            task = info.get("pending")
+            if not task:
+                raise m.MeetingError("没有待处理的远端任务")
+            if not messagebox.askyesno("放弃原任务并保留已完成片段？",
+                    f"当前片任务号 {task}。请先在百炼核实任务确实失败、未被受理或已过期。"
+                    "仅断网或查询超时请直接续转。放弃不会取消云端任务，再次续转将重新提交该片，可能重复计费。"
+                    "确定已核对并放弃原任务？", parent=self.root, default="no"):
+                return
+            info.setdefault("abandoned", []).append([info["cursor"], info.pop("pending")])
+            m.save(con, info)
+        self.status[self.current] = "已放弃当前片的远端任务。未重新上传。"
+        self.load(self.current)
 
     def start(self):
         self.ready()
@@ -230,14 +260,17 @@ class Panel:
                 task = simpledialog.askstring("提交状态未知", "核对控制台后输入本段原任务号，不会重新提交", parent=self.root)
                 if not task or not task.strip():
                     return
+                if not task.strip().replace("-", "").replace("_", "").isalnum() or not task.isascii():
+                    raise m.MeetingError("请输入有效的原任务号")
                 with m.project(db) as (con, info):
                     info["pending"] = task.strip()
                     self.info["pending"] = info["pending"]
                     m.save(con, info)
+            prices = "1.094 / 3.427" if p.get("region") == "新加坡" else "0.8 / 2.7"
             if not messagebox.askyesno("允许本次上传和计费？",
-                    f"向百炼 {p.get('region', '北京')} Filetrans 发送未提交的音频，按输入输出 Token 计费。\n"
+                    f"向百炼 {p.get('region', '北京')} Filetrans 发送未提交的音频，每百万输入 / 输出 Token 参考价 {prices} 元。\n"
                     f"热词：{'，'.join(words) or '不发送'}。每段最多 90 分钟，分人编号跨段独立。\n"
-                    "临时存储 48 小时，结果链接 24 小时。暂停或删除不能撤回上传或停止远端计费。"
+                    "每片小于 1 GB，临时存储 48 小时，结果链接 24 小时。暂停或删除不能撤回上传或停止远端计费。"
                     "请确认录音和上传已获授权。", parent=self.root, default="no"):
                 return
         self.enqueue(lambda stop, report: m.transcribe(db, cfg, p, opts, stop, self.busy, report))
@@ -245,6 +278,13 @@ class Panel:
     def busy(self):
         return (self.controller.state != "idle" or getattr(self.controller, "_cli_job", None) is not None
                 or getattr(getattr(self.controller, "workbench", None), "busy", False))
+
+    def apply_rules(self):
+        self.ready()
+        with m.project(self.current) as (con, info):
+            info["rules"] = dict(clean_pauses=self.pauses.get(), clean_repeats=self.repeats.get())
+            m.save(con, info)
+        self.load(self.current)
 
     def notes(self, model):
         self.ready()
@@ -322,6 +362,8 @@ class Panel:
         if self.table.identify_column(event.x) != "#1":
             return
         if row := self.rows.get(self.table.identify_row(event.y)):
+            if row[1] is None or row[2] is None or row[2] <= row[1]:
+                raise m.MeetingError("这句没有有效的回听时间")
             import winsound
             rate = self.info["rate"]
             start = row[1]*rate//1000
@@ -338,7 +380,9 @@ class Panel:
             name = simpledialog.askstring("发言人", "改名同步同编号发言人，空白可逐句标注", initialvalue=row[3], parent=self.root)
             if name is None:
                 return
-            text = simpledialog.askstring("校对", "原文：" + row[4], initialvalue=row[5], parent=self.root)
+            with m.project(self.current) as (con, _):
+                source = con.execute("SELECT coalesce(edit,raw) FROM lines WHERE id=?", (row[0],)).fetchone()[0]
+            text = simpledialog.askstring("校对", "原文：" + row[4], initialvalue=source, parent=self.root)
             if text is not None:
                 with m.project(self.current) as (con, _):
                     m.correct(con, row[0], name.strip(), text)
