@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import ctypes
+from . import native
 import os
 import sys
 import threading
@@ -82,6 +83,10 @@ user32.SendMessageTimeoutW.restype = wintypes.LPARAM
 
 def _edit_message(hwnd, message, wparam=0, lparam=0) -> int:
     result = ctypes.c_size_t()
+    if native.lib:
+        if not native.lib.edit_message(hwnd, message, wparam, lparam, ctypes.byref(result)):
+            raise OSError("无法确认编辑控件的响应")
+        return result.value
     if not user32.SendMessageTimeoutW(hwnd, message, wparam, lparam,
                                       SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 60, ctypes.byref(result)):
         raise OSError("无法确认编辑控件的响应")
@@ -266,6 +271,9 @@ user32.GetGUIThreadInfo.restype = wintypes.BOOL
 
 def input_target() -> tuple[int, int, int, int] | None:
     """返回前台窗口、焦点 HWND、线程和进程；未知时不允许自动回填。"""
+    if native.lib:
+        out = (ctypes.c_size_t * 4)()
+        return tuple(out) if native.lib.current_target(out) else None
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
         return None

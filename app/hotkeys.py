@@ -7,6 +7,7 @@ import threading
 import time
 
 import ctypes
+from . import native
 
 user32 = ctypes.windll.user32
 user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
@@ -151,6 +152,11 @@ def send_text(text: str) -> None:
         # 聊天框可能把换行当成发送，不能模拟回车或 Tab。
         raise ValueError("含换行或控制字符")
     units = memoryview(text.encode("utf-16-le")).cast("H")
+    if native.lib:
+        sent = native.lib.emit(units.obj, len(units))
+        if sent != 2 * len(units):
+            raise IncompleteInput(sent, 2 * len(units))
+        return
     events = (INPUT * (2 * len(units)))()
     for i, unit in enumerate(units):
         for index, flag in ((2*i, 0), (2*i+1, KEYEVENTF_KEYUP)):
@@ -165,6 +171,11 @@ def send_text(text: str) -> None:
 
 def send_paste() -> None:
     """一次提交 Ctrl+V。部分接收时只释放已按下的键，不能重发粘贴。"""
+    if native.lib:
+        sent = native.lib.emit(None, 0)
+        if sent != 4:
+            raise IncompleteInput(sent, 4)
+        return
     events = (INPUT * 4)()
     for event, vk, up in zip(events, (0x11, 0x56, 0x56, 0x11), (False, False, True, True)):
         event.type = INPUT_KEYBOARD

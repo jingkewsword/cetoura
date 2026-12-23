@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+from . import native
 import time
 from contextlib import contextmanager
 from ctypes import wintypes as wt
@@ -26,6 +27,17 @@ kernel.GlobalSize.restype = ct.c_size_t
 
 @contextmanager
 def _locked(hwnd):
+    if native.lib:
+        result = native.lib.clip_open(hwnd)
+        if result < 0:
+            raise ClipboardChanged("等待时剪贴板已变")
+        if not result:
+            raise ClipboardBusy("剪贴板忙")
+        try:
+            yield
+        finally:
+            user.CloseClipboard()
+        return
     sequence = user.GetClipboardSequenceNumber()
     for delay in (0, .015, .035, .07, .12):
         if delay:
@@ -130,8 +142,25 @@ def _allocate(data: bytes):
         raise
 
 
+class _Format(ct.Structure):
+    _fields_ = [("fmt", ct.c_uint), ("data", ct.c_char_p), ("length", ct.c_size_t)]
+
+
 def _write(data: bytes | None):
     # 同一次 OpenClipboard 内先写排除标记，再发布正文。恢复和回滚也不进历史。
+    if native.lib:
+        items = []
+        if data is not None:
+            items.append((_exclusion(), b"\x01\0\0\0"))
+            items.extend(getattr(data, "metadata", {}).items())
+            items.append((UNICODE, data))
+        formats = (_Format * len(items))(*(_Format(fmt, value, len(value)) for fmt, value in items))
+        result = native.lib.clip_publish(formats, len(items))
+        if result < 0:
+            raise Unverified("读回不一致")
+        if not result:
+            raise OSError("写入失败")
+        return
     pending = {}
     try:
         if data is not None:
@@ -184,7 +213,7 @@ def copy_final(text: str) -> int:
         with _locked(hwnd):
             _write(data)
             try:
-                if _unicode() != data:
+                if not native.lib and _unicode() != data:
                     raise Unverified("读回不一致")
             except OSError as exc:
                 raise Unverified("未核实定稿") from exc
@@ -244,7 +273,7 @@ class TemporaryText:
                     raise OSError("无法确认剪贴板序号")
                 try:
                     _write(data)
-                    if _unicode() != data:
+                    if not native.lib and _unicode() != data:
                         raise OSError("临时内容不完整")
                     sequence = user.GetClipboardSequenceNumber()
                     if not sequence:

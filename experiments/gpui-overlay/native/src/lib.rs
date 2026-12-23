@@ -4,3 +4,5 @@ mod meter;
 pub extern "C" fn cetoura_abi() -> u32 {
     8
 }
+
+mod desktop;
