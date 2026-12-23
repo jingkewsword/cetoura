@@ -14,8 +14,10 @@ from .audio import SAMPLE_RATE
 # 百炼 model-pricing，2026-12-16。顺序为北京、新加坡。Token 单价按百万。
 FLASH = "qwen-audio-3.1-asr-flash"
 STREAM = FLASH + "-streaming"
+MESSAGE = FLASH + "-message"
 OLD = "qwen-audio-3.0-asr-flash"
 TOKENS = {FLASH: ((.8, 2.7), (1.094, 3.427)), STREAM: ((6, 4.5), (6.781, 5.104))}
+TOKENS[MESSAGE] = TOKENS[STREAM]
 SECONDS = {OLD: (.00022, .00026), OLD + "-streaming": (.00033, .00066),
            "fun-asr-realtime": (.00033, .00066)}
 LOCAL = {"fast": "SenseVoice", "cpu": "千问 CPU 0.6B", "cuda06": "千问 CUDA 0.6B",

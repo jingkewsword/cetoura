@@ -167,7 +167,7 @@ class Sample:
         self.closed = threading.Event()
         self.close_ms = None
         kind, edit = profile.get("kind"), cleanup.mode_for(profile)
-        self.kind = kind if kind in ("local", "qwen", "qwen_stream", "funasr", "openai") else "other"
+        self.kind = kind if kind in ("local", "qwen", "qwen_stream", "qwen_message", "funasr", "openai") else "other"
         self.edit = edit if edit in cleanup.MODES else "other"
         self.at = datetime.now().astimezone().isoformat(timespec="milliseconds")
 

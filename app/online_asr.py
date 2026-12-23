@@ -24,7 +24,8 @@ FLASH = "qwen-audio-3.1-asr-flash"
 FLASH_MAX_SECONDS = 300
 MAX_RESPONSE_BYTES = 8_000_000
 REGIONS = envfile.REGIONS
-STREAM_KINDS = ("qwen_stream", "funasr")
+QWEN_LIVE = ("qwen_stream", "qwen_message")
+STREAM_KINDS = (*QWEN_LIVE, "funasr")
 BAILIAN_KINDS = ("qwen", *STREAM_KINDS)
 
 
@@ -40,9 +41,34 @@ def streaming(cfg):
     return active(cfg)["kind"] in STREAM_KINDS
 
 
+def live_parameters(p):
+    """Whitelist only the speech options exposed in the current profile."""
+    if p["kind"] not in QWEN_LIVE:
+        return {}
+    params = {}
+    language = p.get("live_language", "")
+    if language not in ("", "zh", "en", "zh,en", "ja", "ko", "pt", "es", "id"):
+        raise ValueError("请选择实时识别语种。")
+    if language:
+        params["language_hints"] = language.split(",")
+    silence = p.get("live_silence", "")
+    if silence not in ("", "400", "1200", "1800"):
+        raise ValueError("请选择断句停顿时长。")
+    if silence:
+        params["max_sentence_silence"] = int(silence)
+    if p.get("near_field") is True:
+        params["vad_model"] = "near_meeting_16k"
+    if p.get("keep_dialect") is True:
+        params["keep_dialect"] = True
+    if p["kind"] == "qwen_message":
+        for key in ("disfluency_removal_enabled", "intermediate_result_enabled"):
+            params[key] = p.get(key) is True
+    return params
+
+
 def stream_vocabulary(profile):
     """千问流式即时热词。仅采纳当前方案明确启用的词，不读取任何词库。"""
-    if profile["kind"] != "qwen_stream" or profile.get("online_hotwords_enabled") is not True:
+    if profile["kind"] not in QWEN_LIVE or profile.get("online_hotwords_enabled") is not True:
         return {}
     value = profile.get("online_hotwords")
     if not isinstance(value, str) or not value.strip():

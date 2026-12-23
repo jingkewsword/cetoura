@@ -374,6 +374,37 @@ class DeliveryTests(unittest.TestCase):
         c.engine.decode.assert_called_once_with(samples)
         c.post.assert_called_with("final", (3, ("本地", "本地")))
 
+    @patch("app.main.PostEditor")
+    @patch("app.online_asr.transcribe", side_effect=AssertionError("duplicate upload"))
+    def test_message_cleanup(self, send, editor):
+        for mode in ("raw", "preview", "local", "api"):
+            c = controller()
+            p = dict(id="m", kind="qwen_message", disfluency_removal_enabled=True,
+                     edit_mode=mode, clean_pauses=True, trim_period=False)
+            c.cfg.update(asr_active="m", asr_profiles=[p], llm_provider="local")
+            live = Mock()
+            raw = "我觉得，嗯，应该先看。"
+            live.finish.return_value = raw
+            editor.return_value.edit.return_value = "模型定稿"
+            c._decode_worker(np.ones(16000), live, c.session)
+            expected = {"local": "我觉得应该先看。", "api": "模型定稿"}.get(mode, raw)
+            c.post.assert_called_once_with("final", (3, (raw, expected)))
+            live.finish.assert_called_once()
+            send.assert_not_called()
+            self.assertEqual(editor.return_value.edit.call_count, int(mode == "api"))
+
+    @patch("app.online_asr.local_files", return_value=True)
+    def test_message_timeout_fallback(self, _):
+        c = controller()
+        p = dict(id="m", kind="qwen_message", fallback=True, edit_mode="raw")
+        c.cfg.update(asr_active="m", asr_profiles=[p])
+        live = Mock()
+        live.finish.side_effect = online_asr.RecognitionError("超时")
+        c.engine.decode.return_value = "本地尾字"
+        c._decode_worker(np.ones(16000), live, c.session)
+        c.engine.decode.assert_called_once()
+        c.post.assert_called_with("final", (3, ("本地尾字", "本地尾字")))
+
     def test_polish_needs_a_specific_provider_and_credentials(self):
         cfg = dict(config.DEFAULTS)
         values = dict(settings_profiles.snapshot(cfg), cleanup="api")

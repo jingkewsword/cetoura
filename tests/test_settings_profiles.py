@@ -39,6 +39,27 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(updated["asr_profiles"][1]["fallback"])
         self.assertEqual(updated["asr_profiles"][2], saved)
 
+    def test_message_saved_independently(self):
+        self.row.update(kind="qwen_message")
+        cfg, keys = prepare(self.cfg, self.data)
+        envfile.upsert(keys)
+        self.assertEqual(api.live_parameters(api.active(cfg)), dict(
+            keep_dialect=True, intermediate_result_enabled=False, disfluency_removal_enabled=False))
+        data = snapshot(cfg)
+        row = data["asr_profiles"][1]
+        row.update(intermediate_result_enabled=True, disfluency_removal_enabled=True,
+                   near_field=True, live_language="ja", live_silence="1800")
+        changed, updates = prepare(cfg, data)
+        self.assertFalse(updates)
+        self.assertEqual(snapshot(changed)["asr_profiles"][1], row)
+        for field, bad in (("live_language", "secret"), ("live_silence", "-1"),
+                           ("disfluency_removal_enabled", 1), ("intermediate_result_enabled", "yes")):
+            with self.assertRaises(ValueError):
+                prepare(cfg, dict(data, asr_profiles=[data["asr_profiles"][0], dict(row, **{field: bad})]))
+        row["kind"] = "qwen_stream"
+        other, _ = prepare(cfg, data)
+        self.assertNotIn("disfluency_removal_enabled", api.active(other))
+
     def test_save_reopen_and_delete(self):
         self.data.update(provider="qwen", llm_workspace="ws-text", llm_key="dummy-text", cleanup="api")
         before = deepcopy(self.data)

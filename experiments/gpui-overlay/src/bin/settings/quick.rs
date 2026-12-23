@@ -227,9 +227,16 @@ impl Editor {
         } else {
             form = form.child(d.active().label());
         }
-        if self.draft.active().online_hotwords_enabled && self.draft.active().kind == "qwen_stream"
+        if self.draft.active().online_hotwords_enabled && self.draft.active().qwen_live()
         {
             form = form.child(hint("此方案已启用在线热词，听写时随音频发送。"));
+        }
+        if self.draft.active().kind == "qwen_message" {
+            form = form.child(hint(if self.draft.active().disfluency_removal_enabled {
+                "已开启原生去语气词和润色，原文也可能改意。在听写方案中调整润色和中间结果。"
+            } else {
+                "可在听写方案中调整中间结果和原生润色。"
+            }));
         }
         page.child(self.online_credentials(form, window, cx))
             .child(row(

@@ -5,6 +5,7 @@ use std::io::{self, BufRead, Write};
 pub const ASR_ENGINES: &[(&str, &str)] = &[
     ("qwen", "千问 3.1 Flash · 录完上传"),
     ("qwen_stream", "千问 3.1 Flash · 流式 · 可能更贵"),
+    ("qwen_message", "千问 3.1 Flash Message · 流式 · 可能更贵"),
     ("funasr", "阿里云 FunASR · 流式 · 可能更贵"),
     ("openai", "OpenAI 兼容转写"),
     ("local", "本地模型"),
@@ -54,6 +55,11 @@ pub struct Profile {
     pub has_key: bool,
     pub fallback: bool,
     pub keep_dialect: bool,
+    pub live_language: String,
+    pub live_silence: String,
+    pub near_field: bool,
+    pub disfluency_removal_enabled: bool,
+    pub intermediate_result_enabled: bool,
     pub online_hotwords_enabled: bool,
     pub online_hotwords: String,
     pub qwen_hotwords: String,
@@ -82,7 +88,7 @@ impl Profile {
     }
 
     pub fn streaming(&self) -> bool {
-        matches!(self.kind.as_str(), "qwen_stream" | "funasr")
+        matches!(self.kind.as_str(), "qwen_stream" | "qwen_message" | "funasr")
     }
 
     pub fn bailian(&self) -> bool {
@@ -90,7 +96,11 @@ impl Profile {
     }
 
     pub fn supports_dialect(&self) -> bool {
-        matches!(self.kind.as_str(), "qwen" | "qwen_stream")
+        self.kind == "qwen" || self.qwen_live()
+    }
+
+    pub fn qwen_live(&self) -> bool {
+        matches!(self.kind.as_str(), "qwen_stream" | "qwen_message")
     }
 
     pub fn forget_key(&mut self) {
@@ -262,6 +272,8 @@ impl Settings {
         let was_bailian = profile.bailian();
         profile.kind = kind.into();
         profile.online_hotwords_enabled = false;
+        profile.disfluency_removal_enabled = false;
+        profile.intermediate_result_enabled = false;
         let forget_key = !was_bailian || !profile.bailian();
         if forget_key {
             profile.forget_key();
@@ -622,6 +634,23 @@ mod tests {
     }
 
     #[test]
+    fn message_options_are_scoped_and_opt_in() {
+        let mut s = sample();
+        s.select("test");
+        s.change_engine("qwen_message");
+        let p = s.active_mut();
+        assert!(!p.intermediate_result_enabled && !p.disfluency_removal_enabled);
+        p.intermediate_result_enabled = true;
+        p.disfluency_removal_enabled = true;
+        p.live_silence = "1200".into();
+        let restored: Profile = serde_json::from_value(serde_json::to_value(p).unwrap()).unwrap();
+        assert!(restored.intermediate_result_enabled && restored.disfluency_removal_enabled);
+        assert_eq!(restored.live_silence, "1200");
+        s.change_engine("qwen_stream");
+        assert!(!s.active().disfluency_removal_enabled && !s.active().intermediate_result_enabled);
+    }
+
+    #[test]
     fn streaming_engines_warn_about_cost_and_share_only_bailian_keys() {
         let mut s = sample();
         s.select("test");
@@ -631,7 +660,7 @@ mod tests {
         p.keep_dialect = true;
         p.region = "北京".into();
         p.fallback = true;
-        for kind in ["qwen_stream", "funasr"] {
+        for kind in ["qwen_stream", "qwen_message", "funasr"] {
             assert!(!s.change_engine(kind));
             let p = s.active();
             assert!(s.remote && p.streaming() && p.bailian());
@@ -639,7 +668,7 @@ mod tests {
             assert!(p.has_key && p.key == "typed");
             assert!(p.region == "北京" && p.workspace.is_empty());
             assert!(p.fallback);
-            assert_eq!(p.keep_dialect, kind == "qwen_stream");
+            assert_eq!(p.keep_dialect, kind != "funasr");
             let wire = serde_json::to_value(p).unwrap();
             assert_eq!(wire["kind"], kind);
         }

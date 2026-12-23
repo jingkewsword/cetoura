@@ -14,11 +14,12 @@ from websockets.sync.client import connect
 
 from . import envfile
 from .audio import SAMPLE_RATE
-from .online_asr import RecognitionError, stream_vocabulary
+from .online_asr import QWEN_LIVE, RecognitionError, live_parameters, stream_vocabulary
 from .postprocess import has_content
 
 
-MODELS = {"qwen_stream": "qwen-audio-3.1-asr-flash-streaming", "funasr": "fun-asr-realtime"}
+MODELS = {"qwen_stream": "qwen-audio-3.1-asr-flash-streaming",
+          "qwen_message": "qwen-audio-3.1-asr-flash-message", "funasr": "fun-asr-realtime"}
 PROBE_TIMEOUT = 8
 FINISH_TIMEOUT = 15
 PACKET_BYTES = SAMPLE_RATE // 10 * 2  # 100ms, mono PCM16
@@ -38,8 +39,7 @@ def _command(action, task_id, p):
     payload = {"input": {}}
     if action == "run-task":
         params = {"format": "pcm", "sample_rate": SAMPLE_RATE}
-        if p["kind"] == "qwen_stream" and p.get("keep_dialect") is True:
-            params["keep_dialect"] = True
+        params.update(live_parameters(p))
         if vocabulary := stream_vocabulary(p):
             params["vocabulary"] = vocabulary
         payload.update(task_group="audio", task="asr", function="recognition",
@@ -260,8 +260,9 @@ class RealtimeSession:
                     draft.pop(index, None)
                 elif index not in final:
                     draft[index] = text
-                if self._on_preview and text:
-                    results = {**final, **draft}
+                partial = p["kind"] != "qwen_message" or p.get("intermediate_result_enabled") is True
+                if self._on_preview and (partial or sentence["sentence_end"]) and text:
+                    results = {**final, **draft} if partial else final
                     try:
                         self._on_preview("".join(results[i] for i in sorted(results)).strip())
                     except Exception:
@@ -270,7 +271,7 @@ class RealtimeSession:
                 if self._timing:
                     self._timing.mark("task_done")
                 if (any(has_content(t) for t in draft.values())
-                        or (p["kind"] == "qwen_stream" and final and
+                        or (p["kind"] in QWEN_LIVE and final and
                             (min(final) > 1 or max(final) - min(final) + 1 != len(final)))):
                     raise RecognitionError("实时转写未返回完整定稿")
                 text = "".join(final[i] for i in sorted(final)).strip()

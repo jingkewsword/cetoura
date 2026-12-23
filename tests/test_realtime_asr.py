@@ -114,6 +114,53 @@ class RealtimeTests(unittest.TestCase):
         self.connect = mocked.start()
         self.addCleanup(mocked.stop)
 
+    def test_message_wire_and_revision(self):
+        from app import dictation_stats
+        for preview, polish in ((False, True), (True, False), (False, False), (True, True)):
+            peer = self.connect.return_value = Server()
+            p = dict(QWEN, kind="qwen_message", intermediate_result_enabled=preview,
+                     disfluency_removal_enabled=polish, near_field=True, live_language="zh,en",
+                     live_silence="1200", online_hotwords_enabled=True, online_hotwords="合成词",
+                     context=True, qwen_hotwords="不可发送")
+            def events():
+                peer.sentence(1, "长" * 100)
+                peer.sentence(1, "短")
+                peer.sentence(1, "短尾", True)
+                peer.event("task-finished", usage=dict(input_tokens=11, output_tokens=2))
+            peer.on_finish = events
+            seen = []
+            stats = dictation_stats.Session()
+            session = online_asr.start_stream(p, seen.append, key="dummy", stats=stats)
+            session.feed(FRAME)
+            self.assertEqual(session.finish(), "短尾")
+            self.assertEqual(seen, ["长" * 100, "短", "短尾"] if preview else ["短尾"])
+            self.assertEqual(stats.usage, dict(input=11, output=2))
+            self.assertEqual(stats.call, dictation_stats.MESSAGE + "/北京")
+            self.assertEqual(peer.commands[0]["payload"], dict(
+                input={}, model="qwen-audio-3.1-asr-flash-message", task_group="audio",
+                task="asr", function="recognition", parameters=dict(
+                    format="pcm", sample_rate=16000, keep_dialect=True, vocabulary={"合成词": 4},
+                    language_hints=["zh", "en"], max_sentence_silence=1200, vad_model="near_meeting_16k",
+                    intermediate_result_enabled=preview, disfluency_removal_enabled=polish)))
+            self.assertEqual(len(peer.commands), 2)
+
+    def test_message_final_only_never_mixes_another_draft(self):
+        peer = self.server
+        def events():
+            peer.sentence(2, "未定")
+            peer.sentence(1, "首", True)
+            peer.sentence(2, "尾", True)
+        peer.on_finish = events
+        seen = []
+        session = api.RealtimeSession(dict(QWEN, kind="qwen_message"), "dummy", seen.append)
+        self.assertEqual(session.finish(), "首尾")
+        self.assertEqual(seen, ["首", "首尾"])
+
+    def test_message_rejects_missing_final(self):
+        self.server.on_finish = lambda: self.server.sentence(1, "未完")
+        with self.assertRaisesRegex(online_asr.RecognitionError, "完整定稿"):
+            api.RealtimeSession(dict(QWEN, kind="qwen_message"), "dummy").finish()
+
     def test_endpoints(self):
         self.assertEqual(api.endpoint(QWEN), "wss://ws-demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference")
         self.assertEqual(api.endpoint(FUN), "wss://ws-demo.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference")

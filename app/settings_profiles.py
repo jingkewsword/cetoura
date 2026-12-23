@@ -54,6 +54,10 @@ def _profile_snapshot(p, cfg):
                 workspace=p.get("workspace", ""), url=_public_url(p.get("url", "http://127.0.0.1:8000/v1")),
                 model=p.get("model", ""), key="", has_key=has_key,
                 fallback=p.get("fallback", True), keep_dialect=p.get("keep_dialect", False),
+                live_language=p.get("live_language", ""), live_silence=p.get("live_silence", ""),
+                near_field=p.get("near_field") is True,
+                disfluency_removal_enabled=p.get("disfluency_removal_enabled") is True,
+                intermediate_result_enabled=p.get("intermediate_result_enabled") is True,
                 online_hotwords_enabled=p.get("online_hotwords_enabled") is True,
                 online_hotwords=p.get("online_hotwords", ""),
                 qwen_hotwords=p.get("qwen_hotwords", cfg.get("qwen_hotwords") or ""),
@@ -134,7 +138,16 @@ def _profile(row, previous, *, validate):
     if kind in api.BAILIAN_KINDS:
         p.update(region=_text(row, "region", "北京"), workspace=_text(row, "workspace"),
                  keep_dialect=kind != "funasr" and _flag(row, "keep_dialect", False))
-        if kind == "qwen_stream":
+        if kind in api.QWEN_LIVE:
+            if kind == "qwen_message":
+                for option in ("disfluency_removal_enabled", "intermediate_result_enabled"):
+                    p[option] = _flag(row, option, False)
+            for field in ("live_language", "live_silence"):
+                if value := _text(row, field):
+                    p[field] = value
+            if _flag(row, "near_field", False):
+                p["near_field"] = True
+            api.live_parameters(p)
             p.update(online_hotwords_enabled=_flag(row, "online_hotwords_enabled", False),
                      online_hotwords=_text(row, "online_hotwords"))
             if validate:

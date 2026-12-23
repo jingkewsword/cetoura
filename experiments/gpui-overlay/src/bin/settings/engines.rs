@@ -398,7 +398,53 @@ impl Editor {
                     .child(hint("所有本地方案共用，不影响在线失败重试。"))
                     .child(self.local_engine(window, cx));
             }
-            if kind == "qwen_stream" {
+            if kind == "qwen_message" {
+                form = form
+                    .child(divider())
+                    .child(self.switch(
+                        "返回中间结果",
+                        "预览可能大幅改写。关闭后只返回定稿段。显示仍需开启全局预览，保留方言仅对定稿生效。",
+                        |s| &mut s.active_mut().intermediate_result_enabled,
+                        cx,
+                    ))
+                    .child(self.switch(
+                        "百炼去语气词并润色",
+                        "两项绑定，可能改变原意。开启后即使选原文也只收到润色定稿，无法恢复未经润色的识别稿。",
+                        |s| &mut s.active_mut().disfluency_removal_enabled,
+                        cx,
+                    ))
+                    .when(self.draft.active().disfluency_removal_enabled, |el| {
+                        el.child(warning("本地或模型整理仍会按方案再次处理。只用百炼润色时，请将文字整理设为原文。"))
+                    });
+            }
+            if self.draft.active().qwen_live() {
+                form = form
+                    .child(divider())
+                    .child("识别语种提示")
+                    .child(self.choices(
+                        "live_language",
+                        |s| &mut s.active_mut().live_language,
+                        &[("", "自动"), ("zh", "中文"), ("en", "英语"), ("zh,en", "中英"),
+                          ("ja", "日语"), ("ko", "韩语"), ("pt", "葡语"), ("es", "西语"), ("id", "印尼语")],
+                        cx,
+                    ))
+                    .when(kind == "qwen_message", |el| {
+                        el.child(hint("中间结果仅支持以上七种语言。其他语言请选择自动，等待定稿。"))
+                    })
+                    .child("断句停顿 · 毫秒")
+                    .child(self.choices(
+                        "live_silence",
+                        |s| &mut s.active_mut().live_silence,
+                        &[("400", "400"), ("", "默认 800"), ("1200", "1200"), ("1800", "1800")],
+                        cx,
+                    ))
+                    .child(hint("停顿较长时可调大，减少句中切断，但首段定稿可能更晚。"))
+                    .child(self.switch(
+                        "近场拾音",
+                        "耳麦或贴近话筒时可开启，关闭使用默认远场检测。",
+                        |s| &mut s.active_mut().near_field,
+                        cx,
+                    ));
                 form = form
                     .child(divider())
                     .child(self.switch(
