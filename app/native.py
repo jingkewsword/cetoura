@@ -23,6 +23,18 @@ def load(folder):
         dll.emit.restype = ct.c_uint
         dll.clip_open.argtypes = [ct.c_void_p]
         dll.clip_publish.argtypes = [ct.c_void_p, ct.c_uint]
+        ptr, size = ct.c_void_p, ct.c_uint32
+        dll.capture_callback.restype = ct.c_int
+        dll.capture_register.argtypes, dll.capture_register.restype = [ptr], ptr
+        dll.capture_detach.argtypes, dll.capture_detach.restype = [ptr, ct.c_bool], None
+        dll.capture_new.argtypes, dll.capture_new.restype = [size], ptr
+        for method in (dll.capture_len, dll.capture_failed):
+            method.argtypes, method.restype = [ptr], size
+        for method in (dll.capture_free, dll.capture_wait, dll.capture_wake):
+            method.argtypes, method.restype = [ptr], None
+        dll.capture_copy.argtypes, dll.capture_copy.restype = [ptr, size, size, ptr], ct.c_bool
+        dll.capture_level.argtypes, dll.capture_level.restype = [ptr], ct.c_float
+        dll.capture_final.argtypes, dll.capture_final.restype = [ptr, ptr], None
         return dll
     except (OSError, AttributeError):
         return None

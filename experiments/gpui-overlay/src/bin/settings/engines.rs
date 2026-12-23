@@ -387,7 +387,7 @@ impl Editor {
                 })
                 .child(self.switch(
                     "服务失败后用本地模型重试",
-                    "仅影响当前方案。关闭后只提示错误。",
+                    "仅当前方案生效。重试固定使用快速 CPU。",
                     |s| &mut s.active_mut().fallback,
                     cx,
                 ));
@@ -395,7 +395,7 @@ impl Editor {
                 form = form
                     .child(divider())
                     .child("本地定稿引擎 · 全局")
-                    .child(hint("下方引擎供所有本地方案共用。在线失败重试固定使用快速 CPU。"))
+                    .child(hint("所有本地方案共用，不影响在线失败重试。"))
                     .child(self.local_engine(window, cx));
             }
             if kind == "qwen_stream" {

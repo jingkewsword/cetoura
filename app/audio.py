@@ -8,7 +8,10 @@ import time
 
 import numpy as np
 
-SAMPLE_RATE = 16000
+from . import native
+from .capture import BLOCK, RATE, CaptureError, Take
+
+SAMPLE_RATE = RATE
 
 
 class Recorder:
@@ -20,6 +23,8 @@ class Recorder:
         self.started_at = 0.0
         self._lock = threading.Lock()
         self._on_frame = None
+        self._take = None
+        self.signal = None
 
     def _callback(self, indata, _frames, _time, _status):  # noqa: ANN001
         with self._lock:
@@ -36,11 +41,24 @@ class Recorder:
             return
         with self._lock:
             self.frames = []
+        self.signal = None
+        if native.lib and hasattr(sd, "_StreamBase"):
+            take = Take(native.lib, sd, self.cfg.get("device"), self.cfg.get("max_seconds", 5), on_frame)
+            self.started_at = time.monotonic()
+            try:
+                take.start()
+            except Exception:
+                take.stop(discard=True)
+                raise
+            self._take = take
+            self.stream = take.stream
+            self.recording = True
+            return
         self.stream = sd.InputStream(
             samplerate=SAMPLE_RATE,
             channels=1,
             dtype="float32",
-            blocksize=512,
+            blocksize=BLOCK,
             device=self.cfg.get("device"),
             callback=self._callback,
         )
@@ -57,11 +75,30 @@ class Recorder:
             self.stream = None
             raise
 
-    def stop(self) -> np.ndarray:
+    def failed(self):
+        with self._lock:
+            return self._take is not None and bool(self._take.check_active())
+
+    def level(self):
+        with self._lock:
+            if self._take is not None:
+                return self._take.lib.capture_level(self._take.ptr)
+        return self.rms(self.snapshot(4800))
+
+    def stop(self, *, discard=False) -> np.ndarray:
         if not self.recording:
             return np.zeros(0, dtype=np.float32)
         # 先让设备交付正在处理的块。没有额外的松键后录音计时器。
         stream, self.stream = self.stream, None
+        with self._lock:
+            take, self._take = self._take, None
+        if take is not None:
+            self.recording = False
+            samples, self.signal = take.stop(discard)
+            return samples
+        if discard:
+            with self._lock:
+                self._on_frame = None
         try:
             if stream is not None:
                 try:
@@ -82,6 +119,8 @@ class Recorder:
     def snapshot(self, limit: int) -> np.ndarray:
         """只复制实时音量或预览所需的尾部，完整录音留待停止时拼接。"""
         with self._lock:
+            if self._take is not None:
+                return self._take.snapshot(limit)
             frames = []
             size = 0
             for frame in reversed(self.frames):

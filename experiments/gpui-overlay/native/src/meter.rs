@@ -16,7 +16,7 @@ struct Envelope {
     seq: u32,
 }
 
-fn measure(samples: &[f32]) -> (f32, f32) {
+pub(super) fn measure(samples: &[f32]) -> (f32, f32) {
     let (mut squares, mut peak) = (0., 0f32);
     for &v in samples {
         squares += v * v;

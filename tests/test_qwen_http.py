@@ -44,7 +44,8 @@ class QwenHttpTests(unittest.TestCase):
         c.state, c.session, c.after, c.recorder = "recording", 3, Mock(), Mock()
         c.stop_recording = Mock()
         c.recorder.seconds.return_value = 299.1
-        c.recorder.snapshot.return_value = np.zeros(0)
+        c.overlay = Mock()
+        c.recorder.level.return_value = 0.0
         c.cfg = dict(max_seconds=600, asr_profiles=[dict(PROFILE, id="one")], asr_active="local")
         c.level_tick(3)
         c.stop_recording.assert_not_called()

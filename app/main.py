@@ -328,7 +328,16 @@ class Controller(Commands, ModelLifecycle):
             return
         self._press_time = None
         self._sample.mark("stop")
-        samples = self.recorder.stop()
+        try:
+            samples = self.recorder.stop()
+        except audio.CaptureError as exc:
+            self._live.cancel()
+            self._live = None
+            self._sample.finish("capture_error")
+            self._settle("failed")
+            self._clear_capture()
+            self.overlay.flash(str(exc))
+            return
         if self._stats:
             self._stats.samples = samples.size
         self._sample.mark("stopped")
@@ -344,8 +353,12 @@ class Controller(Commands, ModelLifecycle):
             self.state = "idle"
             tray_mod.refresh_menu(self.tray)
             return
-        rms = self.recorder.rms(samples)
-        peak = float(np.max(np.abs(samples))) if samples.size else 0.0
+        signal = self.recorder.signal
+        if isinstance(signal, tuple):
+            rms, peak = signal
+        else:
+            rms = self.recorder.rms(samples)
+            peak = float(np.max(np.abs(samples))) if samples.size else 0.0
         log.info("录音 %.1fs，rms=%.5f，peak=%.3f，已有实时文本=%s",
                  samples.size / audio.SAMPLE_RATE, rms, peak, bool(self._last_partial))
         # 静音判定：默认门限很低；只要「实时结果出现过」或「有明显峰值」就不拦
@@ -383,7 +396,7 @@ class Controller(Commands, ModelLifecycle):
         self._sample.finish("cancelled")
         self._clear_capture()
         if recording:
-            samples = self.recorder.stop()
+            samples = self.recorder.stop(discard=True)
             if self._stats:
                 self._stats.samples = samples.size
             self._live.cancel()
@@ -768,15 +781,15 @@ class Controller(Commands, ModelLifecycle):
         # 给设备停止和计时器留出余量，完整提交最后一帧。
         if online_asr.active(self.cfg)["kind"] == "qwen":
             maximum = min(maximum, online_asr.FLASH_MAX_SECONDS - 1)
+        if self.recorder.failed() is True:
+            self.stop_recording()
+            return
         if self.recorder.seconds() >= maximum:
             self.stop_recording()
             if self.state == "decoding" and not self._preparing:
                 self.overlay.set_text(f"已到 {maximum} 秒，正在识别…", state="busy")
             return
-        snap = self.recorder.snapshot(4800)
-        if snap.size:
-            tail = snap[-4800:]
-            self.overlay.set_level(min(1.0, self.recorder.rms(tail) * 6.0))
+        self.overlay.set_level(min(1.0, self.recorder.level() * 6.0))
         self.after(110, self.level_tick, session)
 
     def partial_tick(self, session) -> None:
@@ -1301,7 +1314,7 @@ class Controller(Commands, ModelLifecycle):
             self._finishing.cancel()
         self.engine.shutdown_gpu()
         if self._live:
-            samples = self.recorder.stop()
+            samples = self.recorder.stop(discard=True)
             if self._stats:
                 self._stats.samples = samples.size
             self._live.cancel()
