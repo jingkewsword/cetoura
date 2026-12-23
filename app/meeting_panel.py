@@ -358,21 +358,24 @@ class Panel:
         if row := self.rows.get(self.table.focus()):
             self.raw.set("识别原文  " + row[4][:400])
 
+    def clip(self, row):
+        if row[1] is None or row[2] is None or row[2] <= row[1]:
+            raise m.MeetingError("这句没有有效的回听时间")
+        rate = self.info["rate"]
+        start = row[1]*rate//1000
+        data = m.read_audio(self.info, start, min(self.info["total"]-start, (row[2]-row[1])*rate//1000))
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as f:
+            f.setparams((1, 2, rate, 0, "NONE", ""))
+            f.writeframes(data)
+        return audio.getvalue()
+
     def play(self, event):
         if self.table.identify_column(event.x) != "#1":
             return
         if row := self.rows.get(self.table.identify_row(event.y)):
-            if row[1] is None or row[2] is None or row[2] <= row[1]:
-                raise m.MeetingError("这句没有有效的回听时间")
             import winsound
-            rate = self.info["rate"]
-            start = row[1]*rate//1000
-            data = m.read_audio(self.info, start, min(self.info["total"]-start, (row[2]-row[1])*rate//1000))
-            audio = io.BytesIO()
-            with wave.open(audio, "wb") as f:
-                f.setparams((1, 2, rate, 0, "NONE", ""))
-                f.writeframes(data)
-            threading.Thread(target=winsound.PlaySound, args=(audio.getvalue(), winsound.SND_MEMORY), daemon=True).start()
+            threading.Thread(target=winsound.PlaySound, args=(self.clip(row), winsound.SND_MEMORY), daemon=True).start()
 
     def edit(self):
         self.ready()
@@ -415,3 +418,38 @@ class Panel:
                 raise m.MeetingError("为保护原件，请使用未占用的 " + ext + " 文件名")
             with path.open("x", encoding="utf-8") as f:
                 f.write(text)
+
+
+def check_panel():
+    """Exercise the frozen Tk runtime and audio reader without touching a user's library."""
+    import tempfile
+    from types import SimpleNamespace
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        source = folder / "会议样例.wav"
+        with wave.open(str(source), "wb") as f:
+            f.setparams((1, 2, 16000, 0, "NONE", ""))
+            f.writeframes(bytes(32000))
+        db = m.create(folder, source)
+        with m.project(db) as (con, info):
+            con.execute("INSERT INTO lines(start,stop,speaker,raw) VALUES(250,750,'甲','待确认')")
+            info["cursor"] = info["total"]
+            m.save(con, info)
+        root = tk.Tk()
+        root.attributes("-disabled", True)
+        panel = Panel(root, SimpleNamespace(cfg={}, state="idle"), folder)
+        try:
+            root.update()
+            root.withdraw()
+            root.update()
+            root.deiconify()
+            root.update()
+            with wave.open(io.BytesIO(panel.clip(panel.rows["1"]))) as clip:
+                ok = clip.getnframes() == 8000 and "待确认" in panel.render("字幕")
+            root.after(1200, root.quit)
+            root.mainloop()
+            return 0 if ok else 1
+        finally:
+            panel.shutdown()
+            root.destroy()

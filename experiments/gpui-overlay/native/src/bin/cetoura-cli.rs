@@ -22,7 +22,7 @@ use windows_sys::Win32::{
     System::{Performance::*, Pipes::*, Threading::*},
 };
 
-const VERSION: &str = "cetoura-0.0.8/1";
+const VERSION: &str = "cetoura-0.0.9/1";
 const HELP:&str="鲸尾本机控制台\ncetoura-cli start | status | load | release | wav FILE | latest | format | quit\nformat 从 UTF-8 标准输入读取。";
 type Failure = (i32, &'static str);
 type Result<T> = std::result::Result<T, Failure>;

@@ -1393,9 +1393,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wav", type=Path, help="离线识别一个 16k 单声道 wav")
     parser.add_argument("--list-devices", action="store_true", help="列出麦克风")
     parser.add_argument("--check", action="store_true", help="打印路径与配置检查")
+    parser.add_argument("--check-meeting", action="store_true", help="用临时合成样本检查会议面板，不录音或联网")
     parser.add_argument("--check-vram", action="store_true", help="隔离自检本地 CUDA 显存观察与停止")
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
+    if args.check_meeting:
+        from .meeting_panel import check_panel
+        dpi_aware()
+        return check_panel()
 
     setup_logging()
     logging.getLogger().setLevel(args.log_level)

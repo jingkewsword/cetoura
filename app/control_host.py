@@ -11,7 +11,9 @@ from .text_pipeline import prepare_text
 def status(c):
     engine = c.engine
     worker = engine.gpu or engine._standby
+    poller = getattr(c, "_hotkey_poller", None)
     return dict(state=c.state, task=c._cli_job is not None, loaded=engine.loaded,
+                hotkey=bool(poller and poller._thread and poller._thread.is_alive()),
                 cuda="retiring" if engine._retiring else worker.state if worker else "off",
                 game=engine.game_mode, loading=bool(c._loading and c._loading.is_alive()))
 

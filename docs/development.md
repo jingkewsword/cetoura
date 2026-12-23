@@ -1,4 +1,4 @@
-# 0.0.8 开发入口
+# 0.0.9 开发入口
 
 在仓库根用已安装 requirements.txt 的 Python 和 PowerShell 7。首次分别构建两个界面。此后只运行改过的一侧。
 
@@ -8,7 +8,7 @@
 |设置| `python tools/dev.py settings` |
 |Windows 原生 DLL 和 CLI| `python tools/dev.py native`，生成 release 组件，常驻源码启动时也会增量检查 DLL |
 |浮窗| `python tools/dev.py overlay` |
-|整包| `python tools/dev.py full -NoModels -Name cetoura-0.0.8-local` |
+|整包| `python tools/dev.py full -NoModels -Name cetoura-0.0.9-local` |
 
 单端命令从 Cargo 工程目录调用 locked 单 bin，读取 Cargo 实际输出路径，复制至 .tmp-run/dev。常驻源码启动前逐端核对源码、资源和二进制摘要，缺失或落后会提示重建；协议变更需同步修改两端并重启。源码配置、便携词库与运行日志在该临时目录，模型可设 CETOURA_MODEL_ROOT。开发目录不会隔离系统热键、设备、剪贴板、环境凭据和单实例锁，日用运行中请使用 --help 或隔离测试。不要把个人配置复制进开发目录。
 
@@ -21,7 +21,7 @@
 在 PowerShell 7 的任意工作目录运行，将下方路径改为实际位置。
 
 ```powershell
-$cli = 'D:\语音工具 008\cetoura-cli.exe'
+$cli = 'D:\语音工具 009\cetoura-cli.exe'
 & $cli start
 & $cli status
 & $cli load
@@ -47,3 +47,5 @@ wav 仅向本机实例传入文件字节，限 40 MiB、600 秒、8–48 kHz 单
 在线失败重试是方案开关，使用原有快速 CPU。相邻的本地定稿引擎为本地方案共享。词库及热词发送授权保持不变。
 
 正式录音使用同一 Rust DLL 的独立采集入口，保持 16 kHz、单声道 float32、每块 512 帧。录音线程只写本次缓冲并计算信号，独立消费线程按原协议交给预览与定稿。松键排完尾块，取消不补发。输入丢帧、设备断开或超出容量时停止本次识别并提示重试。DLL 不可用时启动前退回原 Python 回调。离线 --wav 只验证解码链路。编译 native 后用 python -m unittest tests.test_capture 运行合成采集回归。
+
+成品主程序的 `--check-meeting` 在临时目录创建一秒静音 WAV，打开并重新显示会议面板，检查半秒回听片段与字幕后退出。不访问会议库，不播放声音，不启动日用热键。

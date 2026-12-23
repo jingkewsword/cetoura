@@ -155,6 +155,7 @@ if ($Trial) {
 Copy-Item (Join-Path $PSScriptRoot "使用说明.txt") (Join-Path $out "使用说明.txt") -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\models.md') -Destination $out
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\development.md') -Destination $out
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs\meeting.md') -Destination $out
 $privateFiles = Get-ChildItem -LiteralPath $out -Recurse -Force | Where-Object {
     $_.Name -in @('dict.txt', 'dict.example.txt', 'debug-sessions', 'logs', 'manifest.jsonl') -or
     $_.Name -like '.env*' -or $_.Name -like 'diag-*.txt' -or $_.Name -like '*.wav' -or
