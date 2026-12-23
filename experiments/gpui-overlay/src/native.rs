@@ -5,6 +5,7 @@ use windows_sys::Win32::{
     Graphics::{Dwm::*, Gdi::*},
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled},
         Shell::*,
         WindowsAndMessaging::*,
     },
@@ -124,6 +125,15 @@ impl Surface {
 
     pub fn max_width(&self) -> f32 {
         ((self.rect.right - self.rect.left) as f32 / self.scale - 28.).max(148.)
+    }
+
+    // Disable hit testing across processes, including the final fade frames.
+    pub fn interactive(&self, enabled: bool) {
+        unsafe {
+            if (IsWindowEnabled(self.hwnd) != 0) != enabled {
+                EnableWindow(self.hwnd, enabled.into());
+            }
+        }
     }
 
     pub fn show(&self) {

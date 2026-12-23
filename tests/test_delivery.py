@@ -34,6 +34,17 @@ def controller():
 
 
 class DeliveryTests(unittest.TestCase):
+    @patch("app.web_focus._caret_writable")
+    def test_only_supplement_custom_without_value(self, caret):
+        for evidence, expected in [(None, "unknown_type"), (False, "READ_ONLY"), (True, "writable_caret")]:
+            caret.return_value = evidence
+            focus = web_focus._editor(None, (1,), False, True)
+            self.assertEqual(web_focus.category(focus), expected)
+        caret.reset_mock()
+        self.assertTrue(web_focus._editor(None, (1,), True, True).writable)
+        self.assertFalse(web_focus._editor(None, (1,), False, False).writable)
+        caret.assert_not_called()
+
     @patch("app.main.tray_mod.set_state")
     def test_silent_dispatch_and_unknown_repeat(self, _):
         c = controller()
@@ -977,14 +988,15 @@ class ModeTests(unittest.TestCase):
         c.handle("overlay_click", (ov, first, "copy"))
         self.assertEqual(ov.stage, "recovery")
         c.handle("overlay_click", (ov, ov.generation, "copy"))
-        self.assertEqual(ov.stage, "copied")
+        self.assertEqual(ov.stage, "receipt")
+        sound.assert_called_once()
         self.focus.return_value = TARGET
         c.handle("overlay_click", (ov, first, "keyboard"))
         self.send.assert_not_called()
         ident = ov.generation
         for _ in range(2):
             c.handle("overlay_click", (ov, ident, "keyboard"))
-        self.send.assert_called_once_with("定稿")
+        self.send.assert_not_called()
         self.assertEqual(self.copy.call_count, 2)
 
     @patch("app.winutil.chromium", return_value=True)
@@ -1043,7 +1055,7 @@ class ModeTests(unittest.TestCase):
         self.copy.assert_not_called()
         c.handle("overlay_click", (ov, ov.generation, "copy"))
         self.copy.assert_called_once_with("定稿")
-        self.assertEqual(ov.stage, "copied")
+        self.assertEqual(ov.stage, "receipt")
         self.send.assert_not_called()
         self.keys.assert_not_called()
 

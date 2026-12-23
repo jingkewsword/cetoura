@@ -34,6 +34,7 @@ class Focus:
     runtime_id: tuple[int, ...]
     writable: bool
     custom: bool = False
+    caret: bool = False
 
     @property
     def uncertain(self):
@@ -43,6 +44,8 @@ class Focus:
 def category(identity):
     if isinstance(identity, InputIssue):
         return identity.name
+    if identity.caret:
+        return "writable_caret"
     if identity.uncertain:
         return "unknown_type"
     return "custom_writable" if identity.custom else "editor"
@@ -60,6 +63,64 @@ def _writable(element):
         return not _get(pattern, 5)
     finally:
         _method(pattern, 2)(pattern)
+
+
+def _selection(element, span):
+    # TextPattern v1 providers can expose a single selected range, including a
+    # degenerate insertion point. Require explicit writable metadata below.
+    pattern, ranges = _ptr(), _ptr()
+    iid = uuid.UUID("32eba289-3583-42c9-9c59-3b6d9a1e9b6a").bytes_le
+    if _method(element, 14, ct.c_int, _ptr, _ptr)(element, 10014, iid, ct.byref(pattern)) < 0 or not pattern:
+        return False
+    try:
+        if _get(pattern, 8) not in (1, 2):
+            return False
+        if _method(pattern, 5, _ptr)(pattern, ct.byref(ranges)) < 0 or not ranges or _get(ranges, 3) != 1:
+            return False
+        return _method(ranges, 4, ct.c_int, _ptr)(ranges, 0, ct.byref(span)) >= 0 and bool(span)
+    finally:
+        if ranges:
+            _method(ranges, 2)(ranges)
+        _method(pattern, 2)(pattern)
+
+
+def _caret_writable(element):
+    """TextPattern2.GetCaretRange + IsReadOnly. Never fetch text or coordinates."""
+    pattern, span, active = _ptr(), _ptr(), ct.c_int()
+    iid = uuid.UUID("506a921a-fcc9-409f-b23b-37eb74106872").bytes_le
+    query = _method(element, 14, ct.c_int, _ptr, _ptr)
+    supports_caret = query(element, 10024, iid, ct.byref(pattern)) >= 0 and bool(pattern)
+    # x64 VARIANT (including the union's two-pointer record member).
+    value = (ct.c_uint64 * 3)()
+    try:
+        if supports_caret:
+            if _method(pattern, 10, _ptr, _ptr)(pattern, ct.byref(active), ct.byref(span)) < 0 or not span:
+                return None
+        elif not _selection(element, span):
+            return None
+        if _method(span, 9, ct.c_int, _ptr)(span, 40015, ct.byref(value)) < 0:
+            return None
+        if value[0] & 0xffff != 11:  # VT_BOOL only, reject mixed/unsupported
+            return None
+        if value[1] & 0xffff:
+            return False
+        return True if active.value or not supports_caret else None
+    finally:
+        _arrays.VariantClear(ct.byref(value))
+        if span:
+            _method(span, 2)(span)
+        if pattern:
+            _method(pattern, 2)(pattern)
+
+
+def _editor(element, ids, writable, custom):
+    if custom and not writable:
+        caret = _caret_writable(element)
+        if caret is False:
+            return InputIssue.READ_ONLY
+        if caret:
+            return Focus(ids, True, True, caret=True)
+    return Focus(ids, writable, custom)
 
 
 def _identity(client):
@@ -86,7 +147,7 @@ def _identity(client):
                 return InputIssue.READ_ONLY
             if not 0 < count <= len(ids):
                 return InputIssue.UNAVAILABLE
-            return Focus(tuple(ids[:count]), writable.value, custom)
+            return _editor(element, tuple(ids[:count]), writable.value, custom)
         writable = _writable(element)
         if writable is False:
             return InputIssue.READ_ONLY
@@ -104,7 +165,7 @@ def _identity(client):
                 value = ct.c_int()
                 _arrays.SafeArrayGetElement(array, ct.byref(ct.c_long(i)), ct.byref(value))
                 result.append(value.value)
-            return Focus(tuple(result), writable is True, custom)
+            return _editor(element, tuple(result), writable is True, custom)
         finally:
             _arrays.SafeArrayDestroy(array)
     finally:

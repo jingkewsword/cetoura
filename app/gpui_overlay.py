@@ -4,6 +4,7 @@ import os
 import queue
 import subprocess
 import threading
+import time
 
 from . import paths
 
@@ -16,6 +17,7 @@ class GpuiOverlay:
         self.ready = threading.Event()
         self.closed = False
         self.generation = 0
+        self.expires = None
         self.stage = None
 
     def start(self):
@@ -44,9 +46,15 @@ class GpuiOverlay:
                 if stream.readline().strip() != "ready":
                     return
                 self.ready.set()
+                last_action, last_at = None, 0.0
                 for line in stream:
                     action, _, ident = line.strip().partition(" ")
                     if action in ("confirm", "cancel", "retry_audio", "review", "copy", "keyboard", "paste") and ident.isdecimal():
+                        # A physical double click may straddle two generations.
+                        now = time.monotonic()
+                        if action in ("keyboard", "paste", "copy") and action == last_action and now - last_at < .35:
+                            continue
+                        last_action, last_at = action, now
                         self.post("overlay_click", (self, int(ident), action))
         except (OSError, ValueError):
             pass
@@ -76,11 +84,12 @@ class GpuiOverlay:
                 self.post("overlay_exit", self)
 
     def _show(self, stage, text, *, start=False):
-        if not self.cfg.get("overlay_enabled", True) and stage not in ("confirm", "flash", "recovery", "copied", "keys", "copy_only", "paste_only", "review_failure", "review_keys", "audio_retry"):
+        if not self.cfg.get("overlay_enabled", True) and stage not in ("receipt", "confirm", "flash", "recovery", "copied", "keys", "copy_only", "paste_only", "review_failure", "review_keys", "audio_retry"):
             self.hide_now()
             return
         if start or self.stage != stage or stage == "flash":
             self.generation += 1
+        self.expires = None
         self.stage = stage
         tail = " ".join(text[-256:].split())
         self._send("show", id=self.generation, stage=stage, text=tail, start=start)
@@ -109,6 +118,14 @@ class GpuiOverlay:
         self._show("review_failure" if allow_copy else "review_keys", text, start=True)
         self.hide_after(14)
 
+    def accepts(self, generation):
+        return (generation == self.generation and self.stage not in (None, "receipt", "working")
+                and (self.expires is None or time.monotonic() < self.expires))
+
+    def receipt(self):
+        self._show("receipt", "已复制定稿")
+        self.hide_after(.65)
+
     def working(self, action):
         self.generation += 1
         self.stage = "working"
@@ -122,21 +139,22 @@ class GpuiOverlay:
                 self.flash(text)
                 return
             stage = "copy_only" if blocked else "paste_only"
-        self._show(stage, text, start=True)
-        self.hide_after(4 if brief else 14)
+        self.generation += 1
+        self._show(stage, text)
+        self.hide_after(4 if brief else 10)
 
     def flash(self, text):
         self._show("flash", text)
         self.hide_after(1.6)
 
     def hide_after(self, seconds):
+        self.expires = time.monotonic() + max(0, seconds - .08)
         self._send("hide", ms=max(0, round(seconds * 1000)))
 
     def hide_now(self):
-        fade = self.stage in ("recovery", "copied", "keys", "copy_only", "paste_only", "review_failure", "review_keys", "audio_retry")
         self.stage = None
         self.generation += 1
-        self.hide_after(.08 if fade else 0)
+        self.hide_after(0)
 
     def destroy(self):
         self.closed = True

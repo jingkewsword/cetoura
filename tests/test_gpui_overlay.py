@@ -71,3 +71,16 @@ class OverlayTests(unittest.TestCase):
             ov.set_text("预览")
         ov.show_confirm("待确认")
         self.c.post.assert_called_once_with("overlay_exit", ov)
+
+    def test_duplicate_click_and_timeout(self):
+        ov = self.overlay
+        ov.process = Mock(stdout=io.StringIO("ready\nkeyboard 1\nkeyboard 3\ncancel 3\n"))
+        ov._read()
+        self.c.post.assert_any_call("overlay_click", (ov, 1, "keyboard"))
+        self.c.post.assert_any_call("overlay_click", (ov, 3, "cancel"))
+        self.assertEqual(self.c.post.call_count, 3)  # includes exit
+        ov.recovery("确认")
+        ov.expires = 0
+        self.assertFalse(ov.accepts(ov.generation))
+        ov.receipt()
+        self.assertFalse(ov.accepts(ov.generation))

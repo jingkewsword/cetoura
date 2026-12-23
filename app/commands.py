@@ -51,7 +51,7 @@ class Commands:
             return
         if cmd == "overlay_click":
             overlay, generation, action = payload
-            if overlay is self.overlay and generation == overlay.generation:
+            if overlay is self.overlay and overlay.accepts(generation):
                 if overlay.stage == "audio_retry":
                     if action == "retry_audio":
                         self.retry_local()

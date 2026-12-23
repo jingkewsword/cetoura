@@ -570,6 +570,7 @@ class Controller(Commands, ModelLifecycle):
             self._focus_request = None
         if text:
             self._delivery_id += 1
+            self._sounded = False
             self._needs_confirmation = False
             if self._web_id is not None:
                 self._event("focus", "capture", web_focus.category(self._web_id), capture_start)
@@ -656,7 +657,13 @@ class Controller(Commands, ModelLifecycle):
         if isinstance(self.overlay, GpuiOverlay):
             if reason == "已临时复制，请在 30 秒内粘贴":
                 message = "临时复制，30 秒内粘贴"
-            if (reason or not copied) and self.cfg.get("beep", True):
+            if not reason and copied:
+                self.overlay.receipt()
+                return
+            if reason == winutil.InputIssue.UNCLASSIFIED and copied:
+                message = "输入框待确认，已复制"
+            if not getattr(self, "_sounded", False) and self.cfg.get("beep", True):
+                self._sounded = True
                 recovery_sound.play()
             if reason == winutil.InputIssue.INVALID:
                 self.overlay.flash(message)
@@ -718,7 +725,7 @@ class Controller(Commands, ModelLifecycle):
             if result:
                 self._feedback(result)
             else:
-                self.overlay.flash("已输入")
+                self.overlay.hide_now()
 
     def _confirm_web_retry(self, action, now):
         # 无起录标识时只接受显式选定；已有标识绝不改投。
@@ -745,12 +752,14 @@ class Controller(Commands, ModelLifecycle):
                 self._feedback(winutil.InputIssue.CHANGED)
                 return False
             self._last_web_id = current
+            self._event(action, "authorize", "confirmed", now)
             self._authorized_id = current.runtime_id if current.uncertain else None
             self._needs_confirmation = current.uncertain
             return True
         label = "逐字输入" if action == "keyboard" else "整段粘贴"
         self._confirm_target = (action, current.runtime_id, now + 14)
-        self.overlay.recovery(f"核对当前框，再点{label}", multiline=any(ord(ch)<32 for ch in self.last_output),
+        self._event(action, "authorize", "pending", now)
+        self.overlay.recovery(f"确认当前框？再点{label}", multiline=any(ord(ch)<32 for ch in self.last_output),
                               keyboard=self.cfg.get("delivery_mode") == "keyboard")
         return False
 

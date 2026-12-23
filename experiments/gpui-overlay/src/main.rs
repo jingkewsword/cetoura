@@ -28,6 +28,7 @@ enum Stage {
     Final,
     Confirm,
     Flash,
+    Receipt,
     Recovery,
     Copied,
     Keys,
@@ -229,6 +230,8 @@ impl Pill {
         self.opacity = (t / 0.13).min(remaining / 0.08).clamp(0., 1.);
         self.width = smooth(self.width, self.target, dt);
         self.scroll = smooth(self.scroll, self.destination, dt);
+        self.surface
+            .interactive(self.stage != Stage::Receipt && remaining > 0.08);
         self.surface.clip(self.width);
         cx.notify();
         true
@@ -242,6 +245,7 @@ async fn run_live(
     rx: async_channel::Receiver<Command>,
 ) {
     let mut visible = false;
+    let mut latest = None;
     println!("ready");
     loop {
         let first = if visible {
@@ -267,6 +271,10 @@ async fn run_live(
                     text,
                     start,
                 } => {
+                    if latest.is_some_and(|last| id < last || (id == last && (!visible || start))) {
+                        continue;
+                    }
+                    latest = Some(id);
                     let reset = start || !visible;
                     if reset {
                         surface.follow_foreground();
@@ -399,7 +407,9 @@ impl Render for Pill {
                     .gap(px(10.))
                     .flex()
                     .items_center()
-                    .child(button(false, true, self.id))
+                    .when(self.stage != Stage::Receipt, |el| {
+                        el.child(button(false, true, self.id))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -456,7 +466,9 @@ impl Render for Pill {
                         el.child(action_button("retry_audio", "重试识别", self.id))
                     })
                     .when(
-                        !recovery && !review && self.stage != Stage::AudioRetry,
+                        !recovery
+                            && !review
+                            && !matches!(self.stage, Stage::AudioRetry | Stage::Receipt),
                         |el| {
                             el.child(button(
                                 true,
