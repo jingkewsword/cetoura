@@ -17,7 +17,7 @@ from app.main import Controller
 
 def host():
     return SimpleNamespace(process=None, question=None, busy=False, trial_cancel=None,
-                           in_quick=False, open=Mock(return_value=True), review=None)
+                           in_quick=False, open=Mock(return_value=True), review=None, expire_draft=Mock())
 
 
 class TrayTests(unittest.TestCase):

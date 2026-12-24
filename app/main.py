@@ -653,7 +653,7 @@ class Controller(Commands, ModelLifecycle):
                                winutil.InputIssue.READ_ONLY, winutil.InputIssue.LIMIT,
                                winutil.InputIssue.NUMERIC, winutil.InputIssue.SPECIAL)
                 and (self._last_web_id is None or isinstance(self._last_web_id, web_focus.Focus)
-                     and not self._last_web_id.uncertain)):
+                     and self._last_web_id.writable)):
             return self._copy_text(text, automatic=True)
         return None
 
@@ -925,7 +925,9 @@ class Controller(Commands, ModelLifecycle):
 
     def _check_web(self, target):
         if self._web_id is None:
-            return None
+            # A class lookup can fail at press. A Chromium HWND alone is not
+            # an identity, even for an explicit user retry or keyboard mode.
+            return winutil.InputIssue.UNAVAILABLE if winutil.chromium(target) else None
         if isinstance(self._web_id, winutil.InputIssue):
             return self._web_id
         if winutil.input_target() != target:
@@ -964,6 +966,8 @@ class Controller(Commands, ModelLifecycle):
         mode = mode or self.cfg.get("delivery_mode", "smart")
         smart = mode in ("smart", "smart_paste")
         browser = smart and winutil.chromium(target)
+        if browser and self._web_id is None:
+            return winutil.InputIssue.UNAVAILABLE
         app = winutil.app_name(target) if browser else None
         start = time.monotonic()
         reason = self._type_text(text, target, "smart_paste" if browser else mode, self._check_web)
@@ -1140,7 +1144,7 @@ class Controller(Commands, ModelLifecycle):
             elif isinstance(exc, pasteboard.Replaced):
                 self._copy_status = "已复制，随后被替换"
             elif isinstance(exc, pasteboard.Unverified):
-                self._copy_status = "未复制，已回滚" if automatic else "已写入，未能核实"
+                self._copy_status = "未复制，请从托盘找回" if automatic else "已写入，未能核实"
             elif isinstance(exc, pasteboard.ClipboardBusy):
                 self._copy_status = "剪贴板忙，请再复制"
             elif isinstance(exc, pasteboard.ClipboardChanged):

@@ -20,7 +20,7 @@ def fixture():
     c.cfg = {"delivery_mode": "smart"}
     c.game = SimpleNamespace(pending=False, _switching=False)
     c.engine = SimpleNamespace(gpu=None, _standby=None, _retiring=None, loaded=False, game_mode=False)
-    c.native_settings = c.workbench = SimpleNamespace(process=None, busy=False)
+    c.native_settings = c.workbench = SimpleNamespace(process=None, busy=False, expire_draft=Mock())
     c.stopping = c.capturing_key = c._partial_busy = False
     c.state = "idle"
     c._temporary = None

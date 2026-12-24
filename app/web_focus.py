@@ -157,6 +157,7 @@ def _identity(client, initial_deadline=None):
     element = _ptr(_get(client, 8, _ptr))  # GetFocusedElement
     if not element:
         return InputIssue.UNAVAILABLE
+
     # Never anchor to a later GetFocusedElement result or just to the same HWND.
     def pending():
         if initial_deadline is not None and time.monotonic() <= initial_deadline:

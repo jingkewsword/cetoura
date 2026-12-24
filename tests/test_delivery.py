@@ -673,6 +673,14 @@ class ModeTests(unittest.TestCase):
         self.send.assert_called_once_with("合成")
         self.copy.assert_not_called()
 
+    @patch("app.winutil.chromium", return_value=True)
+    def test_shared_window_alone_never_authorizes_even_manual(self, _):
+        for mode in (None, "keyboard", "paste", "retry_paste"):
+            self.assertEqual(self.c.paste("合成", TARGET, mode), winutil.InputIssue.UNAVAILABLE)
+        self.send.assert_not_called()
+        self.keys.assert_not_called()
+        self.install.assert_not_called()
+
     def test_hotkey_collision_and_no_synthetic_enter(self):
         for spec in ("ctrl", "left ctrl", "v", "ctrl+v"):
             c = controller()
