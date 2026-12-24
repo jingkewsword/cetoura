@@ -164,6 +164,21 @@ class NativeSettings:
         self.trial_cancel = None
         self.in_quick = False
         self.question = self.words = self.review = None
+        self.review_until = self.recovery_source = self.recovery_until = None
+
+    def expire_draft(self, *, force=False):
+        """Expire only a transient source. History and edited previews are independent."""
+        now = time.monotonic()
+        if force or (self.recovery_until is not None and self.recovery_until <= now):
+            self.recovery_source = self.recovery_until = None
+        if self.review_until is None or (not force and now < self.review_until):
+            return
+        self.review = self.review_until = None
+        if self.process:
+            try:
+                self._send(self.process, dict(ok=True, message="", navigate="expire_review"))
+            except (OSError, ValueError):
+                log.warning("整理窗口已断开")
 
     def _status(self):
         c = self.controller
@@ -337,6 +352,7 @@ class NativeSettings:
 
     def _tool(self, action, values, background, progress, answer):
         c = self.controller
+        self.expire_draft()
         if action == "copy_preview":
             from .pasteboard import copy_final
             if not self.review or self.review.cfg is not c.cfg:
@@ -355,7 +371,7 @@ class NativeSettings:
                 if c.state != "idle" or getattr(getattr(c,"workbench",None),"busy",False) is True:
                     raise ValueError("请先结束听写或历史处理。")
                 data_store.manage(c, values, answer)
-                if values.get("key") in ("draft", "archive") and not values.get("open"):
+                if values.get("key") == "archive" and not values.get("open"):
                     self.review = None
                     if getattr(c, "workbench", None):
                         c.workbench.close()
@@ -439,10 +455,13 @@ class NativeSettings:
             return self.words.change(c, action, values, answer)
         if action == "retry_review":
             source = getattr(self, "recovery_source", None)
-            self.recovery_source = None
-            if not source or source != c._review_raw:
+            until = self.recovery_until
+            self.recovery_source = self.recovery_until = None
+            if (not source or source != c._review_raw or until != c._last_output_until
+                    or not c._has_last_output()):
                 raise ValueError("该段已过期，请从历史选择。")
             self.review = Review(c, source)
+            self.review_until = until
             return "整理失败的原始识别，仅生成预览", self.review.select(self.review.task)
         if action == "refresh_rules":
             if not self.review:
@@ -453,7 +472,11 @@ class NativeSettings:
             c.open_settings("service")
             return "应用后点「更新规则」保留本段原稿", {}
         if action == "review":
+            until = getattr(c, "_last_output_until", None)
+            if isinstance(until, (int, float)) and time.monotonic() >= until:
+                raise ValueError("上一段已过期。")
             self.review = Review(c)
+            self.review_until = until if isinstance(until, (int, float)) else None
             return self.review.select(self.review.task)
         if action in ("review_task", "generate"):
             if not self.review or self.review.cfg is not c.cfg:
@@ -549,6 +572,10 @@ class NativeSettings:
             return
         if proc.poll() is not None:
             return
+        if event == "settings_done" and action == "generate":
+            self.expire_draft()
+            if not self.review:
+                reply = dict(ok=False, message="整理原文已过期。")
         if event == "settings_done" and action == "probe":
             reply = self._probe_done(*reply)
             if reply:
@@ -685,6 +712,7 @@ class NativeSettings:
             self.download_cancel.set()
             self.download_cancel = None
         self.question = self.words = self.review = None
+        self.review_until = self.recovery_source = self.recovery_until = None
         self._stop_probe()
         proc, self.process = self.process, None
         if proc:

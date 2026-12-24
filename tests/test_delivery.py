@@ -242,6 +242,8 @@ class DeliveryTests(unittest.TestCase):
             c.handle("final", (3, ("新原文", "未确认")))
             self.assertEqual(c.state, "awaiting_confirm")
             c.cancel_recording()
+            self.assertEqual(c.last_dictation, "先前的文字")
+            self.assertEqual(c._pending_original, "")
             c.handle("copy_last", None)
         copy.assert_called_once_with("已提交")
 
@@ -256,7 +258,7 @@ class DeliveryTests(unittest.TestCase):
         delay, expire, deadline = c.after.call_args.args
         self.assertEqual((delay, deadline), (180000, 280))
         self.assertTrue(c.can_copy_last())
-        self.assertEqual(c.last_dictation, "先前的文字")
+        self.assertEqual(c.last_dictation, result)
         c._copy_text.assert_not_called()
         clock.return_value = 279
         c.handle("copy_last", None)
@@ -657,6 +659,32 @@ class ModeTests(unittest.TestCase):
         self.install.return_value.wait_for = None
         self.keys = self.enterContext(patch("app.hotkeys.user32.SendInput", return_value=4))
 
+    @patch("app.winutil.chromium", return_value=True)
+    @patch("app.winutil.app_name", return_value="synthetic")
+    @patch("app.web_focus.request")
+    def test_late_reply_requires_original_safe_target(self, request, *_):
+        import queue
+        for result in (Focus((2,), True), Focus((1,), False), winutil.InputIssue.PASSWORD, Focus((1,), True)):
+            c = controller()
+            c._focus_request = Mock()
+            c._focus_request.get.side_effect = [queue.Empty, Focus((1,), True)]
+            request.return_value.get.return_value = result
+            c.deliver("合成")
+        self.send.assert_called_once_with("合成")
+        self.copy.assert_not_called()
+
+    def test_hotkey_collision_and_no_synthetic_enter(self):
+        for spec in ("ctrl", "left ctrl", "v", "ctrl+v"):
+            c = controller()
+            c.cfg.update(delivery_mode="smart_paste", hotkey=spec)
+            for mode in (None, "retry_paste"):
+                self.assertEqual(c.paste("换\n行", TARGET, mode), winutil.InputIssue.HOTKEY)
+        self.keys.assert_not_called()
+        self.send.assert_not_called()
+        self.install.assert_not_called()
+        for spec in ("alt+v", "right ctrl", "f9"):
+            self.assertFalse(hotkeys.paste_triggers_hotkey(spec))
+
     @patch("app.main.log.info")
     def test_anonymous_format_categories_obey_both_gates(self, log):
         self.install.side_effect = pasteboard.UnsupportedFormat("private-format-identifier")
@@ -1048,7 +1076,7 @@ class ModeTests(unittest.TestCase):
         read.side_effect = None
         self.assertEqual(c.paste("换\n行", TARGET), winutil.InputIssue.REJECTED)
         c._web_id = read.return_value = Focus((1, 22), False)
-        self.assertEqual(c.paste(text, TARGET), winutil.InputIssue.REJECTED)
+        self.assertEqual(c.paste(text, TARGET), winutil.InputIssue.UNAVAILABLE)
         self.send.assert_not_called()
 
     @patch("app.winutil.chromium", return_value=True)
@@ -1101,10 +1129,11 @@ class ModeTests(unittest.TestCase):
                 c = controller()
                 c._web_id = read.return_value
                 self.send.reset_mock()
+                c.cfg.update(log_timing=True, runtime_log=True)
                 with self.assertLogs("cetoura", level="INFO") as log:
                     result = c.paste(text, TARGET)
-                self.assertIn(issue.name, log.output[0])
-                self.assertNotIn("private", log.output[0])
+                self.assertIn(issue.name, str(log.output))
+                self.assertNotIn("private", str(log.output))
                 if error is pasteboard.ClipboardChanged or "\n" in text:
                     self.assertEqual(result, issue)
                     self.send.assert_not_called()

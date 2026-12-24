@@ -56,12 +56,45 @@ class ControlTests(unittest.TestCase):
             deadline = c._last_output_until
             with patch("time.monotonic", return_value=deadline):
                 c._expire_last_output(deadline)
-                self.assertEqual(c.last_dictation, "整理原文")
+                self.assertEqual(c.last_dictation, "")
                 self.assertEqual(self.call(c, "latest")[0], 4)
             c.last_output, c._last_output_until = "新定稿", time.monotonic()+180
             data_store.forget(c)
             self.assertEqual((c.last_output, c.last_dictation), ("", ""))
             self.assertEqual(self.call(c, "latest")[0], 4)
+
+    def test_review_cache_expires_independently_and_preserves_history(self):
+        from app import data_store
+        from app.settings_bridge import NativeSettings
+        from app.settings_tools import Review
+        c = fixture()
+        c.overlay, c.tray = Mock(), None
+        c.last_dictation = "旧原稿"
+        c.workbench = host = NativeSettings(c)
+        c.native_settings = history = NativeSettings(c)
+        history.review = Review(c, "历史选择")
+        proc = host.process = Mock()
+        proc.poll.return_value = None
+        first = c._last_output_until
+        host._tool("review", {}, None, None, None)
+        self.assertEqual(host.review.source, "旧原稿")
+        c.last_dictation, c.last_output, c._last_output_until = "新原稿", "新定稿", first+10
+        with patch("time.monotonic", return_value=first):
+            c._expire_last_output(first)
+            self.assertIsNone(host.review)
+            self.assertIn("expire_review", proc.stdin.write.call_args.args[0])
+            self.assertEqual(self.call(c, "latest"), (0, "新定稿"))
+            with self.assertRaises(ValueError):
+                host._tool("copy_preview", {"text":"旧原稿"}, None, None, None)
+            host.handle("settings_done", proc, ("generate", dict(ok=True, patch=dict(review_result="迟到"))))
+            self.assertNotIn("迟到", proc.stdin.write.call_args.args[0])
+            host._tool("review", {}, None, None, None)
+            self.assertEqual(host.review.source, "新原稿")
+            data_store.forget(c)
+            self.assertEqual(self.call(c, "latest")[0], 4)
+            self.assertIsNone(host.review)
+            self.assertEqual(history.review.source, "历史选择")
+            proc.stdin.close.assert_not_called()
 
     def test_in_memory_only(self):
         c = fixture()

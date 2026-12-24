@@ -42,8 +42,36 @@ pub(super) fn send(action: &str, values: Value) -> std::io::Result<()> {
 }
 
 impl Editor {
+    fn has_edited_preview(&self, cx: &Context<Self>) -> bool {
+        self.tools.preview.as_ref().is_some_and(|preview| {
+            preview.read(cx).value().to_string() != self.tools.result
+        })
+    }
+
     pub(super) fn navigate(&mut self, page: &str, cx: &mut Context<Self>) {
+        // This is an asynchronous invalidation, not a response to a pending command.
+        if page == "expire_review" {
+            let edited = self.has_edited_preview(cx);
+            self.tools.review = Default::default();
+            self.tools.result.clear();
+            if !edited {
+                self.tools.preview = None;
+            }
+            if self.tools.page.is_some_and(|(tool, _)| tool == "review") {
+                self.notice = Some((if edited {
+                    "原文已过期，手改预览仍可选中复制。".into()
+                } else {
+                    "原文已过期。".into()
+                }, false));
+            }
+            return;
+        }
         if self.pending.is_some() || self.tools.question.is_some() || self.quick.is_some() {
+            return;
+        }
+        if matches!(page, "review" | "retry_review") && self.has_edited_preview(cx) {
+            self.open_tool("review");
+            self.notice = Some(("请先保留已修改的预览，再载入新一段。".into(), false));
             return;
         }
         match page {

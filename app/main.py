@@ -138,6 +138,7 @@ class Controller(Commands, ModelLifecycle):
     _retry_audio = None
     _llm_failure = None
     _review_raw = None
+    _pending_original = ""
     LAST_OUTPUT_SECONDS = 180
 
     def _settle(self, outcome, chars=0):
@@ -383,7 +384,7 @@ class Controller(Commands, ModelLifecycle):
         self._sample = timing.OFF
         self.session += 1
         self.paste_target = None
-        self.pending_text = ""
+        self.pending_text = self._pending_original = self._last_partial = ""
         self._focus_request = self._web_id = None
         self._press_time = None
         self.state = "idle"
@@ -405,6 +406,7 @@ class Controller(Commands, ModelLifecycle):
             self._finishing.cancel()
             self._finishing = None
         self._settle("cancelled")
+        self._review_raw = None
         self.overlay.flash("已取消")
         log.info("用户取消")
 
@@ -524,7 +526,7 @@ class Controller(Commands, ModelLifecycle):
                 self.post("decode_error", (session, f"识别失败：{detail}"))
 
     def open_review(self) -> None:
-        if not self.last_dictation:
+        if not self.last_dictation or not self._has_last_output():
             self.overlay.flash("请先完成一段听写")
             return
         self.workbench.open("review")
@@ -555,11 +557,15 @@ class Controller(Commands, ModelLifecycle):
 
     def _expire_last_output(self, deadline) -> None:
         self._unsent = unsent.active(self)
+        for host in (getattr(self, "native_settings", None), getattr(self, "workbench", None)):
+            if host:
+                host.expire_draft()
         if deadline is not None and self._last_output_until == deadline and time.monotonic() >= deadline:
-            self.last_output = ""
-            self._review_raw = None
-            if getattr(self, "workbench", None):
-                self.workbench.recovery_source = None
+            self.last_output = self.last_dictation = ""
+            if self.state != "awaiting_confirm":
+                self._review_raw = None
+            self._receipt = 0
+            self._confirm_repeat = None
             self._last_target = self._last_web_id = self._confirm_target = None
             self._last_output_until = None
             tray_mod.refresh_menu(self.tray)
@@ -567,7 +573,7 @@ class Controller(Commands, ModelLifecycle):
     def deliver(self, text: str) -> None:
         capture_start = time.monotonic()
         if self._focus_request is not None:
-            self._web_id = web_focus.read(self._focus_request)
+            self._web_id = web_focus.read(self._focus_request, initial=True)
             self._focus_request = None
         if text:
             self._delivery_id += 1
@@ -581,6 +587,7 @@ class Controller(Commands, ModelLifecycle):
             self._confirm_target = None
             self._last_target, self._last_web_id = self.paste_target, self._web_id
             self.last_output = text
+            self.last_dictation = self._pending_original or text
             self._last_output_until = time.monotonic() + self.LAST_OUTPUT_SECONDS
             self.after(self.LAST_OUTPUT_SECONDS * 1000, self._expire_last_output, self._last_output_until)
         self._protect_clipboard = False
@@ -777,7 +784,7 @@ class Controller(Commands, ModelLifecycle):
             self._event(action, "authorize", "confirmed", now)
             self._needs_confirmation = False
             return True
-        label = "逐字输入" if action == "keyboard" else "整段粘贴"
+        label = "逐字输入" if action == "keyboard" else "尝试粘贴"
         self._confirm_target = (action, current.runtime_id, now + 14)
         self._event(action, "authorize", "pending", now)
         self.overlay.recovery(f"确认当前框？再点{label}", multiline=any(ord(ch)<32 for ch in self.last_output),
@@ -977,7 +984,7 @@ class Controller(Commands, ModelLifecycle):
             if app and result == winutil.InputIssue.REJECTED:
                 self._rejected_paste.add(app)
             if (can_switch and reason == winutil.InputIssue.SHORTCUT and self._long_text(text)
-                    and result in (winutil.InputIssue.REJECTED, winutil.InputIssue.COPY_BUSY,
+                    and result in (winutil.InputIssue.REJECTED, winutil.InputIssue.COPY_BUSY, winutil.InputIssue.HOTKEY,
                                    winutil.InputIssue.CLIPBOARD_FORMAT, winutil.InputIssue.NO_PASTE)
                     and not self._protect_clipboard and getattr(self, "_temporary", None) is None
                     and not any(ord(ch) < 32 for ch in text)):
@@ -992,6 +999,8 @@ class Controller(Commands, ModelLifecycle):
         return reason
 
     def _paste_once(self, text, target, edit):
+        if edit == winutil.InputIssue.SHORTCUT and hotkeys.paste_triggers_hotkey(self.cfg.get("hotkey")):
+            return winutil.InputIssue.HOTKEY
         if not self._restore_clipboard():
             return winutil.InputIssue.RESTORE_PENDING
         try:
@@ -1356,6 +1365,8 @@ class Controller(Commands, ModelLifecycle):
                 self._stats.samples = samples.size
             self._live.cancel()
         self._settle("cancelled")
+        self.last_output = self.last_dictation = self.pending_text = self._pending_original = self._last_partial = ""
+        self._review_raw = self._llm_failure = self._last_output_until = None
         try:
             if getattr(self, "_hotkey_poller", None) is not None:
                 self._hotkey_poller.stop()

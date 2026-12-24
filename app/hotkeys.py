@@ -169,6 +169,12 @@ def send_text(text: str) -> None:
         raise IncompleteInput(sent, len(events))
 
 
+def paste_triggers_hotkey(spec):
+    # The poller allows additional keys. A generic Ctrl down maps to left Ctrl.
+    combo = parse_combo(spec)
+    return bool(combo) and all(any(vk in (0xA2, 0x56) for vk in group) for group in combo)
+
+
 def send_paste() -> None:
     """一次提交 Ctrl+V。部分接收时只释放已按下的键，不能重发粘贴。"""
     if native.lib:

@@ -166,6 +166,8 @@ def _identity(client, initial_deadline=None):
         return InputIssue.UNAVAILABLE
 
     try:
+        if initial_deadline is not None and time.monotonic() > initial_deadline:
+            return InputIssue.UNAVAILABLE
         if _get(element, 35):  # CurrentIsPassword
             return InputIssue.PASSWORD
         if not _get(element, 28):
@@ -239,7 +241,7 @@ def _run():
                 if input_target() != target:
                     identity = InputIssue.CHANGED
                 elif time.monotonic() > deadline and isinstance(identity, (Focus, Pending)):
-                    identity = InputIssue.UNAVAILABLE
+                    identity = Pending(identity.runtime_id) if initial else InputIssue.UNAVAILABLE
                 reply.put(identity)
             except (OSError, ValueError):
                 reply.put(InputIssue.UNAVAILABLE)
@@ -262,8 +264,15 @@ def request(target, *, initial=False):
     return reply
 
 
-def read(reply):
+def read(reply, *, initial=False):
     try:
         return reply.get(timeout=.25)
     except queue.Empty:
+        if initial:
+            # Only this utterance's original request can provide the identity.
+            try:
+                late = reply.get(timeout=.06)
+                return Pending(late.runtime_id) if isinstance(late, Focus) else late
+            except queue.Empty:
+                pass
         return InputIssue.UNAVAILABLE

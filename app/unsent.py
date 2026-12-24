@@ -12,8 +12,11 @@ class Draft:
 
 
 def active(c):
+    rows = getattr(c, "_unsent", ())
+    if not rows:
+        return ()
     now = time.monotonic()
-    return tuple(row for row in getattr(c, "_unsent", ()) if row.until > now)
+    return tuple(row for row in rows if row.until > now)
 
 
 def remember(c, uncertain=False):

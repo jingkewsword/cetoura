@@ -65,6 +65,7 @@ class Commands:
                             self.overlay.review_failure("工作台忙，请稍后重试", self.can_copy_last())
                             return
                         self.workbench.recovery_source = self._review_raw
+                        self.workbench.recovery_until = self._last_output_until
                         if self.workbench.open("retry_review"):
                             overlay.hide_now()
                         else:
@@ -178,9 +179,8 @@ class Commands:
                 failed, self._llm_failure = self._llm_failure, None
                 self._review_raw = failed[1] if failed and failed[0] == self.session else None
                 self._sample.mark("received")
+                self._pending_original = original if text else ""
                 self.on_final(text)
-                if text:
-                    self.last_dictation = original
         elif cmd == "error":
             self.overlay.flash(payload or "出错了")
         elif cmd == "history":

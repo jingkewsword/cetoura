@@ -40,6 +40,7 @@ class InputIssue(StrEnum):
     CHANGED = "焦点已变，未输入"
     MISSING = "找不到输入框"
     MODIFIERS = "组合键未松开"
+    HOTKEY = "粘贴与听写热键冲突，未粘贴"
     DENIED = "权限不足"
     REJECTED = "系统未接收输入"
     INVALID = "含空字符，无法上屏或复制"

@@ -39,7 +39,7 @@ class NativeTests(unittest.TestCase):
                 ct.addressof(it)+pasteboard._Format.data.offset), it.length)) for it in items)
             return -1
         dll.clip_publish.side_effect = publish
-        with patch.object(native, "lib", dll), patch.object(pasteboard, "_exclusion", return_value=99):
+        with patch.object(native, "lib", dll), patch.object(pasteboard, "user"), patch.object(pasteboard, "_exclusion", return_value=99):
             original = pasteboard.Snapshot("甲😀\0".encode("utf-16-le"))
             original.metadata = {16: bytes(4)}
             with self.assertRaises(pasteboard.Unverified):
