@@ -98,6 +98,27 @@ class TrayTests(unittest.TestCase):
         data_store.forget(c)
         self.assertFalse(c._unsent)
 
+    @patch("app.pasteboard.copy_final")
+    def test_older_copy_waits_for_in_flight_paste_and_rechecks_dispatch(self, copy):
+        from app import unsent
+        c = self.c
+        self.output()
+        unsent.remember(c)
+        choice = tray_actions.choice(c, "draft_copy", str(c._delivery_id))
+        self.assertTrue(tray_actions.enabled(c, choice))
+        for token, delay in ((Mock(wait_for=None), .2), (Mock(wait_for=7), 0), (None, .2)):
+            c._temporary = token
+            c._auto_paste_until = time.monotonic() + delay
+            self.assertFalse(tray_actions.enabled(c, choice))
+            tray_actions.dispatch(c, choice)
+            copy.assert_not_called()
+            self.assertIs(c._temporary, token)
+            if token:
+                token.close.assert_not_called()
+        c._auto_paste_until = 0
+        tray_actions.dispatch(c, choice)
+        copy.assert_called_once_with("此前定稿")
+
     def test_tree_and_routes(self):
         c = self.c
         self.assertEqual([r.text for r in tray.menu_for(c) if r is not Menu.SEPARATOR], [

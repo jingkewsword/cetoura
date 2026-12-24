@@ -649,6 +649,8 @@ class Controller(Commands, ModelLifecycle):
                 or reason not in (winutil.InputIssue.REJECTED, winutil.InputIssue.READ_ONLY,
                                   winutil.InputIssue.LIMIT, winutil.InputIssue.NUMERIC, winutil.InputIssue.SPECIAL)):
             return None
+        if time.monotonic() < self._auto_paste_until:
+            return None
         if self._last_web_id is not None:
             if (reason == winutil.InputIssue.READ_ONLY
                     or not isinstance(self._last_web_id, web_focus.Focus)
@@ -1010,7 +1012,7 @@ class Controller(Commands, ModelLifecycle):
     def _paste_once(self, text, target, edit):
         if edit == winutil.InputIssue.SHORTCUT and hotkeys.paste_triggers_hotkey(self.cfg.get("hotkey")):
             return winutil.InputIssue.HOTKEY
-        if not self._restore_clipboard():
+        if time.monotonic() < self._auto_paste_until or not self._restore_clipboard():
             return winutil.InputIssue.RESTORE_PENDING
         try:
             content = edit.buffer.value if isinstance(edit, winutil.EditReplacement) else text
@@ -1087,9 +1089,10 @@ class Controller(Commands, ModelLifecycle):
                 token.wait_for = fresh.hwnd
             return result
         finally:
-            if not direct and auto_delay:
+            if auto_delay:
                 self._auto_paste_until = time.monotonic() + auto_delay / 1000
-                self.after(auto_delay, self._expire_clipboard, token)
+                if not direct:
+                    self.after(auto_delay, self._expire_clipboard, token)
             elif not direct and not manual:
                 self._expire_clipboard(token)
                 # 恢复加锁期间也可能发生外部复制。不能让自动补救再覆盖新内容或待恢复的快照。

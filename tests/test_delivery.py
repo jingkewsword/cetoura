@@ -888,6 +888,21 @@ class ModeTests(unittest.TestCase):
         self.assertIsNone(c._temporary)
         self.keys.assert_not_called()
 
+    @patch("app.main.time.monotonic", return_value=10)
+    def test_persistent_shortcut_also_reserves_read_window(self, clock):
+        c = self.c
+        c.cfg["delivery_mode"] = "smart_paste"
+        c._receipt = 41
+        self.install.return_value = pasteboard.Persistent(41)
+        with patch("app.pasteboard.user") as user:
+            user.GetClipboardSequenceNumber.return_value = 41
+            self.assertEqual(c.paste("长" * 80, TARGET), winutil.InputIssue.SENT_UNCONFIRMED)
+            self.assertEqual(c._auto_paste_until, 10.3)
+            clock.return_value = 10.1
+            self.assertEqual(c.paste("乙" * 80, TARGET), winutil.InputIssue.RESTORE_PENDING)
+            self.install.assert_called_once()
+            self.keys.assert_called_once()
+
     def test_auto_paste_threshold_and_delayed_restore(self):
         self.c.paste("鲸" * 79, TARGET)
         self.send.assert_called_once_with("鲸" * 79)

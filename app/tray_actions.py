@@ -64,8 +64,14 @@ def enabled(c, item):
     if action == "draft_clear":
         return bool(unsent.active(c))
     if action in ("draft_copy", "draft_remove"):
-        return (any(str(d.number) == item.profile for d in unsent.active(c))
-                and (action == "draft_remove" or c.cfg.get("delivery_mode") != "keyboard"))
+        if not any(str(d.number) == item.profile for d in unsent.active(c)):
+            return False
+        if action == "draft_remove":
+            return True
+        # A queued Ctrl+V may still consume the clipboard. The earlier draft
+        # must not replace an in-flight paste or retire its restore token.
+        return (c.cfg.get("delivery_mode") != "keyboard" and c._temporary is None
+                and time.monotonic() >= c._auto_paste_until)
     settings, work = c.native_settings, c.workbench
     if work.busy or settings.busy or settings.trial_cancel or settings.in_quick:
         return False
@@ -152,9 +158,6 @@ def dispatch(c, item):
             draft = next(d for d in unsent.active(c) if str(d.number) == item.profile)
             pasteboard.copy_final(draft.text)
             c._receipt = 0
-            if c._temporary is not None:
-                c._temporary.close()
-                c._temporary = None
             _notice(c, f"已复制第 {draft.number} 段定稿")
         elif action == "profile":
             _switch(c, item.profile)
