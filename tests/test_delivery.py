@@ -1098,8 +1098,13 @@ class ModeTests(unittest.TestCase):
         self.install.return_value.restore.assert_called_once()
         self.send.reset_mock()
         for changed in (Focus((1, 23), True), winutil.InputIssue.PASSWORD, winutil.InputIssue.UNAVAILABLE):
+            # Each independent utterance starts with its own protection state.
+            # A changed target must stay protected after the temporary restore.
+            attempt = controller()
+            attempt._web_id = c._web_id
             read.side_effect = [c._web_id, c._web_id, changed, changed]
-            self.assertIn(c.paste(text, TARGET), (winutil.InputIssue.CHANGED, changed))
+            self.assertIn(attempt.paste(text, TARGET), (winutil.InputIssue.CHANGED, changed))
+            self.assertTrue(attempt._protect_clipboard)
         read.side_effect = None
         self.assertEqual(c.paste("换\n行", TARGET), winutil.InputIssue.REJECTED)
         c._web_id = read.return_value = Focus((1, 22), False)
