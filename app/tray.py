@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import threading
 
-from . import icon as icon_mod, online_asr, tray_actions
+from . import icon as icon_mod, online_asr, tray_actions, unsent
 
 
 def _label(profile):
@@ -31,7 +31,7 @@ def menu_for(c):
                     c.post("tray_action", request)
 
         return item(label, select, enabled=allowed, default=action in ("start", "stop"),
-                    checked=None if checked is None else lambda _: checked, radio=bool(profile))
+                    checked=None if checked is None else lambda _: checked, radio=action == "profile")
 
     rows = []
     cfg = c.cfg
@@ -51,6 +51,16 @@ def menu_for(c):
         menu.SEPARATOR,
         command("停止听写", "stop") if c.state == "recording" else command("开始听写", "start"),
     ))
+    drafts = unsent.active(c)
+    if drafts:
+        entries = []
+        for draft in drafts:
+            key = str(draft.number)
+            entries.append(item(draft.label, menu(
+                command("复制这段（替换剪贴板）", "draft_copy", key),
+                command("移出找回列表", "draft_remove", key))))
+        entries.extend((menu.SEPARATOR, command("清空找回列表", "draft_clear")))
+        rows.insert(1 if not retry else 2, item(f"找回定稿 · {len(drafts)} 条（3 分钟内）", menu(*entries)))
     active = online_asr.active(cfg)
     choices = [command(_label(p), "profile", ident, ident == active["id"])
                for ident, p in tray_actions.profiles(cfg).items()]

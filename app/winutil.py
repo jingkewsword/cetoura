@@ -43,7 +43,7 @@ class InputIssue(StrEnum):
     DENIED = "权限不足"
     REJECTED = "系统未接收输入"
     INVALID = "含空字符，无法上屏或复制"
-    CLIPBOARD_FORMAT = "保留原内容，复制后再粘贴"
+    CLIPBOARD_FORMAT = "已保留剪贴板，未粘贴"
     CLIPBOARD_CHANGED = "剪贴板已变，未粘贴"
     RESTORE_PENDING = "等候恢复，未粘贴"
     NO_PASTE = "未能临时复制，未粘贴"
@@ -323,15 +323,14 @@ def foreground_elevated() -> bool | None:
     if not pid.value:
         return None
     result = _process_elevated(pid.value)
-    if result is None:
-        # 打不开句柄通常意味着对方权限更高
-        return True
     return result
 
 
 def needs_admin_for_foreground() -> bool:
     """当前是普通权限、且前台窗口是管理员权限 → 热键/粘贴会失效。"""
-    return (not self_elevated()) and (foreground_elevated() is True)
+    foreground = foreground_elevated()
+    own = _process_elevated(os.getpid())
+    return foreground is None or own is None or (foreground and not own)
 
 
 def relaunch_as_admin(args: list[str] | None = None) -> bool:

@@ -7,7 +7,7 @@ import logging
 import time
 from pathlib import Path
 
-from . import cleanup, online_asr
+from . import cleanup, online_asr, pasteboard, unsent
 
 log = logging.getLogger("cetoura")
 
@@ -36,6 +36,8 @@ def choice(c, action, profile=""):
         token += (c._delivery_id, id(c._retry_audio), retry_available(c))
     if action == "review":
         token += (id(c.workbench.process), id(c.workbench.review))
+    if action.startswith("draft_"):
+        token += (tuple(d.number for d in unsent.active(c)),)
     if action == "game_toggle":
         token += (c.game.enabled, c.game.pending)
     if action == "vram_toggle":
@@ -59,6 +61,11 @@ def enabled(c, item):
         return False
     if action == "copy_last":
         return c.can_copy_last()
+    if action == "draft_clear":
+        return bool(unsent.active(c))
+    if action in ("draft_copy", "draft_remove"):
+        return (any(str(d.number) == item.profile for d in unsent.active(c))
+                and (action == "draft_remove" or c.cfg.get("delivery_mode") != "keyboard"))
     settings, work = c.native_settings, c.workbench
     if work.busy or settings.busy or settings.trial_cancel or settings.in_quick:
         return False
@@ -136,7 +143,20 @@ def dispatch(c, item):
                        else "开始新听写会丢弃待重试录音，仍要开始吗？")
             if not _confirm(message) or not enabled(c, item):
                 return
-        if action == "profile":
+        if action == "draft_clear":
+            c._unsent = ()
+        elif action == "draft_remove":
+            unsent.discard(c, int(item.profile))
+        elif action == "draft_copy":
+            # An older draft must never authorize a paste for the newest segment.
+            draft = next(d for d in unsent.active(c) if str(d.number) == item.profile)
+            pasteboard.copy_final(draft.text)
+            c._receipt = 0
+            if c._temporary is not None:
+                c._temporary.close()
+                c._temporary = None
+            _notice(c, f"已复制第 {draft.number} 段定稿")
+        elif action == "profile":
             _switch(c, item.profile)
         elif action == "copy_last" and retry_available(c):
             # 复制的是前一段，不覆盖新录音的补救浮窗或重试目标。

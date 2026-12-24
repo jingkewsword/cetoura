@@ -41,7 +41,15 @@ class Focus:
         return self.custom and not self.writable
 
 
+@dataclass(frozen=True)
+class Pending:
+    """Identity obtained at press, but no authority to write or copy."""
+    runtime_id: tuple[int, ...]
+
+
 def category(identity):
+    if isinstance(identity, Pending):
+        return "pending_identity"
     if isinstance(identity, InputIssue):
         return identity.name
     if identity.caret:
@@ -123,17 +131,47 @@ def _editor(element, ids, writable, custom):
     return Focus(ids, writable, custom)
 
 
-def _identity(client):
+def _runtime_id(element):
+    array = _ptr(_get(element, 4, _ptr))
+    if not array:
+        return ()
+    try:
+        if _arrays.SafeArrayGetDim(array) != 1 or _arrays.SafeArrayGetElemsize(array) != 4:
+            return ()
+        lo, hi = ct.c_long(), ct.c_long()
+        _arrays.SafeArrayGetLBound(array, 1, ct.byref(lo))
+        _arrays.SafeArrayGetUBound(array, 1, ct.byref(hi))
+        if not 0 <= hi.value - lo.value < 64:
+            return ()
+        result = []
+        for i in range(lo.value, hi.value + 1):
+            value = ct.c_int()
+            _arrays.SafeArrayGetElement(array, ct.byref(ct.c_long(i)), ct.byref(value))
+            result.append(value.value)
+        return tuple(result)
+    finally:
+        _arrays.SafeArrayDestroy(array)
+
+
+def _identity(client, initial_deadline=None):
     element = _ptr(_get(client, 8, _ptr))  # GetFocusedElement
     if not element:
         return InputIssue.UNAVAILABLE
+    # Never anchor to a later GetFocusedElement result or just to the same HWND.
+    def pending():
+        if initial_deadline is not None and time.monotonic() <= initial_deadline:
+            ids = _runtime_id(element)
+            if ids:
+                return Pending(ids)
+        return InputIssue.UNAVAILABLE
+
     try:
         if _get(element, 35):  # CurrentIsPassword
             return InputIssue.PASSWORD
         if not _get(element, 28):
             return InputIssue.DISABLED
         if not _get(element, 26):
-            return InputIssue.UNAVAILABLE
+            return pending()
         kind = _get(element, 21)
         # 自绘编辑区可能暴露为 Text、Custom、Group 或 Pane。其他已知控件
         # （例如按钮、滑块）即使有 ValuePattern 也不是文本输入目标。
@@ -146,36 +184,23 @@ def _identity(client):
             if count < 0:
                 return InputIssue.READ_ONLY
             if not 0 < count <= len(ids):
-                return InputIssue.UNAVAILABLE
+                return pending()
             return _editor(element, tuple(ids[:count]), writable.value, custom)
         writable = _writable(element)
         if writable is False:
             return InputIssue.READ_ONLY
-        array = _ptr(_get(element, 4, _ptr))  # GetRuntimeId
-        if not array:
-            return InputIssue.UNAVAILABLE
-        try:
-            lo, hi = ct.c_long(), ct.c_long()
-            _arrays.SafeArrayGetLBound(array, 1, ct.byref(lo))
-            _arrays.SafeArrayGetUBound(array, 1, ct.byref(hi))
-            if not 0 <= hi.value - lo.value < 64:
-                return InputIssue.UNAVAILABLE
-            result = []
-            for i in range(lo.value, hi.value + 1):
-                value = ct.c_int()
-                _arrays.SafeArrayGetElement(array, ct.byref(ct.c_long(i)), ct.byref(value))
-                result.append(value.value)
-            return _editor(element, tuple(result), writable is True, custom)
-        finally:
-            _arrays.SafeArrayDestroy(array)
+        ids = _runtime_id(element)
+        return _editor(element, ids, writable is True, custom) if ids else pending()
+    except (OSError, ValueError):
+        return pending()
     finally:
         _method(element, 2)(element)
 
 
 def _capture(client, target, deadline):
-    first = _identity(client)
+    first = _identity(client, deadline)
     # 仅在起录工作线程短查一次。没有第一份身份时不能把后来的焦点当作原框。
-    if isinstance(first, Focus) and first.uncertain and time.monotonic() + .04 < deadline:
+    if (isinstance(first, Pending) or isinstance(first, Focus) and first.uncertain) and time.monotonic() + .04 < deadline:
         time.sleep(.04)
         if input_target() != target:
             return InputIssue.CHANGED
@@ -184,7 +209,9 @@ def _capture(client, target, deadline):
         except (OSError, ValueError):
             return first
         if isinstance(second, Focus):
-            return second if second.runtime_id == first.runtime_id else InputIssue.CHANGED
+            if second.runtime_id != first.runtime_id:
+                return InputIssue.CHANGED
+            return first if isinstance(first, Pending) else second
         if second != InputIssue.UNAVAILABLE:
             return second
     return first
@@ -211,7 +238,7 @@ def _run():
                 identity = _capture(client, target, deadline) if initial else _identity(client)
                 if input_target() != target:
                     identity = InputIssue.CHANGED
-                elif time.monotonic() > deadline and isinstance(identity, Focus):
+                elif time.monotonic() > deadline and isinstance(identity, (Focus, Pending)):
                     identity = InputIssue.UNAVAILABLE
                 reply.put(identity)
             except (OSError, ValueError):

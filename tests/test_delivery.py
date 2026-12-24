@@ -220,7 +220,7 @@ class DeliveryTests(unittest.TestCase):
             c.handle("final", (3, ("原文", "输出")))
         stats.finish.assert_called_once_with("failed", 0)
         sample.finish.assert_called_once_with("write_error")
-        self.assertIn("复制失败", c.overlay.flash.call_args.args[0])
+        self.assertIn("找回定稿", c.overlay.flash.call_args.args[0])
         with patch("app.pasteboard.copy_final") as copy:
             c.confirm_action()
             copy.assert_not_called()
@@ -586,7 +586,7 @@ class NativeEditTests(unittest.TestCase):
         self.focus.side_effect = [TARGET, TARGET, None]
         self.c.deliver("小🐋")
         install.return_value.restore.assert_called_once()
-        self.copy.assert_called_once_with("小🐋")
+        self.copy.assert_not_called()
         self.copy.reset_mock()
         self.focus.side_effect = None
         install.return_value.current.return_value = False
@@ -696,15 +696,19 @@ class ModeTests(unittest.TestCase):
         ov = c.overlay = GpuiOverlay(c.cfg, c.post)
         c._web_id = read.return_value
         c.deliver("定稿")
-        self.copy.assert_called_once_with("定稿")
-        self.assertEqual(ov.stage, "copied")
+        self.copy.assert_not_called()
+        self.assertEqual(ov.stage, "recovery")
         def click():
             c.handle("overlay_click", (ov, ov.generation, "keyboard"))
         click()
         read.return_value = Focus((4,), True)
         click()
         self.send.assert_not_called()
-        read.return_value = Focus((3,), False, True)
+        self.assertEqual(ov.stage, "copy_only")
+        c._web_id = read.return_value = Focus((3,), False, True)
+        c.paste_target = TARGET
+        c.deliver("定稿")
+        read.return_value = Focus((3,), True, True)
         click()
         self.send.assert_not_called()
         old = ov.generation
@@ -986,7 +990,7 @@ class ModeTests(unittest.TestCase):
         first = ov.generation
         self.copy.side_effect = [OSError, None]
         c.handle("overlay_click", (ov, first, "copy"))
-        self.assertEqual(ov.stage, "recovery")
+        self.assertEqual(ov.stage, "copy_only")
         c.handle("overlay_click", (ov, ov.generation, "copy"))
         self.assertEqual(ov.stage, "receipt")
         sound.assert_called_once()
@@ -1050,7 +1054,7 @@ class ModeTests(unittest.TestCase):
         c._focus_request = queue.Queue()
         ov = c.overlay = GpuiOverlay(c.cfg, c.post)
         c.deliver("定稿")
-        self.assertEqual(ov.stage, "recovery")
+        self.assertEqual(ov.stage, "copy_only")
         sound.assert_called_once()
         self.copy.assert_not_called()
         c.handle("overlay_click", (ov, ov.generation, "copy"))
@@ -1099,7 +1103,7 @@ class ModeTests(unittest.TestCase):
     @patch("app.main.time.monotonic", return_value=100)
     @patch("app.web_focus.request")
     @patch("app.web_focus.read", return_value=Focus((3,), True))
-    def test_missing_initial_identity_requires_explicit_same_target(self, read, request, clock):
+    def test_missing_initial_identity_cannot_be_replaced_by_new_target(self, read, request, clock):
         from app.gpui_overlay import GpuiOverlay
         c = self.c
         c.cfg["beep"] = False
@@ -1127,6 +1131,44 @@ class ModeTests(unittest.TestCase):
         ident = ov.generation
         click()
         c.handle("overlay_click", (ov, ident, "keyboard"))
-        self.send.assert_called_once_with("定稿")
+        self.send.assert_not_called()
+        self.assertEqual(ov.stage, "copy_only")
         self.install.assert_not_called()
         self.copy.assert_not_called()
+
+    @patch("app.winutil.chromium", return_value=True)
+    @patch("app.winutil.app_name", return_value="synthetic")
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read")
+    def test_pending_identity_requires_same_writable_at_each_step(self, read, *_):
+        for current in (Focus((4,), True), Focus((3,), False), winutil.InputIssue.PASSWORD,
+                        winutil.InputIssue.BLOCKED, winutil.InputIssue.UNAVAILABLE):
+            c = controller()
+            c._web_id = web_focus.Pending((3,))
+            read.return_value = current
+            c.deliver("定稿")
+            self.assertEqual(c._unsent[0].text, "定稿")
+        self.install.assert_not_called()
+        self.send.assert_not_called()
+        self.copy.assert_not_called()
+        c = controller()
+        c._web_id = web_focus.Pending((3,))
+        read.side_effect = [Focus((3,), True), Focus((3,), False)]
+        c.deliver("长" * 80)
+        self.keys.assert_not_called()
+        self.install.return_value.restore.assert_called_once()
+        c._web_id, c.paste_target = web_focus.Pending((3,)), TARGET
+        read.side_effect = [Focus((3,), True)]
+        c.deliver("下一段")
+        self.send.assert_called_once_with("下一段")
+        self.assertEqual(c._unsent[0].text, "长" * 80)
+
+    @patch("app.web_focus.input_target", return_value=TARGET)
+    @patch("app.web_focus.time.sleep")
+    @patch("app.web_focus._identity")
+    def test_pending_never_reanchors(self, identity, *_):
+        anchor = web_focus.Pending((3,))
+        for current, expected in [(Focus((3,), True), anchor), (Focus((4,), True), winutil.InputIssue.CHANGED),
+                                  (winutil.InputIssue.PASSWORD, winutil.InputIssue.PASSWORD)]:
+            identity.side_effect = [anchor, current]
+            self.assertEqual(web_focus._capture(None, TARGET, float("inf")), expected)

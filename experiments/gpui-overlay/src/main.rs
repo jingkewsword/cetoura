@@ -451,7 +451,7 @@ impl Render for Pill {
                                 "复制"
                             };
                             el.when(self.stage != Stage::CopyOnly, |el| {
-                                el.child(action_button("paste", "整段粘贴", self.id))
+                                el.child(action_button("paste", "尝试粘贴", self.id))
                             })
                             .child(action_button("copy", label, self.id))
                         })

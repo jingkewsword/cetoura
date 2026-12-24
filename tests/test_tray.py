@@ -63,6 +63,41 @@ class TrayTests(unittest.TestCase):
         c._retry_audio = (time.monotonic() + 90, b"test", object(), object(), c.cfg)
         return c._retry_audio
 
+    @patch("app.pasteboard.copy_final")
+    def test_unsent_choices_never_capture_newer_content(self, copy):
+        from app import unsent, data_store
+        c = self.c
+        self.output()
+        for i in range(1, 10):
+            c._delivery_id = i
+            c.last_output = f"合成{i}"
+            unsent.remember(c)
+        self.assertEqual(len(unsent.active(c)), 8)
+        self.assertNotIn("合成", repr(c._unsent))
+        parent = self.find("找回定稿")
+        older = list(parent.submenu)[1]
+        stale = list(older.submenu)[0]
+        self.select(stale)
+        copy.assert_called_once_with("合成8")
+        self.assertEqual(c.last_output, "合成9")
+        self.select(list(older.submenu)[1])
+        self.select(stale)
+        copy.assert_called_once()
+        c.cfg["delivery_mode"] = "keyboard"
+        self.assertFalse(list(list(self.find("找回定稿").submenu)[0].submenu)[0].enabled)
+        self.select(self.find("找回定稿", "清空"))
+        self.assertFalse(c._unsent)
+        unsent.remember(c)
+        c._expire_last_output(c._last_output_until + 1)
+        self.assertTrue(c._unsent)
+        with patch("time.monotonic", return_value=c._last_output_until):
+            c._expire_last_output(c._last_output_until)
+            self.assertFalse(c._unsent)
+        self.output()
+        unsent.remember(c)
+        data_store.forget(c)
+        self.assertFalse(c._unsent)
+
     def test_tree_and_routes(self):
         c = self.c
         self.assertEqual([r.text for r in tray.menu_for(c) if r is not Menu.SEPARATOR], [

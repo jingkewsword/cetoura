@@ -24,7 +24,7 @@ import numpy as np
 from . import audio, cleanup, dictation_stats, gpu, online_asr, envfile, timing
 from . import config as cfg_mod
 from . import hotkeys
-from . import paths, pasteboard, web_focus, recovery_sound
+from . import paths, pasteboard, web_focus, recovery_sound, unsent
 from . import postprocess
 from . import tray as tray_mod
 from . import winutil
@@ -129,6 +129,7 @@ class Controller(Commands, ModelLifecycle):
     _authorized_id = None
     _needs_confirmation = False
     _receipt = 0
+    _unsent = ()
     _copy_status = ""
     _risk = False
     _confirm_repeat = None
@@ -554,6 +555,7 @@ class Controller(Commands, ModelLifecycle):
                 and self._has_last_output())
 
     def _expire_last_output(self, deadline) -> None:
+        self._unsent = unsent.active(self)
         if deadline is not None and self._last_output_until == deadline and time.monotonic() >= deadline:
             self.last_output = ""
             self._review_raw = None
@@ -587,14 +589,21 @@ class Controller(Commands, ModelLifecycle):
         self._sample.mark("write")
         try:
             reason = self.paste(text, self.paste_target)
-        except Exception:
+        except Exception as exc:
+            self._risk = True
+            unsent.remember(self, uncertain=True)
+            log.warning("上屏结果不明：%s", type(exc).__name__)
             self._settle("failed")
             self._sample.finish("write_error")
-            raise
+            self._clear_capture()
+            self._feedback(winutil.InputIssue.UNCERTAIN)
+            return
         self._risk = reason in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.SENT_UNCONFIRMED,
                                 winutil.InputIssue.PARTIAL, winutil.InputIssue.UNCERTAIN,
                                 winutil.InputIssue.PASTE_TIMEOUT)
         self._needs_confirmation = reason == winutil.InputIssue.UNCLASSIFIED
+        if reason and reason not in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.SENT_UNCONFIRMED):
+            unsent.remember(self, self._risk or not isinstance(reason, winutil.InputIssue))
         copied = self._auto_copy(reason, text)
         if getattr(self, "_record", None):
             status = ("已核实输入" if not reason else str(reason))
@@ -633,13 +642,12 @@ class Controller(Commands, ModelLifecycle):
         if (self.cfg.get("delivery_mode") != "keyboard"
                 and not self._protect_clipboard
                 and self.cfg.get("copy_on_failure", True) is True
-                and reason in (winutil.InputIssue.CHANGED, winutil.InputIssue.MISSING,
-                               winutil.InputIssue.BLOCKED, winutil.InputIssue.DENIED,
-                               winutil.InputIssue.UNCLASSIFIED,
-                               winutil.InputIssue.MODIFIERS, winutil.InputIssue.REJECTED,
+                and self._last_target and getattr(self, "_temporary", None) is None
+                and reason in (winutil.InputIssue.REJECTED,
                                winutil.InputIssue.READ_ONLY, winutil.InputIssue.LIMIT,
                                winutil.InputIssue.NUMERIC, winutil.InputIssue.SPECIAL)
-                and not isinstance(self._last_web_id, winutil.InputIssue)):
+                and (self._last_web_id is None or isinstance(self._last_web_id, web_focus.Focus)
+                     and not self._last_web_id.uncertain)):
             return self._copy_text(text, automatic=True)
         return None
 
@@ -654,6 +662,8 @@ class Controller(Commands, ModelLifecycle):
         if copied is not None:
             status = "已复制定稿" if copied else self._copy_status or "复制失败，请重试"
             message = f"未输入，{status}" if reason else status
+        if not copied and reason and any(r.number == self._delivery_id for r in self._unsent):
+            message += " · 托盘找回定稿"
         if isinstance(self.overlay, GpuiOverlay):
             if reason == "已临时复制，请在 30 秒内粘贴":
                 message = "临时复制，30 秒内粘贴"
@@ -670,9 +680,10 @@ class Controller(Commands, ModelLifecycle):
                 return
             blocked = (getattr(self, "_blocked_retry", False) or not self._last_target or self._last_web_id in (
                 winutil.InputIssue.PASSWORD, winutil.InputIssue.BLOCKED, winutil.InputIssue.READ_ONLY,
-                winutil.InputIssue.DISABLED, winutil.InputIssue.CHANGED)
+                winutil.InputIssue.DISABLED, winutil.InputIssue.CHANGED, winutil.InputIssue.UNAVAILABLE)
                 or reason in (winutil.InputIssue.PASSWORD, winutil.InputIssue.INVALID,
-                              winutil.InputIssue.DENIED, winutil.InputIssue.READ_ONLY, winutil.InputIssue.DISABLED))
+                              winutil.InputIssue.DENIED, winutil.InputIssue.READ_ONLY, winutil.InputIssue.DISABLED,
+                              winutil.InputIssue.CHANGED, winutil.InputIssue.BLOCKED))
             self._blocked_retry = blocked
             self.overlay.recovery(message, copied=bool(copied), blocked=blocked,
                                   multiline=any(ord(ch) < 32 for ch in self.last_output),
@@ -701,6 +712,9 @@ class Controller(Commands, ModelLifecycle):
             self._confirm_repeat = None
             self._feedback("", self._copy_text(self.last_output))
         elif action in ("keyboard", "paste"):
+            if getattr(self, "_blocked_retry", False) or isinstance(self._last_web_id, winutil.InputIssue):
+                self._feedback(winutil.InputIssue.UNAVAILABLE)
+                return
             if action == "paste" and self.cfg.get("delivery_mode") == "keyboard":
                 return
             now = time.monotonic()
@@ -708,10 +722,10 @@ class Controller(Commands, ModelLifecycle):
                 pending, self._confirm_repeat = self._confirm_repeat, None
                 if not pending or pending[0] != action or not .5 <= now - pending[1] <= 14:
                     self._confirm_repeat = (action, now)
-                    label = "逐字输入" if action == "keyboard" else "整段粘贴"
+                    label = "逐字输入" if action == "keyboard" else "尝试粘贴"
                     self._feedback(f"可能重复，再点{label}")
                     return
-            if self._needs_confirmation or self._last_web_id == winutil.InputIssue.UNAVAILABLE:
+            if self._needs_confirmation:
                 if not self._confirm_web_retry(action, now):
                     return
             self._web_id = self._last_web_id
@@ -722,13 +736,17 @@ class Controller(Commands, ModelLifecycle):
                 self._web_id = self._authorized_id = None
             if result == winutil.InputIssue.UNCLASSIFIED:
                 self._needs_confirmation = True
+            if not result or result in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.SENT_UNCONFIRMED):
+                unsent.discard(self, self._delivery_id)
+            elif result in (winutil.InputIssue.UNCERTAIN, winutil.InputIssue.PARTIAL, winutil.InputIssue.PASTE_TIMEOUT):
+                unsent.remember(self, uncertain=True)
             if result:
                 self._feedback(result)
             else:
                 self.overlay.hide_now()
 
     def _confirm_web_retry(self, action, now):
-        # 无起录标识时只接受显式选定；已有标识绝不改投。
+        # 无原始标识不能靠补点授权，已有标识也绝不改投。
         pending, self._confirm_target = self._confirm_target, None
         target = self._last_target
         if not target or winutil.input_target() != target:
@@ -744,8 +762,12 @@ class Controller(Commands, ModelLifecycle):
         if winutil.input_target() != target:
             self._feedback(winutil.InputIssue.CHANGED)
             return False
-        if isinstance(self._last_web_id, web_focus.Focus) and current.runtime_id != self._last_web_id.runtime_id:
+        if (not isinstance(self._last_web_id, web_focus.Focus)
+                or current.runtime_id != self._last_web_id.runtime_id):
             self._feedback(winutil.InputIssue.CHANGED)
+            return False
+        if not current.writable:
+            self._feedback(winutil.InputIssue.UNAVAILABLE)
             return False
         if pending and pending[0] == action and now < pending[2]:
             if current.runtime_id != pending[1]:
@@ -753,8 +775,7 @@ class Controller(Commands, ModelLifecycle):
                 return False
             self._last_web_id = current
             self._event(action, "authorize", "confirmed", now)
-            self._authorized_id = current.runtime_id if current.uncertain else None
-            self._needs_confirmation = current.uncertain
+            self._needs_confirmation = False
             return True
         label = "逐字输入" if action == "keyboard" else "整段粘贴"
         self._confirm_target = (action, current.runtime_id, now + 14)
@@ -900,6 +921,7 @@ class Controller(Commands, ModelLifecycle):
             return None
         if isinstance(self._web_id, winutil.InputIssue):
             return self._web_id
+        anchored = isinstance(self._last_web_id, web_focus.Pending) or isinstance(self._web_id, web_focus.Pending)
         if winutil.input_target() != target:
             return winutil.InputIssue.CHANGED
         current = self._read_focus(target)
@@ -911,7 +933,9 @@ class Controller(Commands, ModelLifecycle):
         if current.runtime_id != self._web_id.runtime_id or winutil.input_target() != target:
             self._protect_clipboard = True
             return winutil.InputIssue.CHANGED
-        if current.uncertain and self._authorized_id != current.runtime_id:
+        if anchored and not current.writable:
+            return winutil.InputIssue.UNAVAILABLE
+        if current.uncertain:
             return winutil.InputIssue.UNCLASSIFIED
         if require_writable and not current.writable:
             return winutil.InputIssue.UNAVAILABLE
@@ -1306,6 +1330,7 @@ class Controller(Commands, ModelLifecycle):
 
     # -- 退出 ----------------------------------------------------------
     def quit(self) -> None:
+        self._unsent = ()
         if getattr(self, "_meeting", None):
             self._meeting.quit.set()
         self.drop_retry()

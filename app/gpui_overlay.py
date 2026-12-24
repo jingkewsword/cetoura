@@ -129,7 +129,7 @@ class GpuiOverlay:
     def working(self, action):
         self.generation += 1
         self.stage = "working"
-        self._send("show", id=self.generation, stage="busy",
+        self._send("show", id=self.generation, stage="receipt",
                    text="正在复制…" if action == "copy" else "正在核对目标…", start=False)
 
     def recovery(self, text, *, copied=False, keyboard=False, brief=False, blocked=False, multiline=False):
