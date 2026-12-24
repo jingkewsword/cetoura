@@ -122,12 +122,12 @@ def _caret_writable(element):
 
 
 def _editor(element, ids, writable, custom):
-    if custom and not writable:
+    if not writable:
         caret = _caret_writable(element)
         if caret is False:
             return InputIssue.READ_ONLY
         if caret:
-            return Focus(ids, True, True, caret=True)
+            return Focus(ids, True, custom, caret=True)
     return Focus(ids, writable, custom)
 
 

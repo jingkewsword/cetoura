@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import ctypes as ct
-from . import native
+from . import native, clip_formats
 import time
 from contextlib import contextmanager
 from ctypes import wintypes as wt
@@ -27,6 +27,7 @@ kernel.GlobalSize.restype = ct.c_size_t
 
 @contextmanager
 def _locked(hwnd):
+    owner = user.GetClipboardOwner()
     if native.lib:
         result = native.lib.clip_open(hwnd)
         if result < 0:
@@ -34,6 +35,8 @@ def _locked(hwnd):
         if not result:
             raise ClipboardBusy("剪贴板忙")
         try:
+            if user.GetClipboardOwner() != owner:
+                raise ClipboardChanged("等待时所有者已变")
             yield
         finally:
             user.CloseClipboard()
@@ -47,7 +50,7 @@ def _locked(hwnd):
     else:
         raise ClipboardBusy("剪贴板忙")
     try:
-        if (delay and not sequence) or sequence != user.GetClipboardSequenceNumber():
+        if (delay and not sequence) or sequence != user.GetClipboardSequenceNumber() or user.GetClipboardOwner() != owner:
             raise ClipboardChanged("等待时剪贴板已变")
         yield
     finally:
@@ -62,7 +65,23 @@ def _exclusion() -> int:
 
 
 class Snapshot(bytes):
-    """保留文本的区域和 Windows 隐私元数据，不能把未知格式当文本。"""
+    """Unicode for equality, original bytes in enumeration order for restore."""
+
+
+def _payload(fmt, limit, category):
+    handle = wt.HANDLE(user.GetClipboardData(fmt))
+    if not handle:
+        raise UnsupportedFormat(category)
+    size = kernel.GlobalSize(handle)
+    if not size or size > limit:
+        raise UnsupportedFormat("size" if size else category)
+    ptr = kernel.GlobalLock(handle)
+    if not ptr:
+        raise UnsupportedFormat(category)
+    try:
+        return ct.string_at(ptr, size)
+    finally:
+        kernel.GlobalUnlock(handle)
 
 
 def _snapshot() -> bytes | None:
@@ -71,57 +90,69 @@ def _snapshot() -> bytes | None:
     count = user.CountClipboardFormats()
     if not count:
         if ct.get_last_error() or user.GetClipboardOwner():
-            raise OSError("无法确认剪贴板为空")
+            raise UnsupportedFormat("enumeration")
         return None
-    metadata = {}
+    if not 0 < count <= 12:
+        raise UnsupportedFormat("count")
     flags = {user.RegisterClipboardFormatW(n) for n in
              ("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard")}
-    flags.discard(0)
+    rich = {user.RegisterClipboardFormatW("HTML Format"): clip_formats.html,
+            user.RegisterClipboardFormatW("Rich Text Format"): clip_formats.rtf}
+    if 0 in flags or 0 in rich:
+        raise UnsupportedFormat("registration")
+    formats = []
     fmt = 0
     for _ in range(count):
         fmt = user.EnumClipboardFormats(fmt)
-        # 恢复的纯文本也带排除标记，需允许下一次临时粘贴。
+        if not fmt or fmt in formats:
+            raise UnsupportedFormat("enumeration")
+        if fmt not in TEXT_FORMATS and fmt != exclusion and fmt not in flags and fmt not in rich:
+            raise UnsupportedFormat("other")
+        formats.append(fmt)
+    if UNICODE not in formats or not user.IsClipboardFormatAvailable(UNICODE):
+        raise UnsupportedFormat("no_unicode")
+    items = {}
+    metadata = {}
+    for fmt in formats:
         if fmt == exclusion:
-            continue
-        if fmt == 16 or fmt in flags:
-            handle = wt.HANDLE(user.GetClipboardData(fmt))
-            if not handle or kernel.GlobalSize(handle) < 4:
-                raise UnsupportedFormat("元数据不可读")
-            ptr = kernel.GlobalLock(handle)
-            if not ptr:
-                raise UnsupportedFormat("元数据不可读")
-            try:
-                metadata[fmt] = ct.string_at(ptr, 4)
-            finally:
-                kernel.GlobalUnlock(handle)
-        elif fmt not in TEXT_FORMATS:
-            raise UnsupportedFormat("剪贴板有非文本内容")
-    if not user.IsClipboardFormatAvailable(UNICODE):
-        raise UnsupportedFormat("无法保留原格式")
-    data = Snapshot(_unicode())
+            # Presence is the Windows exclusion signal. Preserve its payload too.
+            value = _payload(fmt, 64, "metadata")
+        elif fmt == 16 or fmt in flags:
+            value = _payload(fmt, 64, "metadata")
+            if len(value) < 4:
+                raise UnsupportedFormat("metadata")
+            value = metadata[fmt] = value[:4]
+        elif fmt == UNICODE:
+            value = _unicode()
+        elif fmt in (1, 7):
+            raw = _payload(fmt, 8 << 20, "legacy_text")
+            end = raw.find(b"\0")
+            if end < 0:
+                raise UnsupportedFormat("legacy_text")
+            value = raw[:end+1]
+        else:
+            value = _payload(fmt, 512 << 10, "rich_data")
+            if not rich[fmt](value):
+                raise UnsupportedFormat("rich_invalid")
+        items[fmt] = value
+    data = Snapshot(items[UNICODE])
     data.metadata = metadata
+    data.items = items
     return data
 
 
 def _unicode():
-    handle = wt.HANDLE(user.GetClipboardData(UNICODE))
-    size = kernel.GlobalSize(handle)
-    if not 2 <= size <= 8 * 1024 * 1024:
-        raise OSError("原文本过大或不可读")
-    ptr = kernel.GlobalLock(handle)
-    if not ptr:
-        raise OSError("原文本不可读")
+    raw = _payload(UNICODE, 8 << 20, "unicode")
+    end = raw.find(b"\0\0")
+    while end >= 0 and end % 2:
+        end = raw.find(b"\0\0", end + 1)
+    if end < 0:
+        raise UnsupportedFormat("unicode")
     try:
-        raw = ct.string_at(ptr, size)
-        # GlobalSize 可能包含填充。只保留第一个完整 UTF-16 终止符之前的文本。
-        end = raw.find(b"\0\0")
-        while end >= 0 and end % 2:
-            end = raw.find(b"\0\0", end + 1)
-        if end < 0:
-            raise OSError("原文本没有终止符")
-        return raw[:end + 2]
-    finally:
-        kernel.GlobalUnlock(handle)
+        raw[:end].decode("utf-16-le")
+    except UnicodeError:
+        raise UnsupportedFormat("unicode") from None
+    return raw[:end + 2]
 
 
 def _allocate(data: bytes):
@@ -147,13 +178,17 @@ class _Format(ct.Structure):
 
 
 def _write(data: bytes | None):
-    # 同一次 OpenClipboard 内先写排除标记，再发布正文。恢复和回滚也不进历史。
+    # Restore data in its original preference order. Pin the exclusion marker
+    # first even when restoring a snapshot that had no exclusion marker.
+    items = []
+    if data is not None:
+        exclusion = _exclusion()
+        original = getattr(data, "items", None)
+        if original is None:
+            original = {**getattr(data, "metadata", {}), UNICODE: data}
+        items.append((exclusion, original.get(exclusion, b"\x01\0\0\0")))
+        items.extend((fmt, value) for fmt, value in original.items() if fmt != exclusion)
     if native.lib:
-        items = []
-        if data is not None:
-            items.append((_exclusion(), b"\x01\0\0\0"))
-            items.extend(getattr(data, "metadata", {}).items())
-            items.append((UNICODE, data))
         formats = (_Format * len(items))(*(_Format(fmt, value, len(value)) for fmt, value in items))
         result = native.lib.clip_publish(formats, len(items))
         if result < 0:
@@ -163,22 +198,35 @@ def _write(data: bytes | None):
         return
     pending = {}
     try:
-        if data is not None:
-            exclusion = _exclusion()
-            pending[exclusion] = _allocate(b"\x01\0\0\0")
-            for fmt, value in getattr(data, "metadata", {}).items():
-                pending[fmt] = _allocate(value)
-            pending[UNICODE] = _allocate(data)
+        for fmt, value in items:
+            pending[fmt] = _allocate(value)
         if not user.EmptyClipboard():
             raise OSError("清空失败")
         for fmt, handle in pending.items():
             if not user.SetClipboardData(fmt, handle):
                 raise OSError("写入失败")
             pending[fmt] = None  # 已交给系统
+        if isinstance(data, Snapshot):
+            for fmt, expected in items:
+                if not _matches(fmt, expected):
+                    raise Unverified("恢复核实失败")
     finally:
         for handle in pending.values():
             if handle:
                 kernel.GlobalFree(handle)
+
+
+def _matches(fmt, data):
+    handle = wt.HANDLE(user.GetClipboardData(fmt))
+    if not handle or kernel.GlobalSize(handle) < len(data):
+        return False
+    ptr = kernel.GlobalLock(handle)
+    if not ptr:
+        return False
+    try:
+        return ct.string_at(ptr, len(data)) == data
+    finally:
+        kernel.GlobalUnlock(handle)
 
 
 class ClipboardBusy(OSError):
@@ -190,7 +238,12 @@ class ClipboardChanged(OSError):
 
 
 class UnsupportedFormat(OSError):
-    pass
+    def __init__(self, reason="other"):
+        super().__init__("无法安全暂存原内容")
+        self.reason = reason if reason in {
+            "enumeration", "count", "registration", "no_unicode", "other",
+            "metadata", "unicode", "legacy_text", "rich_data", "rich_invalid", "size",
+        } else "other"
 
 
 class Unverified(OSError):
@@ -201,8 +254,16 @@ class Replaced(OSError):
     """发布后已被另一所有者替换。"""
 
 
-def copy_final(text: str) -> int:
-    """持锁核实自己刚发布的 Unicode，不要求新内容可被无损快照。"""
+def copy_final(text: str, *, automatic=False) -> int:
+    """Explicit copy replaces the old clipboard. Automatic recovery must be reversible on failure."""
+    if automatic:
+        token = TemporaryText.install(text)
+        try:
+            if not token.current():
+                raise Replaced("复制后剪贴板已变")
+            return token.sequence
+        finally:
+            token.close()
     if not text or "\0" in text:
         raise ValueError("无效定稿")
     data = (text + "\0").encode("utf-16-le")
@@ -258,9 +319,10 @@ class TemporaryText:
         if not text or "\0" in text:
             raise OSError("定稿包含空字符")
         data = (text + "\0").encode("utf-16-le")
-        if receipt and receipt == user.GetClipboardSequenceNumber():
+        if receipt:
             with _locked(None):
-                if receipt != user.GetClipboardSequenceNumber() or _snapshot() != data:
+                if (receipt != user.GetClipboardSequenceNumber() or _snapshot() != data
+                        or receipt != user.GetClipboardSequenceNumber()):
                     raise ClipboardChanged("定稿已变")
             return Persistent(receipt)
         hwnd = user.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, None, None, None, None)
@@ -268,16 +330,19 @@ class TemporaryText:
             raise OSError("无法创建剪贴板窗口")
         try:
             with _locked(hwnd):
+                before = (user.GetClipboardSequenceNumber(), user.GetClipboardOwner())
+                if not before[0]:
+                    raise ClipboardChanged("无法确认剪贴板序号")
                 original = _snapshot()
-                if not user.GetClipboardSequenceNumber():
-                    raise OSError("无法确认剪贴板序号")
+                if before != (user.GetClipboardSequenceNumber(), user.GetClipboardOwner()):
+                    raise ClipboardChanged("暂存时剪贴板已变")
                 try:
                     _write(data)
                     if not native.lib and _unicode() != data:
                         raise OSError("临时内容不完整")
                     sequence = user.GetClipboardSequenceNumber()
-                    if not sequence:
-                        raise OSError("无法确认剪贴板序号")
+                    if not sequence or user.GetClipboardOwner() != hwnd:
+                        raise ClipboardChanged("无法确认暂存内容")
                 except OSError:
                     if user.GetClipboardOwner() == hwnd:
                         try:
@@ -288,7 +353,9 @@ class TemporaryText:
                     raise
             # 只有自有窗口仍为所有者才能接受系统关锁时的格式合成。
             published = user.GetClipboardSequenceNumber()
-            if published != sequence and published and user.GetClipboardOwner() == hwnd:
+            if user.GetClipboardOwner() != hwnd:
+                raise ClipboardChanged("临时内容已被替换")
+            if published:
                 sequence = published
             return cls(hwnd, sequence, original)
         except RestorePending:

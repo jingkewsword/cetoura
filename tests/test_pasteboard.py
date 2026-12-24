@@ -24,7 +24,7 @@ class PasteboardTests(unittest.TestCase):
         user.CountClipboardFormats.side_effect = lambda: len(self.formats)
         user.EnumClipboardFormats.side_effect = lambda prev: self.formats[self.formats.index(prev) + 1 if prev else 0]
         user.IsClipboardFormatAvailable.return_value = True
-        user.GetClipboardData.side_effect = lambda fmt: self.handle.value
+        user.GetClipboardData.side_effect = lambda fmt: (self.marker if fmt == 0xC000 else self.handle).value
         user.EmptyClipboard.side_effect = self.empty
         user.SetClipboardData.side_effect = self.set_data
         self.addCleanup(self.free)
@@ -262,6 +262,7 @@ class PasteboardTests(unittest.TestCase):
         self.user.RegisterClipboardFormatW.side_effect = {
             "ExcludeClipboardContentFromMonitorProcessing": 0xc000,
             "CanIncludeInClipboardHistory": 0xc001, "CanUploadToCloudClipboard": 0xc002,
+            "HTML Format": 0xc003, "Rich Text Format": 0xc004,
         }.__getitem__
         meta = board._allocate(b"\0" * 4)
         self.addCleanup(board.kernel.GlobalFree, meta)

@@ -42,8 +42,9 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(web_focus.category(focus), expected)
         caret.reset_mock()
         self.assertTrue(web_focus._editor(None, (1,), True, True).writable)
-        self.assertFalse(web_focus._editor(None, (1,), False, False).writable)
         caret.assert_not_called()
+        self.assertTrue(web_focus._editor(None, (1,), False, False).caret)
+        caret.assert_called_once()
 
     @patch("app.main.tray_mod.set_state")
     def test_silent_dispatch_and_unknown_repeat(self, _):
@@ -203,7 +204,7 @@ class DeliveryTests(unittest.TestCase):
                 c.deliver("内容")
             c.overlay.hide_after.assert_called_once_with(duration)
             if reason:
-                copy.assert_called_once_with("内容")
+                copy.assert_called_once_with("内容", automatic=True)
                 self.assertIn("已复制", c.overlay.flash.call_args.args[0])
             else:
                 copy.assert_not_called()
@@ -507,7 +508,7 @@ class NativeEditTests(unittest.TestCase):
     def test_limit_prevents_truncation_before_overwriting_selection(self):
         self.c.deliver("大蓝🐋")
         self.assertNotIn(winutil.EM_REPLACESEL, self.messages)
-        self.copy.assert_called_once_with("大蓝🐋")
+        self.copy.assert_called_once_with("大蓝🐋", automatic=True)
         message = self.c.overlay.flash.call_args.args[0]
         self.assertIn("长度限制", message)
         self.assertNotIn("Ctrl+V", message)
@@ -656,6 +657,30 @@ class ModeTests(unittest.TestCase):
         self.install.return_value.wait_for = None
         self.keys = self.enterContext(patch("app.hotkeys.user32.SendInput", return_value=4))
 
+    @patch("app.main.log.info")
+    def test_anonymous_format_categories_obey_both_gates(self, log):
+        self.install.side_effect = pasteboard.UnsupportedFormat("private-format-identifier")
+        for runtime, timing in ((True, True), (True, False), (False, True)):
+            self.c.cfg.update(delivery_mode="smart_paste", runtime_log=runtime, log_timing=timing)
+            log.reset_mock()
+            self.c.paste("鲸"*80, TARGET)
+            self.assertEqual(any("snapshot" in str(x) for x in log.call_args_list), runtime and timing)
+            self.assertNotIn("private-format", str(log.call_args_list))
+            self.assertNotIn("鲸", str(log.call_args_list))
+
+    def test_automatic_copy_needs_known_non_sensitive_target(self):
+        for reason in (winutil.InputIssue.MISSING, winutil.InputIssue.DENIED, winutil.InputIssue.CHANGED,
+                       winutil.InputIssue.PASSWORD, winutil.InputIssue.UNAVAILABLE, winutil.InputIssue.BLOCKED):
+            self.c._last_target = TARGET
+            self.assertIsNone(self.c._auto_copy(reason, "合成"))
+        self.copy.assert_not_called()
+        self.copy.side_effect = pasteboard.UnsupportedFormat("other")
+        self.c.paste = Mock(return_value=winutil.InputIssue.LIMIT)
+        self.c.deliver("合成")
+        self.copy.assert_called_once_with("合成", automatic=True)
+        self.assertEqual(self.c._unsent[0].text, "合成")
+        self.assertIn("已保留原剪贴板", self.c.overlay.flash.call_args.args[0])
+
     @patch("app.web_focus.input_target", return_value=TARGET)
     @patch("app.web_focus.time.sleep")
     @patch("app.web_focus._identity")
@@ -715,7 +740,7 @@ class ModeTests(unittest.TestCase):
         click()
         c.handle("overlay_click", (ov, old, "keyboard"))
         self.send.assert_called_once_with("定稿")
-        self.assertIsNone(c._authorized_id)
+        self.assertIsNone(c._web_id)
         self.assertIsNone(ov.stage)
 
     @patch("app.web_focus.request")
@@ -884,7 +909,7 @@ class ModeTests(unittest.TestCase):
             if sent:
                 self.copy.assert_not_called()
             else:
-                self.copy.assert_called_once_with("鲸" * 80)
+                self.copy.assert_called_once_with("鲸" * 80, automatic=True)
         self.send.assert_not_called()
 
     def test_zero_send_does_not_overwrite_pending_restore_or_external_copy(self):
@@ -1095,10 +1120,10 @@ class ModeTests(unittest.TestCase):
         c = self.c
         c._web_id = Focus((3,), True)
         read.side_effect = [winutil.InputIssue.UNAVAILABLE, Focus((3,), False)]
-        self.assertEqual(c.paste("短句", TARGET), winutil.InputIssue.KEYS_SENT)
-        self.send.assert_called_once_with("短句")
+        self.assertEqual(c.paste("短句", TARGET), winutil.InputIssue.UNAVAILABLE)
+        self.send.assert_not_called()
         read.side_effect = [Focus((3,), False)]
-        self.assertEqual(c._check_web(TARGET, require_writable=True), winutil.InputIssue.UNAVAILABLE)
+        self.assertEqual(c._check_web(TARGET), winutil.InputIssue.UNAVAILABLE)
 
     @patch("app.main.time.monotonic", return_value=100)
     @patch("app.web_focus.request")

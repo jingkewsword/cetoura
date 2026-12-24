@@ -126,7 +126,6 @@ class Controller(Commands, ModelLifecycle):
     _last_target = None
     _last_web_id = None
     _confirm_target = None
-    _authorized_id = None
     _needs_confirmation = False
     _receipt = 0
     _unsent = ()
@@ -670,8 +669,6 @@ class Controller(Commands, ModelLifecycle):
             if not reason and copied:
                 self.overlay.receipt()
                 return
-            if reason == winutil.InputIssue.UNCLASSIFIED and copied:
-                message = "输入框待确认，已复制"
             if not getattr(self, "_sounded", False) and self.cfg.get("beep", True):
                 self._sounded = True
                 recovery_sound.play()
@@ -732,8 +729,11 @@ class Controller(Commands, ModelLifecycle):
             try:
                 result = self.paste(self.last_output, self._last_target,
                                     "retry_paste" if action == "paste" else "keyboard")
+            except Exception as exc:
+                log.warning("手动投递结果不明：%s", type(exc).__name__)
+                result = winutil.InputIssue.UNCERTAIN
             finally:
-                self._web_id = self._authorized_id = None
+                self._web_id = None
             if result == winutil.InputIssue.UNCLASSIFIED:
                 self._needs_confirmation = True
             if not result or result in (winutil.InputIssue.KEYS_SENT, winutil.InputIssue.SENT_UNCONFIRMED):
@@ -916,12 +916,11 @@ class Controller(Commands, ModelLifecycle):
         self._event("focus", "recheck", web_focus.category(current), start)
         return current
 
-    def _check_web(self, target, *, require_writable=False):
+    def _check_web(self, target):
         if self._web_id is None:
             return None
         if isinstance(self._web_id, winutil.InputIssue):
             return self._web_id
-        anchored = isinstance(self._last_web_id, web_focus.Pending) or isinstance(self._web_id, web_focus.Pending)
         if winutil.input_target() != target:
             return winutil.InputIssue.CHANGED
         current = self._read_focus(target)
@@ -933,14 +932,11 @@ class Controller(Commands, ModelLifecycle):
         if current.runtime_id != self._web_id.runtime_id or winutil.input_target() != target:
             self._protect_clipboard = True
             return winutil.InputIssue.CHANGED
-        if anchored and not current.writable:
-            return winutil.InputIssue.UNAVAILABLE
         if current.uncertain:
             return winutil.InputIssue.UNCLASSIFIED
-        if require_writable and not current.writable:
+        if not current.writable:
             return winutil.InputIssue.UNAVAILABLE
-        if current.writable:
-            self._web_id = current
+        self._web_id = current
         return None
 
     def _event(self, path, stage, status, start):
@@ -969,21 +965,15 @@ class Controller(Commands, ModelLifecycle):
             self._event("keyboard" if mode == "keyboard" else "auto_input", "send", reason.name, start)
         # 双向回退都要求 UIA 确认可写。重新走预检，且不递归进入路由。
         can_switch = browser and isinstance(self._web_id, web_focus.Focus) and self._web_id.writable
-        verify_switch = partial(self._check_web, require_writable=True)
         if (can_switch and reason == winutil.InputIssue.REJECTED and not self._long_text(text)
                 and app not in self._rejected_paste):
-            reason = self._type_text(text, target, "retry_paste", verify_switch)
+            reason = self._type_text(text, target, "retry_paste", self._check_web)
         if (isinstance(reason, winutil.EditReplacement)
                 or reason in (winutil.InputIssue.MANUAL, winutil.InputIssue.SHORTCUT)):
             start = time.monotonic()
-            result = self._paste_once(text, target, reason, require_writable=(
-                can_switch and not self._long_text(text)))
+            result = self._paste_once(text, target, reason)
             self._event("retry_paste" if mode == "retry_paste" else "paste", "clipboard",
                         result.name if isinstance(result, winutil.InputIssue) else "manual" if result else "verified", start)
-            if result in (winutil.InputIssue.COPY_BUSY, winutil.InputIssue.CLIPBOARD_FORMAT,
-                          winutil.InputIssue.CLIPBOARD_CHANGED, winutil.InputIssue.NO_PASTE,
-                          winutil.InputIssue.RESTORE_PENDING):
-                log.info("临时粘贴未执行：%s", result.name)
             if app and result == winutil.InputIssue.REJECTED:
                 self._rejected_paste.add(app)
             if (can_switch and reason == winutil.InputIssue.SHORTCUT and self._long_text(text)
@@ -994,14 +984,14 @@ class Controller(Commands, ModelLifecycle):
                 # 原剪贴板无法安全借用时，键盘失败也不得自动覆盖。
                 self._protect_clipboard = result != winutil.InputIssue.REJECTED
                 start = time.monotonic()
-                fallback = self._type_text(text, target, "keyboard", verify_switch)
+                fallback = self._type_text(text, target, "keyboard", self._check_web)
                 self._event("keyboard", "fallback", fallback.name if isinstance(fallback, winutil.InputIssue)
                             else "verified", start)
                 return fallback
             return result
         return reason
 
-    def _paste_once(self, text, target, edit, *, require_writable=False):
+    def _paste_once(self, text, target, edit):
         if not self._restore_clipboard():
             return winutil.InputIssue.RESTORE_PENDING
         try:
@@ -1014,7 +1004,8 @@ class Controller(Commands, ModelLifecycle):
             self._temporary = exc.token
             self._expire_clipboard(exc.token)
             return winutil.InputIssue.RESTORE_PENDING
-        except pasteboard.UnsupportedFormat:
+        except pasteboard.UnsupportedFormat as exc:
+            self._event("paste", "snapshot", exc.reason, time.monotonic())
             return winutil.InputIssue.CLIPBOARD_FORMAT
         except pasteboard.ClipboardChanged:
             return winutil.InputIssue.CLIPBOARD_CHANGED
@@ -1034,7 +1025,7 @@ class Controller(Commands, ModelLifecycle):
                 return winutil.InputIssue.CHANGED
             if winutil.needs_admin_for_foreground():
                 return winutil.InputIssue.DENIED
-            issue = self._check_web(target, require_writable=require_writable)
+            issue = self._check_web(target)
             if issue:
                 return issue
             fresh = winutil.prepare_input(target, text, allow_paste=True)
@@ -1119,7 +1110,10 @@ class Controller(Commands, ModelLifecycle):
         if "\0" in text:  # 剪贴板在 NUL 处提前终止，不能将前缀当成全文。
             return False
         try:
-            self._receipt = pasteboard.copy_final(text)
+            if automatic:
+                self._receipt = pasteboard.copy_final(text, automatic=True)
+            else:
+                self._receipt = pasteboard.copy_final(text)
             self._event(path, "publish", "verified", start)
             # 新写入已验证，旧恢复任务不再拥有剪贴板。
             if getattr(self, "_temporary", None) is not None:
@@ -1127,10 +1121,17 @@ class Controller(Commands, ModelLifecycle):
                 self._temporary = None
             return True
         except Exception as exc:
-            if isinstance(exc, pasteboard.Replaced):
+            if isinstance(exc, pasteboard.UnsupportedFormat):
+                self._event(path, "snapshot", exc.reason, start)
+                self._copy_status = "已保留原剪贴板"
+            elif isinstance(exc, pasteboard.RestorePending):
+                self._temporary = exc.token
+                self._expire_clipboard(exc.token)
+                self._copy_status = "复制失败，请检查剪贴板"
+            elif isinstance(exc, pasteboard.Replaced):
                 self._copy_status = "已复制，随后被替换"
             elif isinstance(exc, pasteboard.Unverified):
-                self._copy_status = "已写入，未能核实"
+                self._copy_status = "未复制，已回滚" if automatic else "已写入，未能核实"
             elif isinstance(exc, pasteboard.ClipboardBusy):
                 self._copy_status = "剪贴板忙，请再复制"
             elif isinstance(exc, pasteboard.ClipboardChanged):

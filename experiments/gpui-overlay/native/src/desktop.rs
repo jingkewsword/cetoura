@@ -174,7 +174,7 @@ unsafe fn matches_text(h: HGLOBAL, text: &[u8]) -> bool {
     ok
 }
 // Allocation is complete before EmptyClipboard. Ownership transfers per successful format.
-// Only compare our own just-written UTF-16 including the terminator, never allocator padding.
+// Verify each published block, including rich formats in their original order.
 #[no_mangle]
 pub unsafe extern "C" fn clip_publish(items: *const Item, n: u32) -> i32 {
     let items = slice::from_raw_parts(items, n as usize);
@@ -194,13 +194,11 @@ pub unsafe extern "C" fn clip_publish(items: *const Item, n: u32) -> i32 {
         }
         std::mem::forget(block);
     }
-    if let Some(text) = items.last() {
-        if text.format != 13
-            || !matches_text(
-                GetClipboardData(13),
-                slice::from_raw_parts(text.data, text.size),
-            )
-        {
+    for item in items {
+        if !matches_text(
+            GetClipboardData(item.format),
+            slice::from_raw_parts(item.data, item.size),
+        ) {
             return -1;
         }
     }
