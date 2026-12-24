@@ -129,6 +129,6 @@ class History:
             return f"已按时间顺序复制 {len(ids)} 条", {}
         if op == "review":
             bridge.review = Review(c, text)
-            bridge.review_until = None
+            bridge.dictation_review = False
             return bridge.review.select(bridge.review.task)
         return "", dict(history_text="\n\n".join("原文\n"+r.get("meta",{}).get("raw", "未保存")+"\n定稿\n"+r["text"] for r in rows))

@@ -164,16 +164,18 @@ class NativeSettings:
         self.trial_cancel = None
         self.in_quick = False
         self.question = self.words = self.review = None
-        self.review_until = self.recovery_source = self.recovery_until = None
+        self.dictation_review = False
+        self.recovery_source = self.recovery_until = None
 
     def expire_draft(self, *, force=False):
-        """Expire only a transient source. History and edited previews are independent."""
+        """Only pending retry tokens expire. Explicitly opened drafts survive until cleared."""
         now = time.monotonic()
         if force or (self.recovery_until is not None and self.recovery_until <= now):
             self.recovery_source = self.recovery_until = None
-        if self.review_until is None or (not force and now < self.review_until):
+        if not force or not self.dictation_review:
             return
-        self.review = self.review_until = None
+        self.dictation_review = False
+        self.review = None
         if self.process:
             try:
                 self._send(self.process, dict(ok=True, message="", navigate="expire_review"))
@@ -461,7 +463,7 @@ class NativeSettings:
                     or not c._has_last_output()):
                 raise ValueError("该段已过期，请从历史选择。")
             self.review = Review(c, source)
-            self.review_until = until
+            self.dictation_review = True
             return "整理失败的原始识别，仅生成预览", self.review.select(self.review.task)
         if action == "refresh_rules":
             if not self.review:
@@ -472,11 +474,8 @@ class NativeSettings:
             c.open_settings("service")
             return "应用后点「更新规则」保留本段原稿", {}
         if action == "review":
-            until = getattr(c, "_last_output_until", None)
-            if isinstance(until, (int, float)) and time.monotonic() >= until:
-                raise ValueError("上一段已过期。")
             self.review = Review(c)
-            self.review_until = until if isinstance(until, (int, float)) else None
+            self.dictation_review = True
             return self.review.select(self.review.task)
         if action in ("review_task", "generate"):
             if not self.review or self.review.cfg is not c.cfg:
@@ -712,7 +711,8 @@ class NativeSettings:
             self.download_cancel.set()
             self.download_cancel = None
         self.question = self.words = self.review = None
-        self.review_until = self.recovery_source = self.recovery_until = None
+        self.dictation_review = False
+        self.recovery_source = self.recovery_until = None
         self._stop_probe()
         proc, self.process = self.process, None
         if proc:

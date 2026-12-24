@@ -124,7 +124,7 @@ def forget(c):
     c._unsent = ()
     c._receipt = 0
     c._confirm_repeat = None
-    c.last_dictation = c.pending_text = c._pending_original = c._last_partial = c.last_output = ""
+    c.last_dictation = c.pending_text = c._last_partial = c.last_output = ""
     for host in (getattr(c, "native_settings", None), getattr(c, "workbench", None)):
         if host:
             host.expire_draft(force=True)

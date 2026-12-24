@@ -56,14 +56,14 @@ class ControlTests(unittest.TestCase):
             deadline = c._last_output_until
             with patch("time.monotonic", return_value=deadline):
                 c._expire_last_output(deadline)
-                self.assertEqual(c.last_dictation, "")
+                self.assertEqual(c.last_dictation, "整理原文")
                 self.assertEqual(self.call(c, "latest")[0], 4)
             c.last_output, c._last_output_until = "新定稿", time.monotonic()+180
             data_store.forget(c)
             self.assertEqual((c.last_output, c.last_dictation), ("", ""))
             self.assertEqual(self.call(c, "latest")[0], 4)
 
-    def test_review_cache_expires_independently_and_preserves_history(self):
+    def test_expiry_preserves_open_review_clear_retires_only_dictation(self):
         from app import data_store
         from app.settings_bridge import NativeSettings
         from app.settings_tools import Review
@@ -76,21 +76,23 @@ class ControlTests(unittest.TestCase):
         proc = host.process = Mock()
         proc.poll.return_value = None
         first = c._last_output_until
+        host.recovery_source, host.recovery_until = "旧原稿", first
         host._tool("review", {}, None, None, None)
         self.assertEqual(host.review.source, "旧原稿")
         c.last_dictation, c.last_output, c._last_output_until = "新原稿", "新定稿", first+10
         with patch("time.monotonic", return_value=first):
             c._expire_last_output(first)
+            self.assertIsNone(host.recovery_source)
+            self.assertEqual(host.review.source, "旧原稿")
+            self.assertEqual(self.call(c, "latest"), (0, "新定稿"))
+            self.assertEqual(c.last_dictation, "新原稿")
+            data_store.forget(c)
             self.assertIsNone(host.review)
             self.assertIn("expire_review", proc.stdin.write.call_args.args[0])
-            self.assertEqual(self.call(c, "latest"), (0, "新定稿"))
             with self.assertRaises(ValueError):
                 host._tool("copy_preview", {"text":"旧原稿"}, None, None, None)
             host.handle("settings_done", proc, ("generate", dict(ok=True, patch=dict(review_result="迟到"))))
             self.assertNotIn("迟到", proc.stdin.write.call_args.args[0])
-            host._tool("review", {}, None, None, None)
-            self.assertEqual(host.review.source, "新原稿")
-            data_store.forget(c)
             self.assertEqual(self.call(c, "latest")[0], 4)
             self.assertIsNone(host.review)
             self.assertEqual(history.review.source, "历史选择")

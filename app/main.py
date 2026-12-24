@@ -138,7 +138,6 @@ class Controller(Commands, ModelLifecycle):
     _retry_audio = None
     _llm_failure = None
     _review_raw = None
-    _pending_original = ""
     LAST_OUTPUT_SECONDS = 180
 
     def _settle(self, outcome, chars=0):
@@ -384,7 +383,7 @@ class Controller(Commands, ModelLifecycle):
         self._sample = timing.OFF
         self.session += 1
         self.paste_target = None
-        self.pending_text = self._pending_original = self._last_partial = ""
+        self.pending_text = self._last_partial = ""
         self._focus_request = self._web_id = None
         self._press_time = None
         self.state = "idle"
@@ -526,7 +525,7 @@ class Controller(Commands, ModelLifecycle):
                 self.post("decode_error", (session, f"识别失败：{detail}"))
 
     def open_review(self) -> None:
-        if not self.last_dictation or not self._has_last_output():
+        if not self.last_dictation:
             self.overlay.flash("请先完成一段听写")
             return
         self.workbench.open("review")
@@ -561,7 +560,7 @@ class Controller(Commands, ModelLifecycle):
             if host:
                 host.expire_draft()
         if deadline is not None and self._last_output_until == deadline and time.monotonic() >= deadline:
-            self.last_output = self.last_dictation = ""
+            self.last_output = ""
             if self.state != "awaiting_confirm":
                 self._review_raw = None
             self._receipt = 0
@@ -587,7 +586,6 @@ class Controller(Commands, ModelLifecycle):
             self._confirm_target = None
             self._last_target, self._last_web_id = self.paste_target, self._web_id
             self.last_output = text
-            self.last_dictation = self._pending_original or text
             self._last_output_until = time.monotonic() + self.LAST_OUTPUT_SECONDS
             self.after(self.LAST_OUTPUT_SECONDS * 1000, self._expire_last_output, self._last_output_until)
         self._protect_clipboard = False
@@ -645,17 +643,21 @@ class Controller(Commands, ModelLifecycle):
 
     def _auto_copy(self, reason, text):
         # 占用、不可保留的富内容、敏感目标和未知发送结果都不能触发覆盖。
-        if (self.cfg.get("delivery_mode") != "keyboard"
-                and not self._protect_clipboard
-                and self.cfg.get("copy_on_failure", True) is True
-                and self._last_target and getattr(self, "_temporary", None) is None
-                and reason in (winutil.InputIssue.REJECTED,
-                               winutil.InputIssue.READ_ONLY, winutil.InputIssue.LIMIT,
-                               winutil.InputIssue.NUMERIC, winutil.InputIssue.SPECIAL)
-                and (self._last_web_id is None or isinstance(self._last_web_id, web_focus.Focus)
-                     and self._last_web_id.writable)):
-            return self._copy_text(text, automatic=True)
-        return None
+        if (self.cfg.get("delivery_mode") == "keyboard" or self._protect_clipboard
+                or self.cfg.get("copy_on_failure", True) is not True or not self._last_target
+                or getattr(self, "_temporary", None) is not None
+                or reason not in (winutil.InputIssue.REJECTED, winutil.InputIssue.READ_ONLY,
+                                  winutil.InputIssue.LIMIT, winutil.InputIssue.NUMERIC, winutil.InputIssue.SPECIAL)):
+            return None
+        if self._last_web_id is not None:
+            if (reason == winutil.InputIssue.READ_ONLY
+                    or not isinstance(self._last_web_id, web_focus.Focus)
+                    or not self._last_web_id.writable):
+                return None
+        if (winutil.input_target() != self._last_target or winutil.needs_admin_for_foreground()
+                or self._check_web(self._last_target)):
+            return None
+        return self._copy_text(text, automatic=True)
 
     def _feedback(self, reason, copied=None):
         message = str(reason)
@@ -937,6 +939,9 @@ class Controller(Commands, ModelLifecycle):
             # 已有原始标识时允许一次短暂重查，不接受另一个控件。
             current = self._read_focus(target)
         if isinstance(current, winutil.InputIssue):
+            # A read-only result carries no runtime id. A different editor may
+            # now share the original HWND. Never publish based on the old id.
+            self._protect_clipboard = True
             return current
         if current.runtime_id != self._web_id.runtime_id or winutil.input_target() != target:
             self._protect_clipboard = True
@@ -1088,7 +1093,7 @@ class Controller(Commands, ModelLifecycle):
             elif not direct and not manual:
                 self._expire_clipboard(token)
                 # 恢复加锁期间也可能发生外部复制。不能让自动补救再覆盖新内容或待恢复的快照。
-                self._protect_clipboard = self._temporary is token or token.superseded is True
+                self._protect_clipboard |= self._temporary is token or token.superseded is True
 
     def _restore_clipboard(self):
         token = getattr(self, "_temporary", None)
@@ -1369,7 +1374,7 @@ class Controller(Commands, ModelLifecycle):
                 self._stats.samples = samples.size
             self._live.cancel()
         self._settle("cancelled")
-        self.last_output = self.last_dictation = self.pending_text = self._pending_original = self._last_partial = ""
+        self.last_output = self.last_dictation = self.pending_text = self._last_partial = ""
         self._review_raw = self._llm_failure = self._last_output_until = None
         try:
             if getattr(self, "_hotkey_poller", None) is not None:

@@ -59,9 +59,9 @@ impl Editor {
             }
             if self.tools.page.is_some_and(|(tool, _)| tool == "review") {
                 self.notice = Some((if edited {
-                    "原文已过期，手改预览仍可选中复制。".into()
+                    "原文已清除，手改预览仍可选中复制。".into()
                 } else {
-                    "原文已过期。".into()
+                    "原文已清除。".into()
                 }, false));
             }
             return;

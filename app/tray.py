@@ -58,8 +58,8 @@ def menu_for(c):
             key = str(draft.number)
             entries.append(item(draft.label, menu(
                 command("复制这段（替换剪贴板）", "draft_copy", key),
-                command("移出找回列表", "draft_remove", key))))
-        entries.extend((menu.SEPARATOR, command("清空找回列表", "draft_clear")))
+                command("仅移出找回列表", "draft_remove", key))))
+        entries.extend((menu.SEPARATOR, command("清空找回列表（保留上一段）", "draft_clear")))
         rows.insert(1 if not retry else 2, item(f"找回定稿 · {len(drafts)} 条（3 分钟内）", menu(*entries)))
     active = online_asr.active(cfg)
     choices = [command(_label(p), "profile", ident, ident == active["id"])

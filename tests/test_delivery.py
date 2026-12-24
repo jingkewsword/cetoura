@@ -197,7 +197,9 @@ class DeliveryTests(unittest.TestCase):
 
     @patch("app.main.tray_mod.set_state")
     @patch("app.pasteboard.copy_final")
-    def test_success_and_failure_visibility(self, copy, _):
+    @patch("app.winutil.input_target", return_value=TARGET)
+    @patch("app.winutil.needs_admin_for_foreground", return_value=False)
+    def test_success_and_failure_visibility(self, admin, target, copy, _):
         for reason, duration in ((None, .15), (winutil.InputIssue.LIMIT, 3.5)):
             c = controller()
             with patch.object(c, "_type_text", return_value=reason):
@@ -242,8 +244,7 @@ class DeliveryTests(unittest.TestCase):
             c.handle("final", (3, ("新原文", "未确认")))
             self.assertEqual(c.state, "awaiting_confirm")
             c.cancel_recording()
-            self.assertEqual(c.last_dictation, "先前的文字")
-            self.assertEqual(c._pending_original, "")
+            self.assertEqual(c.last_dictation, "新原文")
             c.handle("copy_last", None)
         copy.assert_called_once_with("已提交")
 
@@ -258,7 +259,7 @@ class DeliveryTests(unittest.TestCase):
         delay, expire, deadline = c.after.call_args.args
         self.assertEqual((delay, deadline), (180000, 280))
         self.assertTrue(c.can_copy_last())
-        self.assertEqual(c.last_dictation, result)
+        self.assertEqual(c.last_dictation, "先前的文字")
         c._copy_text.assert_not_called()
         clock.return_value = 279
         c.handle("copy_last", None)
@@ -710,6 +711,17 @@ class ModeTests(unittest.TestCase):
             self.assertEqual(any("snapshot" in str(x) for x in log.call_args_list), runtime and timing)
             self.assertNotIn("private-format", str(log.call_args_list))
             self.assertNotIn("鲸", str(log.call_args_list))
+
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read", return_value=winutil.InputIssue.READ_ONLY)
+    def test_same_hwnd_without_current_identity_never_auto_copies(self, read, request):
+        c = self.c
+        c._web_id = Focus((17,), True)
+        c.deliver("合成")
+        self.assertEqual(c._unsent[0].text, "合成")
+        self.copy.assert_not_called()
+        self.send.assert_not_called()
+        self.install.assert_not_called()
 
     def test_automatic_copy_needs_known_non_sensitive_target(self):
         for reason in (winutil.InputIssue.MISSING, winutil.InputIssue.DENIED, winutil.InputIssue.CHANGED,
