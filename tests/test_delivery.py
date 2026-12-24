@@ -624,12 +624,19 @@ class NativeEditTests(unittest.TestCase):
 
     @patch("app.pasteboard.TemporaryText.install")
     @patch("app.hotkeys.user32.SendInput", return_value=4)
-    def test_chromium_shortcut_but_no_console_paste(self, send, install):
+    @patch("app.winutil.app_name", return_value="synthetic")
+    @patch("app.web_focus.request")
+    @patch("app.web_focus.read", return_value=Focus((7,), True))
+    def test_chromium_shortcut_but_no_console_paste(self, read, request, app, send, install):
         self.c.cfg["delivery_mode"] = "smart_paste"
         for name in ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "Chrome_RenderWidgetHostHWND"):
             self.user.GetClassNameW.side_effect = lambda hwnd, buf, size: setattr(buf, "value", name) or len(name)
+            if name.startswith("Chrome"):
+                self.assertEqual(self.c.paste("鲸" * 80, TARGET), winutil.InputIssue.UNAVAILABLE)
+                self.c._web_id = read.return_value
             result = self.c.paste("鲸" * 80, TARGET)
             if name.startswith("Chrome"):
+                self.assertEqual(request.call_count, 2)
                 self.assertEqual(result, winutil.InputIssue.SENT_UNCONFIRMED)
                 send.assert_called_once()
             else:
